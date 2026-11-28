@@ -1213,6 +1213,82 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
       Yr.noalias() += Bb.transpose() * ((0.5 * v) * s).asDiagonal() * Bb;
     };
 
+    // reaction_shift_in_g (G0W0, screened): the poles of G sit at
+    // R + s, s_n = Sigma_reac of the QP level shift_src(n) (the level itself
+    // in the QP window, outside the nearest window level of its kind, -1:
+    // none), as GW::ShiftPolesOfG sets them. s depends on the geometry
+    // through Sigma_reac: the weight of dsigma/dR through the poles goes to
+    // the Sigma_reac of the source levels (accumulateReac).
+    const bool shift_g =
+        in.reaction_shift_in_g && screened && !in.qp_selfconsistent;
+    auto gatherRows = [&](Index p) {
+      Eigen::MatrixXd Bp(nr, naux);
+      for (Index n = 0; n < nr; ++n) {
+        Bp.row(n) = Bmat.row((q0 + p) + nw * (r0 + n));
+      }
+      return Bp;
+    };
+    std::vector<Index> shift_src(std::size_t(nr), -1);
+    Eigen::VectorXd gshift = Eigen::VectorXd::Zero(nr);
+    if (shift_g) {
+      Eigen::VectorXd sreac(nq);
+      for (Index p = 0; p < nq; ++p) {
+        const Eigen::MatrixXd Bb = gatherRows(p) * Sinv;
+        const Eigen::MatrixXd BR = Bb * Rfit;
+        sreac(p) = 0.5 * (BR.cwiseProduct(Bb).bottomRows(nr - nk).sum() -
+                          BR.cwiseProduct(Bb).topRows(nk).sum());
+      }
+      for (Index n = 0; n < nr; ++n) {
+        const Index level = in.rpamin + n;
+        Index q = level - in.qpmin;
+        if (q < 0 || q >= nq) {
+          const bool occupied = level <= homo;
+          const Index first =
+              occupied ? in.qpmin : std::max(in.qpmin, homo + 1);
+          const Index last = occupied ? std::min(in.qpmax, homo) : in.qpmax;
+          if (first > last) {
+            continue;
+          }
+          q = std::clamp(level, first, last) - in.qpmin;
+        }
+        shift_src[std::size_t(n)] = q;
+        gshift(n) = sreac(q);
+      }
+    }
+    // weight v on the Sigma_reac part of sigma_p alone (no Sigma_x)
+    auto accumulateReac = [&](Index p, double v, const Eigen::MatrixXd& Bp) {
+      if (gstat.empty()) {
+        gstat.assign(std::size_t(nq), Eigen::MatrixXd());
+        Yv = Eigen::MatrixXd::Zero(naux, naux);
+        Yr = Eigen::MatrixXd::Zero(naux, naux);
+      }
+      const Eigen::MatrixXd Bb = Bp * Sinv;
+      Eigen::VectorXd s = Eigen::VectorXd::Ones(nr);
+      s.head(nk).setConstant(-1.0);
+      const Eigen::MatrixXd gb = (v * s).asDiagonal() * (Bb * Rfit);
+      if (gstat[std::size_t(p)].size() == 0) {
+        gstat[std::size_t(p)] = gb;
+      } else {
+        gstat[std::size_t(p)] += gb;
+      }
+      Yr.noalias() += Bb.transpose() * ((0.5 * v) * s).asDiagonal() * Bb;
+    };
+    // d/dR through the poles (rho_pole, RPA window) -> Sigma_reac of the
+    // source levels
+    auto chainShift = [&](const Eigen::VectorXd& rho_pole) {
+      Eigen::VectorXd uq = Eigen::VectorXd::Zero(nq);
+      for (Index n = 0; n < nr; ++n) {
+        if (shift_src[std::size_t(n)] >= 0) {
+          uq(shift_src[std::size_t(n)]) += rho_pole(n);
+        }
+      }
+      for (Index q = 0; q < nq; ++q) {
+        if (uq(q) != 0.0) {
+          accumulateReac(q, uq(q), gatherRows(q));
+        }
+      }
+    };
+
     if (in.sigma_integrator == "ppm") {
 
       const SymmetricEigenSystem es0 = SymmetricEigen(epsilon);
@@ -1249,7 +1325,7 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
         Om(i) = std::sqrt(std::abs(frac));
         a(i) = 0.5 * wi * Om(i);
       }
-      const Eigen::VectorXd epole = eP.segment(r0, nr);
+      const Eigen::VectorXd epole = eP.segment(r0, nr) + gshift;
       Eigen::VectorXd s_n = -Eigen::VectorXd::Ones(nr);
       s_n.head(nk).setOnes();
 
@@ -1305,6 +1381,7 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
       // also adds the derivatives with respect to B (g), eps_p and v_xc
       auto reverse = [&](const Eigen::VectorXd& vq, bool accumulate) {
         Eigen::VectorXd rho = Eigen::VectorXd::Zero(nr);
+        Eigen::VectorXd rho_pole = Eigen::VectorXd::Zero(nr);
         Eigen::VectorXd gOm = Eigen::VectorXd::Zero(naux);
         Eigen::VectorXd gw = Eigen::VectorXd::Zero(naux);
         Eigen::MatrixXd GPhi = Eigen::MatrixXd::Zero(naux, naux);
@@ -1340,6 +1417,9 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
           }
           GPhi.noalias() += Bp.transpose() * GBt;
           rho += v * poles.col(p);
+          if (accumulate && shift_g) {
+            rho_pole += v * poles.col(p);
+          }
           for (Index i = 0; i < naux; ++i) {
             if (wppm(i) == 0.0) {
               continue;
@@ -1407,6 +1487,9 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
             rho(k) -= t;
           }
         }
+        if (accumulate && shift_g) {
+          chainShift(rho_pole);
+        }
         return rho;
       };
 
@@ -1458,7 +1541,7 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
           }
         }
       }
-      const Eigen::VectorXd epole = eP.segment(r0, nr);
+      const Eigen::VectorXd epole = eP.segment(r0, nr) + gshift;
       Eigen::ArrayXd s_n = -Eigen::ArrayXd::Ones(nr);
       s_n.head(nk).setOnes();
       const Eigen::MatrixXd Vxc_mo =
@@ -1520,6 +1603,7 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
 
       auto reverse = [&](const Eigen::VectorXd& vq, bool accumulate) {
         Eigen::VectorXd rho = Eigen::VectorXd::Zero(nr);
+        Eigen::VectorXd rho_pole = Eigen::VectorXd::Zero(nr);
         Eigen::MatrixXd Gt = Eigen::MatrixXd::Zero(S, S);     // eigenbasis of C
         Eigen::MatrixXd gB = Eigen::MatrixXd::Zero(S, naux);  // d/db_kd
         Eigen::VectorXd gDelta = Eigen::VectorXd::Zero(S);
@@ -1548,6 +1632,9 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
           }
           // pole energies e_n
           rho += v * poles.col(p);
+          if (accumulate && shift_g) {
+            rho_pole += v * poles.col(p);
+          }
           // k_n = Kraw_n * Delta^1/2, a_n = F^T k_n
           const Eigen::MatrixXd gK =
               ((4.0 * v) * (A.array() * pt.phi)).matrix() * F.transpose();
@@ -1594,6 +1681,9 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
             rho(nk + d) += t;
             rho(k) -= t;
           }
+        }
+        if (accumulate && shift_g) {
+          chainShift(rho_pole);
         }
         return rho;
       };
@@ -1749,13 +1839,9 @@ bool DFTEngine::ConfigureQPResponse(BSEGradientInput& input,
       !(integrator == "ppm" || integrator == "exact")) {
     return false;
   }
-  if (mode == "G0W0" && gwbse.ifExistsReturnElseReturnDefault<bool>(
-                            "gw.reaction_shift_in_g", false)) {
-    throw std::runtime_error(
-        "gw.reaction_shift_in_g: the response of the QP energies to the "
-        "shifted poles of G is not implemented; forces and QP gradients need "
-        "reaction_shift_in_g false");
-  }
+  input.reaction_shift_in_g =
+      mode == "G0W0" && gwbse.ifExistsReturnElseReturnDefault<bool>(
+                            "gw.reaction_shift_in_g", true);
   input.qp_response = true;
   input.sigma_integrator = integrator;
   input.qp_selfconsistent = (mode == "evGW");

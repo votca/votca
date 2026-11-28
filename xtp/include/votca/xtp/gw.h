@@ -140,7 +140,8 @@ class GW {
     // of G in Sigma_c sit at the starting energies plus the static
     // Sigma_reac shifts (W unchanged), so that the QP energies follow
     // Sigma_reac fully instead of Z Sigma_reac. evGW puts the shifts into G
-    // through its eigenvalue update already; no effect there.
+    // through its eigenvalue update already; no effect there. The user
+    // option gw.reaction_shift_in_g defaults to true.
     bool reaction_shift_in_g = false;
     // Static self-energy of QSGW: "eta" = the symmetrised
     // 1/2 Re[Sigma(e_p) + Sigma(e_q)] with denominators t/(t^2 + eta^2);

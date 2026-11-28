@@ -694,7 +694,7 @@ void GWBSE::Initialize(tools::Property& options) {
   gwopt_.qsgw_hartree_screened = options.ifExistsReturnElseReturnDefault<bool>(
       "gw.qsgw_hartree_screened", true);
   gwopt_.reaction_shift_in_g = options.ifExistsReturnElseReturnDefault<bool>(
-      "gw.reaction_shift_in_g", false);
+      "gw.reaction_shift_in_g", true);
   gwopt_.qsgw_regularization =
       options.ifExistsReturnElseReturnDefault<std::string>(
           "gw.qsgw_regularization", "eta");

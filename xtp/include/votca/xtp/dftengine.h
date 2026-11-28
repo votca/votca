@@ -287,6 +287,11 @@ class DFTEngine {
     /// shifted KS energies outside (out_of_window_shift); otherwise (G0W0)
     /// KS energies plus fixed shifts
     bool qp_selfconsistent = false;
+    /// G0W0 with environment screening and gw.reaction_shift_in_g: the poles
+    /// of G sit at the RPA energies plus the static Sigma_reac shifts
+    /// (nearest window level outside the QP window), see
+    /// GW::ShiftPolesOfG
+    bool reaction_shift_in_g = false;
     std::string out_of_window_shift = "max";
     double out_of_window_fit_fraction = 0.3;
     /// only the relaxed densities (BSEGradientResult::relaxed_density,
