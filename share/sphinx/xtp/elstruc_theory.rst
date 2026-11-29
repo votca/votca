@@ -145,3 +145,46 @@ and :math:`\eta=2` (:math:`\eta=0`) for singlet (triplet) excitations.
 Here, :math:`K^\text{x}` is the repulsive exchange interaction originating from the bare Coulomb term :math:`v_\mathrm{C}`, while the direct interaction :math:`K^\text{d}` contains the attractive, but screened, interaction :math:`W` between electron and hole, causing the binding of the electron-hole pair. In :eq:`equ:theory:Kd` it is assumed that the dynamic properties of :math:`W(\omega)` are negligible, and the computationally less demanding static approximation :math:`\omega=0` is employed. 
 
 
+
+Transition dipoles and excited-state absorption
+===============================================
+
+The transition dipole from the ground state to a singlet exciton :math:`S`
+(length gauge, electron charge :math:`-1`) is
+
+.. math::
+    :label: equ:theory:trdip
+
+    \boldsymbol{\mu}_{0S} = -\sqrt{2}\sum_{vc}\left(A_{vc}^S+B_{vc}^S\right)\langle\phi_c|\mathbf{r}|\phi_v\rangle,
+
+where :math:`\sqrt{2}` comes from the two spin channels of the spin-adapted
+singlet, and the oscillator strength is
+:math:`f_S=\tfrac{2}{3}\Omega_S|\boldsymbol{\mu}_{0S}|^2`.
+
+The dipole matrix elements between two excitons :math:`S_i` and :math:`S_j`
+of the same spin (singlet-singlet or triplet-triplet; singlet-triplet
+elements vanish) follow from the Slater-Condon rules in the space of
+single excitations,
+
+.. math::
+    :label: equ:theory:excdip
+
+    \langle S_i|\mathbf{d}|S_j\rangle-\delta_{ij}\langle 0|\mathbf{d}|0\rangle
+    = -\sum_{cc'}F^{ij}_{cc'}\langle\phi_c|\mathbf{r}|\phi_{c'}\rangle
+      +\sum_{vv'}E^{ij}_{vv'}\langle\phi_v|\mathbf{r}|\phi_{v'}\rangle,
+
+with :math:`F^{ij}=\mathbf{A}^{i\,T}\mathbf{A}^j+\mathbf{B}^{i\,T}\mathbf{B}^j`
+and :math:`E^{ij}=\mathbf{A}^i\mathbf{A}^{j\,T}+\mathbf{B}^i\mathbf{B}^{j\,T}`
+(:math:`\mathbf{A}`, :math:`\mathbf{B}` as :math:`(v,c)` matrices). The
+electron moves between unoccupied orbitals and the hole, a missing
+electron, between occupied ones, hence the opposite signs of the two terms.
+In the TDA (:math:`\mathbf{B}=0`) this is exact within the space of single
+excitations; for the full BSE it is the quasi-boson approximation, without
+:math:`\mathbf{A}`-:math:`\mathbf{B}` cross terms (a quadratic-response
+treatment would add further terms). For :math:`i\neq j` this gives the
+transition dipoles for excited-state absorption, with
+:math:`f_{ij}=\tfrac{2}{3}(\Omega_j-\Omega_i)|\langle S_i|\mathbf{d}|S_j\rangle|^2`;
+for :math:`i=j` the unrelaxed change of the dipole moment on excitation,
+the dipole of the unrelaxed difference density. Both are independent of the
+origin. They are printed by the ``gwbse`` option ``bse.exciton_dipoles`` and
+by the tool ``excitondipoles`` from an existing ``.orb`` file.

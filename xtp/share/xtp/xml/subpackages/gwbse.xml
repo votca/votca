@@ -97,6 +97,7 @@
     </davidson>
     <use_Hqp_offdiag help="Using symmetrized off-diagonal elements of QP Hamiltonian in BSE" default="false" choices="bool" />
     <print_weight help="print exciton WF composition weight larger than minimum" default="0.5" choices="float+" />
+    <exciton_dipoles help="dipoles between the lowest N singlets (and N triplets): state-to-state transition dipoles and oscillator strengths for excited-state absorption, and the unrelaxed dipole change of each state; printed and added to the output summary; restricted singlets/triplets only; 0 = off" default="0" choices="int+" />
 
     <fragments help="fragment definitions for bse analysis" default="OPTIONAL" list="">
       <fragment>

@@ -99,6 +99,8 @@ class GWBSE {
   bool do_bse_triplets_ = false;
   bool do_dynamical_screening_bse_ = false;
   bool do_bse_exciton_uks_ = false;
+  // bse.exciton_dipoles: dipoles between the lowest N excitons (0 = off)
+  Index exciton_dipole_states_ = 0;
 
   // options for own Vxc calculation
   std::string functional_;

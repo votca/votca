@@ -700,6 +700,27 @@ class Orbitals {
   /// Compute transition dipoles for a specific excitation family.
   void CalcCoupledTransition_Dipoles(const QMStateType &type);
 
+  /// Dipole matrix elements between the lowest nstates BSE excitons of one
+  /// spin type (Singlet or Triplet, closed shell); nstates <= 0 or larger
+  /// than the number stored takes all stored states.
+  ///
+  /// Returns D_k (k = x, y, z), nstates x nstates, symmetric, in e*bohr:
+  ///   D_k(i,j) = <S_i|d_k|S_j> - delta_ij <0|d_k|0>,  d = -r (length gauge).
+  /// i != j: state-to-state transition dipoles (excited-state absorption,
+  /// f_ij = 2/3 (Omega_j - Omega_i) |D(i,j)|^2); i == j: unrelaxed change of
+  /// the electronic dipole moment on excitation (same as the dipole of
+  /// DensityMatrixWithoutGS). Both are independent of the origin.
+  ///
+  /// With X (and Y for full BSE) as (v,c) matrices in the BSE orbitals:
+  ///   <S_i|r|S_j> - delta_ij <0|r|0>
+  ///     =   sum_cc' [X_i^T X_j + Y_i^T Y_j]_cc' <c|r|c'>
+  ///       - sum_vv' [X_i X_j^T + Y_i Y_j^T]_vv' <v|r|v'>.
+  /// Exact within the singles space for TDA; for full BSE the quasi-boson
+  /// approximation (no X-Y cross terms; quadratic response would add
+  /// further terms).
+  std::array<Eigen::MatrixXd, 3> CalcExcitonTransitionDipoles(
+      const QMStateType &type, Index nstates) const;
+
   /// Write the orbital container to a checkpoint file on disk.
   void WriteToCpt(const std::string &filename) const;
 

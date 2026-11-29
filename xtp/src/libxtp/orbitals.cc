@@ -902,6 +902,80 @@ void Orbitals::CalcCoupledTransition_Dipoles(const QMStateType& type) {
       "restricted singlets and combined UKS excitons.");
 }
 
+std::array<Eigen::MatrixXd, 3> Orbitals::CalcExcitonTransitionDipoles(
+    const QMStateType& type, Index nstates) const {
+  if (type != QMStateType::Singlet && type != QMStateType::Triplet) {
+    throw std::runtime_error(
+        "Orbitals::CalcExcitonTransitionDipoles only implemented for "
+        "restricted singlets and triplets, not for " +
+        type.ToLongString());
+  }
+  const tools::EigenSystem& es =
+      (type == QMStateType::Singlet) ? BSE_singlet_ : BSE_triplet_;
+  const Index nvc = bse_vtotal_ * bse_ctotal_;
+  const Index nstored = es.eigenvectors().cols();
+  if (nstored == 0 || es.eigenvectors().rows() != nvc) {
+    throw std::runtime_error("Orbitals::CalcExcitonTransitionDipoles: no BSE " +
+                             type.ToLongString() +
+                             " eigenvectors stored for the BSE window");
+  }
+  if (nstates <= 0 || nstates > nstored) {
+    nstates = nstored;
+  }
+  const bool full_bse = !useTDA_;
+  if (full_bse && (es.eigenvectors2().cols() < nstates ||
+                   es.eigenvectors2().rows() != nvc)) {
+    throw std::runtime_error(
+        "Orbitals::CalcExcitonTransitionDipoles: full BSE without stored "
+        "antiresonant (Y) eigenvectors");
+  }
+
+  // the BSE vectors live in the BSE orbitals (QSGW: the rotated ones); the
+  // result does not depend on the origin, the molecular centre only keeps
+  // the matrix elements small
+  const Eigen::MatrixXd orbitals = BSEOrbitals();
+  const Eigen::MatrixXd occ = orbitals.middleCols(bse_vmin_, bse_vtotal_);
+  const Eigen::MatrixXd virt = orbitals.middleCols(bse_cmin_, bse_ctotal_);
+  AODipole dipole;
+  dipole.setCenter(atoms_.getPos());
+  dipole.Fill(getDftBasis());
+
+  const Eigen::MatrixXd X = es.eigenvectors().leftCols(nstates);
+  Eigen::MatrixXd Y;
+  if (full_bse) {
+    Y = es.eigenvectors2().leftCols(nstates);
+  }
+
+  std::array<Eigen::MatrixXd, 3> result;
+  Eigen::MatrixXd GX(nvc, nstates);
+  Eigen::MatrixXd GY(full_bse ? nvc : 0, nstates);
+  for (Index k = 0; k < 3; ++k) {
+    const Eigen::MatrixXd r_vv = occ.transpose() * dipole.Matrix()[k] * occ;
+    const Eigen::MatrixXd r_cc = virt.transpose() * dipole.Matrix()[k] * virt;
+    // G[A] = r_cc A - A r_vv with A stored as (c,v): <A_i, G[A_j]> gives
+    // sum_cc' F_cc' r_cc' - sum_vv' E_vv' r_vv' for that block
+    auto apply = [&](const Eigen::MatrixXd& in, Eigen::MatrixXd& out) {
+      for (Index s = 0; s < nstates; ++s) {
+        Eigen::Map<const Eigen::MatrixXd> a(in.col(s).data(), bse_ctotal_,
+                                            bse_vtotal_);
+        Eigen::Map<Eigen::MatrixXd> g(out.col(s).data(), bse_ctotal_,
+                                      bse_vtotal_);
+        g.noalias() = r_cc * a;
+        g.noalias() -= a * r_vv;
+      }
+    };
+    apply(X, GX);
+    Eigen::MatrixXd m = X.transpose() * GX;
+    if (full_bse) {
+      apply(Y, GY);
+      m += Y.transpose() * GY;
+    }
+    // electron charge: d = -r
+    result[k] = -0.5 * (m + m.transpose());
+  }
+  return result;
+}
+
 void Orbitals::OrderMOsbyEnergy() {
   std::vector<Index> sort_index = SortEnergies();
   tools::EigenSystem MO_copy = mos_;

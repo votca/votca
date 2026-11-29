@@ -38,6 +38,7 @@
 #include "votca/xtp/bse.h"
 #include "votca/xtp/citations.h"
 #include "votca/xtp/ecpbasisset.h"
+#include "votca/xtp/excitontransitiondipoles.h"
 #include "votca/xtp/gwbse.h"
 #include "votca/xtp/logger.h"
 #include "votca/xtp/memorybudget.h"
@@ -468,6 +469,7 @@ void GWBSE::Initialize(tools::Property& options) {
   }
   bseopt_.min_print_weight = options.get("bse.print_weight").as<double>();
   // print exciton WF composition weight larger than minimum
+  exciton_dipole_states_ = options.get("bse.exciton_dipoles").as<Index>();
 
   // possible tasks
   std::string tasks_string = options.get(".tasks").as<std::string>();
@@ -522,6 +524,12 @@ void GWBSE::Initialize(tools::Property& options) {
   }
   if (do_bse_exciton_uks_) {
     XTP_LOG(Log::error, *pLog_) << " exciton_uks " << flush;
+  }
+  if (exciton_dipole_states_ > 0 && do_bse_exciton_uks_) {
+    XTP_LOG(Log::error, *pLog_)
+        << " bse.exciton_dipoles is only implemented for restricted singlets "
+           "and triplets, ignored for UKS excitons"
+        << flush;
   }
 
   if (options.exists("bse.fragments")) {
@@ -922,6 +930,18 @@ void GWBSE::addoutput(tools::Property& summary) {
           "omega", (boost::format("%1$+1.6f ") %
                     (orbitals_.BSETriplets().eigenvalues()(state) * hrt2ev))
                        .str());
+    }
+  }
+  if (exciton_dipole_states_ > 0 && !do_bse_exciton_uks_) {
+    if (do_bse_singlets_) {
+      ExcitonTransitionDipoles(orbitals_, QMStateType::Singlet,
+                               exciton_dipole_states_)
+          .AddToProperty(gwbse_summary);
+    }
+    if (do_bse_triplets_) {
+      ExcitonTransitionDipoles(orbitals_, QMStateType::Triplet,
+                               exciton_dipole_states_)
+          .AddToProperty(gwbse_summary);
     }
   }
   if (do_bse_exciton_uks_) {
@@ -1727,6 +1747,18 @@ bool GWBSE::Evaluate() {
         if (do_bse_singlets_) {
           bse.Perturbative_DynamicalScreening(QMStateType(QMStateType::Singlet),
                                               orbitals_);
+        }
+      }
+      if (exciton_dipole_states_ > 0) {
+        if (do_bse_singlets_) {
+          ExcitonTransitionDipoles(orbitals_, QMStateType::Singlet,
+                                   exciton_dipole_states_)
+              .Print(*pLog_);
+        }
+        if (do_bse_triplets_) {
+          ExcitonTransitionDipoles(orbitals_, QMStateType::Triplet,
+                                   exciton_dipole_states_)
+              .Print(*pLog_);
         }
       }
     }
