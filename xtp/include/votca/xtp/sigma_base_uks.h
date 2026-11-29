@@ -21,6 +21,8 @@
 #ifndef VOTCA_XTP_SIGMA_BASE_UKS_H
 #define VOTCA_XTP_SIGMA_BASE_UKS_H
 
+#include <functional>
+
 #include "eigen.h"
 #include "votca/xtp/rpa_uks.h"
 #include "votca/xtp/threecenter.h"
@@ -56,7 +58,9 @@ class Sigma_base_UKS {
 
   Eigen::MatrixXd CalcExchangeMatrix() const;
   Eigen::VectorXd CalcCorrelationDiag(const Eigen::VectorXd& frequencies) const;
-  Eigen::MatrixXd CalcCorrelationOffDiag(
+  /// Off-diagonal Sigma_c of all pairs (diagonal zero); the default sums
+  /// the elements, PPM and exact override it with blocked products.
+  virtual Eigen::MatrixXd CalcCorrelationOffDiag(
       const Eigen::VectorXd& frequencies) const;
 
   virtual void PrepareScreening() = 0;
@@ -81,6 +85,11 @@ class Sigma_base_UKS {
                                                double frequency2) const = 0;
 
  protected:
+  /// see SigmaPairContraction (sigma_pair_contraction.h)
+  Eigen::MatrixXd PairContraction(
+      Index nrows,
+      const std::function<void(Index, Eigen::MatrixXd&)>& makeX) const;
+
   const Eigen::VectorXd& getSpinRPAInputEnergies() const {
     return (spin_ == TCMatrix::SpinChannel::Alpha)
                ? rpa_.getRPAInputEnergiesAlpha()

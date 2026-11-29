@@ -143,5 +143,44 @@ double Sigma_PPM_UKS::CalcCorrelationOffDiagElement(Index gw_level1,
   return sigma_c;
 }
 
+Eigen::MatrixXd Sigma_PPM_UKS::CalcCorrelationOffDiag(
+    const Eigen::VectorXd& frequencies) const {
+  // as Sigma_PPM::CalcCorrelationOffDiag, with this spin's energies and
+  // integrals and the shared (spin-summed) plasmon-pole model:
+  // Sigma_mn = A_mn + A_nm, A_mn = sum_{l,P} X_m(l,P) M_n(l,P),
+  //   X_m(l,P) = fac_P M_m(l,P) t/(t^2+eta^2),  t = w_m - e_l -+ Omega_P
+  const Index lumo = opt_.homo + 1 - opt_.rpamin;
+  const double eta2 = opt_.eta * opt_.eta;
+  const Index levelsum = Mmn_.nsize();
+  const Index auxsize = Mmn_.auxsize();
+  const Index qpmin_offset = opt_.qpmin - opt_.rpamin;
+  const Eigen::VectorXd& ppm_weight = ppm_->getPpm_weight();
+  const Eigen::VectorXd& ppm_freqs = ppm_->getPpm_freq();
+  const Eigen::ArrayXd energies = getSpinRPAInputEnergies().array();
+  const Eigen::MatrixXd A =
+      PairContraction(levelsum, [&](Index m, Eigen::MatrixXd& X) {
+        const Eigen::MatrixXd& M = Mmn_[m + qpmin_offset];
+        X.resize(levelsum, auxsize);
+        const double w = frequencies(m);
+        Eigen::ArrayXd t(levelsum);
+        for (Index i_aux = 0; i_aux < auxsize; ++i_aux) {
+          if (ppm_weight(i_aux) < 1.e-9) {
+            X.col(i_aux).setZero();
+            continue;
+          }
+          const double ppm_freq = ppm_freqs(i_aux);
+          const double fac = 0.25 * ppm_weight(i_aux) * ppm_freq;
+          t = w - energies;
+          t.head(lumo) += ppm_freq;
+          t.tail(levelsum - lumo) -= ppm_freq;
+          X.col(i_aux) =
+              (fac * M.col(i_aux).array() * t / (t.abs2() + eta2)).matrix();
+        }
+      });
+  Eigen::MatrixXd result = A + A.transpose();
+  result.diagonal().setZero();
+  return result;
+}
+
 }  // namespace xtp
 }  // namespace votca

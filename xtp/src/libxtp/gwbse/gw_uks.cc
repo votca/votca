@@ -6,6 +6,7 @@
  */
 
 #include <algorithm>
+#include <chrono>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -47,6 +48,7 @@ void GW_UKS::configure(const options& opt) {
   qptotal_ = opt_.qpmax - opt_.qpmin + 1;
   rpa_.configure(opt_.homo_alpha, opt_.homo_beta, opt_.rpamin, opt_.rpamax);
   rpa_.setOutOfWindowShift(opt_.out_of_window_shift);
+  rpa_.setTimings(&timings_);
 
   sigma_alpha_ = SigmaFactory_UKS().Create(opt_.sigma_integration, Mmn_, rpa_,
                                            TCMatrix::SpinChannel::Alpha);
@@ -189,11 +191,15 @@ double GW_UKS::CalcSpinHomoLumoShift(const Eigen::VectorXd& frequencies,
 }
 
 void GW_UKS::CalculateGWPerturbation() {
-  Sigma_x_alpha_ = (1 - opt_.ScaHFX) * sigma_alpha_->CalcExchangeMatrix();
-  Sigma_x_beta_ = (1 - opt_.ScaHFX) * sigma_beta_->CalcExchangeMatrix();
-  if (core_exchange_alpha_.size() > 0) {
-    Sigma_x_alpha_ += (1 - opt_.ScaHFX) * core_exchange_alpha_;
-    Sigma_x_beta_ += (1 - opt_.ScaHFX) * core_exchange_beta_;
+  timings_.Reset();
+  {
+    auto t = timings_.Measure("exchange Sigma_x");
+    Sigma_x_alpha_ = (1 - opt_.ScaHFX) * sigma_alpha_->CalcExchangeMatrix();
+    Sigma_x_beta_ = (1 - opt_.ScaHFX) * sigma_beta_->CalcExchangeMatrix();
+    if (core_exchange_alpha_.size() > 0) {
+      Sigma_x_alpha_ += (1 - opt_.ScaHFX) * core_exchange_alpha_;
+      Sigma_x_beta_ += (1 - opt_.ScaHFX) * core_exchange_beta_;
+    }
   }
   XTP_LOG(Log::error, log_)
       << TimeStamp()
@@ -219,10 +225,16 @@ void GW_UKS::CalculateGWPerturbation() {
   Eigen::VectorXd frequencies_beta =
       dft_shifted_beta.segment(opt_.qpmin, qptotal_);
 
-  Anderson mixing_alpha;
-  Anderson mixing_beta;
-  mixing_alpha.Configure(opt_.gw_mixing_order, opt_.gw_mixing_alpha);
-  mixing_beta.Configure(opt_.gw_mixing_order, opt_.gw_mixing_alpha);
+  // One Anderson history for alpha and beta together: the spins share W,
+  // so the fixed-point map couples them, and separate histories would mix
+  // with two unrelated sets of coefficients.
+  Anderson mixing;
+  mixing.Configure(opt_.gw_mixing_order, opt_.gw_mixing_alpha);
+  auto stack = [](const Eigen::VectorXd& a, const Eigen::VectorXd& b) {
+    Eigen::VectorXd both(a.size() + b.size());
+    both << a, b;
+    return both;
+  };
   // The QP energies of the last QP solve and the RPA energies it saw; see
   // GW::CalculateGWPerturbation.
   Eigen::VectorXd qp_solution_alpha = frequencies_alpha;
@@ -259,6 +271,7 @@ void GW_UKS::CalculateGWPerturbation() {
     const Eigen::VectorXd roots_before_alpha = tracked_root_[0];
     const Eigen::VectorXd roots_before_beta = tracked_root_[1];
     if (opt_.reset_3c > 0 && i_gw % opt_.reset_3c == 0 && i_gw != 0) {
+      auto t = timings_.Measure("rebuild Mmn");
       Mmn_.alpha.Rebuild();
       Mmn_.beta.Rebuild();
       XTP_LOG(Log::info, log_)
@@ -272,6 +285,7 @@ void GW_UKS::CalculateGWPerturbation() {
                                   << MemoryBudget::Usage() << std::flush;
       }
       if (opt_.sigma_integration == "ppm") {
+        auto t = timings_.Measure("screening: PPM parameters");
         ppm_.PPM_construct_parameters(rpa_);
         if (ppm_.InvalidModes() > 0) {
           XTP_LOG(Log::error, log_)
@@ -280,15 +294,16 @@ void GW_UKS::CalculateGWPerturbation() {
               << std::flush;
         }
       }
-      sigma_alpha_->PrepareScreening();
-      sigma_beta_->PrepareScreening();
+      {
+        auto t = timings_.Measure("screening: rotate / prepare Sigma_c");
+        sigma_alpha_->PrepareScreening();
+        sigma_beta_->PrepareScreening();
+      }
       screening.Built(rpa_both());
       if (screening.mode() == ScreeningUpdate::Mode::Adaptive &&
           screening.builds() > 1) {
-        mixing_alpha = Anderson();
-        mixing_beta = Anderson();
-        mixing_alpha.Configure(opt_.gw_mixing_order, opt_.gw_mixing_alpha);
-        mixing_beta.Configure(opt_.gw_mixing_order, opt_.gw_mixing_alpha);
+        mixing = Anderson();
+        mixing.Configure(opt_.gw_mixing_order, opt_.gw_mixing_alpha);
         mixing_iteration = 0;
       }
 
@@ -301,14 +316,16 @@ void GW_UKS::CalculateGWPerturbation() {
 
     const bool mix = opt_.gw_mixing_order > 0 && mixing_iteration > 0;
     if (mix) {
-      mixing_alpha.UpdateInput(frequencies_alpha);
-      mixing_beta.UpdateInput(frequencies_beta);
+      mixing.UpdateInput(stack(frequencies_alpha, frequencies_beta));
     }
 
     const Eigen::VectorXd qp_input_alpha = frequencies_alpha;
     const Eigen::VectorXd qp_input_beta = frequencies_beta;
-    frequencies_alpha = SolveQP(Spin::Alpha, frequencies_alpha);
-    frequencies_beta = SolveQP(Spin::Beta, frequencies_beta);
+    {
+      auto t = timings_.Measure("QP equations (Sigma_c diagonal)");
+      frequencies_alpha = SolveQP(Spin::Alpha, frequencies_alpha);
+      frequencies_beta = SolveQP(Spin::Beta, frequencies_beta);
+    }
     qp_solution_alpha = frequencies_alpha;
     qp_solution_beta = frequencies_beta;
     rpa_solved_alpha = rpa_.getRPAInputEnergiesAlpha();
@@ -321,10 +338,10 @@ void GW_UKS::CalculateGWPerturbation() {
       Eigen::VectorXd rpa_beta_old = rpa_.getRPAInputEnergiesBeta();
 
       if (mix) {
-        mixing_alpha.UpdateOutput(frequencies_alpha);
-        mixing_beta.UpdateOutput(frequencies_beta);
-        frequencies_alpha = mixing_alpha.MixHistory();
-        frequencies_beta = mixing_beta.MixHistory();
+        mixing.UpdateOutput(stack(frequencies_alpha, frequencies_beta));
+        const Eigen::VectorXd mixed = mixing.MixHistory();
+        frequencies_alpha = mixed.head(qptotal_);
+        frequencies_beta = mixed.tail(qptotal_);
       }
 
       rpa_.UpdateRPAInputEnergies(dft_energies_alpha_, dft_energies_beta_,
@@ -448,13 +465,18 @@ void GW_UKS::CalculateGWPerturbation() {
   PrintCompetingRoots(Spin::Beta, Log::error);
   const Eigen::VectorXd rpa_next_alpha = rpa_.getRPAInputEnergiesAlpha();
   const Eigen::VectorXd rpa_next_beta = rpa_.getRPAInputEnergiesBeta();
-  rpa_.setRPAInputEnergies(rpa_solved_alpha, rpa_solved_beta);
-  Sigma_c_alpha_.diagonal() =
-      sigma_alpha_->CalcCorrelationDiag(qp_solution_alpha);
-  Sigma_c_beta_.diagonal() = sigma_beta_->CalcCorrelationDiag(qp_solution_beta);
-  rpa_.setRPAInputEnergies(rpa_next_alpha, rpa_next_beta);
+  {
+    auto t = timings_.Measure("QP equations (Sigma_c diagonal)");
+    rpa_.setRPAInputEnergies(rpa_solved_alpha, rpa_solved_beta);
+    Sigma_c_alpha_.diagonal() =
+        sigma_alpha_->CalcCorrelationDiag(qp_solution_alpha);
+    Sigma_c_beta_.diagonal() =
+        sigma_beta_->CalcCorrelationDiag(qp_solution_beta);
+    rpa_.setRPAInputEnergies(rpa_next_alpha, rpa_next_beta);
+  }
   PrintGWA_Energies(Spin::Alpha);
   PrintGWA_Energies(Spin::Beta);
+  timings_.Report(log_, Log::error, "UKS GW timing summary");
 }
 
 Eigen::VectorXd GW_UKS::getGWAResultsAlpha() const {
@@ -1044,12 +1066,19 @@ void GW_UKS::CalculateHQP() {
         << "; the DQP Hamiltonian has no off-diagonal correlation"
         << std::flush;
   }
+  const auto start = std::chrono::steady_clock::now();
   Eigen::VectorXd diag_backup_alpha = Sigma_c_alpha_.diagonal();
   Eigen::VectorXd diag_backup_beta = Sigma_c_beta_.diagonal();
   Sigma_c_alpha_ = sigma_alpha_->CalcCorrelationOffDiag(getGWAResultsAlpha());
   Sigma_c_beta_ = sigma_beta_->CalcCorrelationOffDiag(getGWAResultsBeta());
   Sigma_c_alpha_.diagonal() = diag_backup_alpha;
   Sigma_c_beta_.diagonal() = diag_backup_beta;
+  XTP_LOG(Log::error, log_)
+      << TimeStamp() << " Sigma_c off-diagonal (alpha and beta, "
+      << qptotal_ * (qptotal_ - 1) / 2 << " pairs each) took "
+      << std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
+             .count()
+      << " s" << std::flush;
 }
 
 Eigen::MatrixXd GW_UKS::getHQPAlpha() const {

@@ -33,20 +33,21 @@
 
 // Local VOTCA includes
 #include "votca/xtp/sigma_base.h"
+#include "votca/xtp/sigma_pair_contraction.h"
 #include "votca/xtp/threecenter.h"
 
 namespace votca {
 namespace xtp {
 
-Eigen::MatrixXd Sigma_base::PairContraction(
-    Index nrows,
-    const std::function<void(Index, Eigen::MatrixXd&)>& makeX) const {
-  const Index qpmin = opt_.qpmin - opt_.rpamin;
+Eigen::MatrixXd SigmaPairContraction(
+    const TCMatrix_gwbse& Mmn_, Index qpmin, Index qptotal_, Index nrows,
+    const std::function<void(Index, Eigen::MatrixXd&)>& makeX,
+    double block_bytes, double chunk_bytes) {
   const Index auxsize = Mmn_.auxsize();
   // X of a block of levels kept at once, and the chunk of all M_n gathered
   // for one product; the block size sets how often the integrals are read.
-  const double kBlockBytes = block_bytes_;
-  const double kChunkBytes = chunk_bytes_;
+  const double kBlockBytes = block_bytes;
+  const double kChunkBytes = chunk_bytes;
   const Index block = std::max<Index>(
       1, std::min<Index>(qptotal_, Index(kBlockBytes / (8.0 * double(nrows) *
                                                         double(auxsize)))));
@@ -81,6 +82,13 @@ Eigen::MatrixXd Sigma_base::PairContraction(
     }
   }
   return A;
+}
+
+Eigen::MatrixXd Sigma_base::PairContraction(
+    Index nrows,
+    const std::function<void(Index, Eigen::MatrixXd&)>& makeX) const {
+  return SigmaPairContraction(Mmn_, opt_.qpmin - opt_.rpamin, qptotal_, nrows,
+                              makeX, block_bytes_, chunk_bytes_);
 }
 
 Sigma_base::DiagPoleForm Sigma_base::PoleForm(Index) const {

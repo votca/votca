@@ -107,5 +107,21 @@ double Sigma_Exact_UKS::CalcCorrelationOffDiagElement(Index gw_level1,
   return 0.5 * (sums(0) + sums(1));
 }
 
+Eigen::MatrixXd Sigma_Exact_UKS::CalcCorrelationOffDiag(
+    const Eigen::VectorXd& frequencies) const {
+  const ExactPoles poles =
+      UKSPoles(getSpinRPAInputEnergies(), opt_.homo + 1 - opt_.rpamin,
+               rpa_omegas_, opt_.eta);
+  // residues of all levels as columns (pole index m + B s, as residues_)
+  const Index npoles = poles.npoles();
+  Eigen::MatrixXd residues_all(npoles, qptotal_);
+  for (Index l = 0; l < qptotal_; ++l) {
+    residues_all.col(l) =
+        Eigen::Map<const Eigen::VectorXd>(residues_[l].data(), npoles);
+  }
+  // one spin: half of the symmetrised sum (the closed-shell 2 x 1/2)
+  return 0.5 * exact_pole_sums::OffDiagonal(poles, residues_all, frequencies);
+}
+
 }  // namespace xtp
 }  // namespace votca

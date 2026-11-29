@@ -1721,6 +1721,73 @@ BOOST_AUTO_TEST_CASE(sigma_uks_batched_equals_direct) {
   libint2::finalize();
 }
 
+// Blocked UKS Sigma_x and off-diagonal Sigma_c (PairContraction,
+// exact_pole_sums::OffDiagonal) equal the element-wise sums, for an open
+// shell (homo_alpha = 4, homo_beta = 3, beta virtuals shifted).
+BOOST_AUTO_TEST_CASE(sigma_uks_blocked_offdiagonal_equals_elements) {
+  if (!libint2::initialized()) libint2::initialize();
+  for (const std::string integration : {"ppm", "exact"}) {
+    GWTestSystem system("mo_eigenvectors.mm", "vxc.mm");
+    TCMatrix_gwbse_spin Mmn;
+    Mmn.alpha = system.Mmn;
+    Mmn.beta = system.Mmn;
+    Logger log;
+    RPA_UKS rpa(log, Mmn);
+    rpa.configure(4, 3, 0, 16);
+    // beta: level 4 empty; virtuals raised so that the RPA stays stable
+    Eigen::VectorXd eb = system.mo_eigenvalues;
+    eb.tail(eb.size() - 4).array() += 0.5;
+    rpa.setRPAInputEnergies(system.mo_eigenvalues, eb);
+    PPM ppm;
+    if (integration == "ppm") {
+      ppm.PPM_construct_parameters(rpa);
+    }
+    for (auto spin :
+         {TCMatrix::SpinChannel::Alpha, TCMatrix::SpinChannel::Beta}) {
+      std::unique_ptr<Sigma_base_UKS> sigma = SigmaFactory_UKS().Create(
+          integration, Mmn, rpa, TCMatrix::SpinChannel(spin));
+      if (integration == "ppm") {
+        dynamic_cast<Sigma_PPM_UKS&>(*sigma).SetSharedPPM(ppm);
+      }
+      Sigma_base_UKS::options opt;
+      opt.homo = (spin == TCMatrix::SpinChannel::Alpha) ? 4 : 3;
+      opt.qpmin = 1;
+      opt.qpmax = 14;
+      opt.rpamin = 0;
+      opt.rpamax = 16;
+      opt.eta = 1e-3;
+      sigma->configure(opt);
+      const TCMatrix_gwbse& M =
+          (spin == TCMatrix::SpinChannel::Alpha) ? Mmn.alpha : Mmn.beta;
+      // Sigma_x before the screening rotates the integrals
+      const Eigen::MatrixXd sx = sigma->CalcExchangeMatrix();
+      Eigen::MatrixXd sx_ref(14, 14);
+      for (votca::Index m = 0; m < 14; ++m) {
+        for (votca::Index n = 0; n < 14; ++n) {
+          sx_ref(m, n) = -(M[m + 1]
+                               .topRows(opt.homo + 1)
+                               .cwiseProduct(M[n + 1].topRows(opt.homo + 1)))
+                              .sum();
+        }
+      }
+      BOOST_CHECK_SMALL((sx - sx_ref).cwiseAbs().maxCoeff(), 1e-12);
+
+      sigma->PrepareScreening();
+      const Eigen::VectorXd w =
+          (spin == TCMatrix::SpinChannel::Alpha ? system.mo_eigenvalues : eb)
+              .segment(1, 14)
+              .array() +
+          0.05;
+      const Eigen::MatrixXd blocked = sigma->CalcCorrelationOffDiag(w);
+      const Eigen::MatrixXd elements =
+          sigma->Sigma_base_UKS::CalcCorrelationOffDiag(w);
+      BOOST_CHECK_GT(elements.cwiseAbs().maxCoeff(), 1e-4);
+      BOOST_CHECK_SMALL((blocked - elements).cwiseAbs().maxCoeff(), 1e-12);
+    }
+  }
+  libint2::finalize();
+}
+
 // Frozen-core Sigma_x (Mmn from rpamin = 1 on) plus the exchange with the
 // frozen core level equals the all-electron Sigma_x in the window.
 BOOST_AUTO_TEST_CASE(core_exchange_completes_frozen_core_sigma_x) {

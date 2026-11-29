@@ -18,28 +18,27 @@
  */
 
 #include "votca/xtp/sigma_base_uks.h"
+#include "votca/xtp/sigma_pair_contraction.h"
 
 namespace votca {
 namespace xtp {
 
+Eigen::MatrixXd Sigma_base_UKS::PairContraction(
+    Index nrows,
+    const std::function<void(Index, Eigen::MatrixXd&)>& makeX) const {
+  return SigmaPairContraction(Mmn_, opt_.qpmin - opt_.rpamin, qptotal_, nrows,
+                              makeX, 4e9, 5e8);
+}
+
 Eigen::MatrixXd Sigma_base_UKS::CalcExchangeMatrix() const {
-  Eigen::MatrixXd result = Eigen::MatrixXd::Zero(qptotal_, qptotal_);
-  Index occlevel = opt_.homo - opt_.rpamin + 1;
-  Index qpmin = opt_.qpmin - opt_.rpamin;
-
-#pragma omp parallel for schedule(dynamic)
-  for (Index gw_level1 = 0; gw_level1 < qptotal_; gw_level1++) {
-    const Eigen::MatrixXd& Mmn1 = Mmn_[gw_level1 + qpmin];
-    for (Index gw_level2 = gw_level1; gw_level2 < qptotal_; gw_level2++) {
-      const Eigen::MatrixXd& Mmn2 = Mmn_[gw_level2 + qpmin];
-      double sigma_x =
-          -(Mmn1.topRows(occlevel).cwiseProduct(Mmn2.topRows(occlevel))).sum();
-      result(gw_level2, gw_level1) = sigma_x;
-    }
-  }
-
-  result = result.selfadjointView<Eigen::Lower>();
-  return result;
+  const Index occlevel = opt_.homo - opt_.rpamin + 1;
+  const Index qpmin = opt_.qpmin - opt_.rpamin;
+  // Sigma_x(m,n) = - sum_{i occ of this spin} sum_P M_m(i,P) M_n(i,P)
+  const Eigen::MatrixXd A =
+      PairContraction(occlevel, [&](Index m, Eigen::MatrixXd& X) {
+        X = Mmn_[m + qpmin].topRows(occlevel);
+      });
+  return -0.5 * (A + A.transpose());
 }
 
 Eigen::VectorXd Sigma_base_UKS::CalcCorrelationDiag(

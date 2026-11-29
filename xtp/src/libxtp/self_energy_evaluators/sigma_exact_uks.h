@@ -48,10 +48,11 @@ class Sigma_Exact_UKS : public Sigma_base_UKS {
                                        double frequency1,
                                        double frequency2) const final;
 
- private:
-  // void BuildScreeningModes(const Eigen::MatrixXd& XpY,
-  //                          const Eigen::VectorXd& omegas);
+  /// all pairs as blocked products (exact_pole_sums::OffDiagonal)
+  Eigen::MatrixXd CalcCorrelationOffDiag(
+      const Eigen::VectorXd& frequencies) const final;
 
+ private:
   Eigen::VectorXd rpa_omegas_;
   std::vector<Eigen::VectorXd> screening_modes_;
   std::vector<Eigen::MatrixXd> residues_;

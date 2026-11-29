@@ -11,6 +11,7 @@
 #include <memory>
 #include <unordered_set>
 
+#include "dfttimings.h"
 #include "logger.h"
 #include "orbitals.h"
 #include "qp_solver_utils.h"
@@ -261,6 +262,7 @@ class GW_UKS {
   Eigen::MatrixXd core_exchange_alpha_;  // see setCoreExchange
   Eigen::MatrixXd core_exchange_beta_;
   Index screening_builds_ = 0;
+  mutable DFTTimings timings_;
   Index qp_iterations_ = 0;
   void RecordCompetingRoots(Spin spin, Index gw_level,
                             const std::vector<QPRootCandidate>& roots,

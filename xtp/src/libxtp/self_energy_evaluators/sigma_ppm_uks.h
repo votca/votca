@@ -52,6 +52,10 @@ class Sigma_PPM_UKS : public Sigma_base_UKS {
                                        double frequency1,
                                        double frequency2) const final;
 
+  /// all pairs as blocked products (see Sigma_PPM::CalcCorrelationOffDiag)
+  Eigen::MatrixXd CalcCorrelationOffDiag(
+      const Eigen::VectorXd& frequencies) const final;
+
  private:
   template <class Term>
   double AccumulateDiag(Index gw_level, double frequency, Term term) const;
