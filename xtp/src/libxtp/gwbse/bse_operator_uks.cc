@@ -42,6 +42,23 @@ void BSE_OPERATOR_UKS<cqp, cx, cd, cd2>::configure(BSEOperatorUKS_Options opt) {
   setup_block(beta_, opt_.homo_beta, alpha_.size);
   size_total_ = alpha_.size + beta_.size;
   this->set_size(size_total_);
+  if constexpr (cd != 0 || cd2 != 0) {
+    auto make = [&](const TCMatrix_gwbse& M, const Eigen::MatrixXd& Hqp,
+                    Index homo, std::shared_ptr<SymmetricTiles> cache) {
+      auto op = std::make_shared<DirectOperator>(epsilon_0_inv_, M, Hqp);
+      BSEOperator_Options o;
+      o.homo = homo;
+      o.rpamin = opt_.rpamin;
+      o.qpmin = opt_.qpmin;
+      o.vmin = opt_.vmin;
+      o.cmax = opt_.cmax;
+      op->configure(o);
+      op->set_direct_cache(std::move(cache));
+      return op;
+    };
+    direct_alpha_ = make(Mmn_.alpha, Hqp_alpha_, opt_.homo_alpha, cache_alpha_);
+    direct_beta_ = make(Mmn_.beta, Hqp_beta_, opt_.homo_beta, cache_beta_);
+  }
 }
 
 template <Index cqp, Index cx, Index cd, Index cd2>
@@ -71,79 +88,6 @@ void BSE_OPERATOR_UKS<cqp, cx, cd, cd2>::add_exchange_block(
 }
 
 template <Index cqp, Index cx, Index cd, Index cd2>
-void BSE_OPERATOR_UKS<cqp, cx, cd, cd2>::add_direct_block(
-    Eigen::MatrixXd& y, const Eigen::MatrixXd& x, const SpinBlockInfo& out_blk,
-    const SpinBlockInfo& in_blk, const TCMatrix_gwbse& Mout,
-    const TCMatrix_gwbse& Min, double prefactor) const {
-  if (cd == 0 || prefactor == 0.0) {
-    return;
-  }
-
-  const Eigen::DiagonalMatrix<double, Eigen::Dynamic> eps =
-      epsilon_0_inv_.asDiagonal();
-
-  for (Index v1 = 0; v1 < out_blk.vtotal; ++v1) {
-    for (Index c1 = 0; c1 < out_blk.ctotal; ++c1) {
-
-      // rows correspond to c2, columns correspond to v2
-      const Eigen::MatrixXd left =
-          prefactor * Mout[c1 + out_blk.cmin_rpa].middleRows(in_blk.cmin_rpa,
-                                                             in_blk.ctotal);
-
-      const Eigen::MatrixXd right =
-          Min[v1 + out_blk.vmin_rpa].middleRows(in_blk.vmin_rpa, in_blk.vtotal);
-
-      // (ctotal_in x naux) * (naux x vtotal_in) = (ctotal_in x vtotal_in)
-      const Eigen::MatrixXd block = left * eps * right.transpose();
-
-      // Flattening column-major yields index order v2*ctotal + c2
-      const Eigen::VectorXd row =
-          Eigen::Map<const Eigen::VectorXd>(block.data(), block.size());
-
-      const Index out_idx = v1 * out_blk.ctotal + c1;
-      y.row(out_idx) += row.transpose() * x;
-    }
-  }
-}
-
-template <Index cqp, Index cx, Index cd, Index cd2>
-void BSE_OPERATOR_UKS<cqp, cx, cd, cd2>::add_direct2_block(
-    Eigen::MatrixXd& y, const Eigen::MatrixXd& x, const SpinBlockInfo& out_blk,
-    const SpinBlockInfo& in_blk, const TCMatrix_gwbse& Mout,
-    const TCMatrix_gwbse& Min, double prefactor) const {
-  if (cd2 == 0 || prefactor == 0.0) {
-    return;
-  }
-
-  const Eigen::DiagonalMatrix<double, Eigen::Dynamic> eps =
-      epsilon_0_inv_.asDiagonal();
-
-  for (Index c1 = 0; c1 < out_blk.ctotal; ++c1) {
-    const Eigen::MatrixXd left =
-        prefactor *
-        Mout[c1 + out_blk.cmin_rpa].middleRows(in_blk.vmin_rpa, in_blk.vtotal);
-
-    for (Index v1 = 0; v1 < out_blk.vtotal; ++v1) {
-      const Eigen::MatrixXd right =
-          Min[v1 + out_blk.vmin_rpa].middleRows(in_blk.cmin_rpa, in_blk.ctotal);
-
-      const Eigen::MatrixXd block = left * eps * right.transpose();
-
-      Eigen::VectorXd row(in_blk.vtotal * in_blk.ctotal);
-      for (Index v2 = 0; v2 < in_blk.vtotal; ++v2) {
-        for (Index c2 = 0; c2 < in_blk.ctotal; ++c2) {
-          const Index idx = v2 * in_blk.ctotal + c2;
-          row(idx) = block(v2, c2);
-        }
-      }
-
-      const Index out_idx = v1 * out_blk.ctotal + c1;
-      y.row(out_idx) += row.transpose() * x;
-    }
-  }
-}
-
-template <Index cqp, Index cx, Index cd, Index cd2>
 Eigen::MatrixXd BSE_OPERATOR_UKS<cqp, cx, cd, cd2>::matmul(
     const Eigen::MatrixXd& input) const {
 
@@ -162,19 +106,22 @@ Eigen::MatrixXd BSE_OPERATOR_UKS<cqp, cx, cd, cd2>::matmul(
   add_qp_block(y_alpha, x_alpha, alpha_, Hqp_alpha_);
   add_exchange_block(y_alpha, x_alpha, alpha_, alpha_, Mmn_.alpha, Mmn_.alpha,
                      static_cast<double>(cx));
-  add_direct_block(y_alpha, x_alpha, alpha_, alpha_, Mmn_.alpha, Mmn_.alpha,
-                   -static_cast<double>(cd));
-  add_direct2_block(y_alpha, x_alpha, alpha_, alpha_, Mmn_.alpha, Mmn_.alpha,
-                    -static_cast<double>(cd2));
+  if constexpr (cd != 0 || cd2 != 0) {
+    // DirectOperator applies -K; the UKS prefactor is cd (or cd2)
+    if (alpha_.size > 0) {
+      y_alpha += static_cast<double>(cd + cd2) * direct_alpha_->matmul(x_alpha);
+    }
+  }
 
   // Same-spin beta-beta
   add_qp_block(y_beta, x_beta, beta_, Hqp_beta_);
   add_exchange_block(y_beta, x_beta, beta_, beta_, Mmn_.beta, Mmn_.beta,
                      static_cast<double>(cx));
-  add_direct_block(y_beta, x_beta, beta_, beta_, Mmn_.beta, Mmn_.beta,
-                   -static_cast<double>(cd));
-  add_direct2_block(y_beta, x_beta, beta_, beta_, Mmn_.beta, Mmn_.beta,
-                    -static_cast<double>(cd2));
+  if constexpr (cd != 0 || cd2 != 0) {
+    if (beta_.size > 0) {
+      y_beta += static_cast<double>(cd + cd2) * direct_beta_->matmul(x_beta);
+    }
+  }
 
   // Cross-spin coupling. In the spin-unrestricted kernel
   //   A(ia s, jb s') = delta_ss' (e_a - e_i) + (ia|jb) - delta_ss' W(ij,ab)
@@ -216,6 +163,7 @@ Eigen::VectorXd BSE_OPERATOR_UKS<cqp, cx, cd, cd2>::diagonal() const {
       epsilon_0_inv_.asDiagonal();
 
   // alpha block
+#pragma omp parallel for schedule(dynamic)
   for (Index v = 0; v < alpha_.vtotal; ++v) {
     for (Index c = 0; c < alpha_.ctotal; ++c) {
       double entry = 0.0;
@@ -251,6 +199,7 @@ Eigen::VectorXd BSE_OPERATOR_UKS<cqp, cx, cd, cd2>::diagonal() const {
   }
 
   // beta block
+#pragma omp parallel for schedule(dynamic)
   for (Index v = 0; v < beta_.vtotal; ++v) {
     for (Index c = 0; c < beta_.ctotal; ++c) {
       double entry = 0.0;

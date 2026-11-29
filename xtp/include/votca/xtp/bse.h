@@ -47,7 +47,7 @@ class BSE {
  public:
   //  BSE(Logger& log, TCMatrix_gwbse& Mmn, const Eigen::MatrixXd& Hqp_in)
   //    :  log_(log),  Mmn_(Mmn),  Hqp_in_(Hqp_in){};
-  BSE(Logger& log, TCMatrix_gwbse& Mmn) : log_(log), Mmn_(Mmn) {};
+  BSE(Logger& log, TCMatrix_gwbse& Mmn) : log_(log), Mmn_(Mmn){};
 
   struct options {
     bool useTDA;
@@ -127,6 +127,7 @@ class BSE {
   static void setStateMatrixMemory(double bytes) {
     state_matrix_bytes_ = bytes;
   }
+  static double StateMatrixMemory() { return state_matrix_bytes_; }
 
  private:
   options opt_;
@@ -209,7 +210,7 @@ class BSE {
   void MatchDressingToRoute();
   SymmetricEigenSystem ScreenedInteraction(
       const Eigen::VectorXd& RPAInputEnergies, double energy,
-      DFTTimings& timings) const;
+      DFTTimings& timings, Index* n_negative = nullptr) const;
   Eigen::MatrixXd DirectTermDensity(
       const std::vector<std::pair<const Eigen::VectorXd*,
                                   const Eigen::VectorXd*>>& pairs) const;

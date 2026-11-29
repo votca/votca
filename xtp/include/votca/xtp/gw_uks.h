@@ -253,6 +253,9 @@ class GW_UKS {
   mutable Eigen::VectorXd tracked_root_[2];
   mutable Eigen::VectorXd tracked_Z_[2];
   mutable Eigen::VectorXd tracked_change_[2];
+  // HOMO-LUMO midpoint of the current QP guesses per spin, for the
+  // restricted QP scan (see GW::SolveQP_Grid)
+  mutable double qp_midgap_[2] = {0.0, 0.0};
   mutable bool tracking_active_ = false;
   mutable Index tracked_local_total_ = 0;
   Eigen::MatrixXd core_exchange_alpha_;  // see setCoreExchange

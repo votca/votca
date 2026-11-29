@@ -263,6 +263,137 @@ BOOST_AUTO_TEST_CASE(uks_closed_shell_equals_singlets_and_triplets) {
   libint2::finalize();
 }
 
+// Open shell (homo_alpha != homo_beta, different alpha and beta orbitals):
+// the UKS operators against the explicit sums of the unrestricted kernel,
+//   A(ia s, jb s') = delta_ss' [Hqp_s(a,b) delta_ij - Hqp_s(i,j) delta_ab
+//                    - sum_P M_a(b,P) w_P M_i(j,P)] + sum_P M_i(a,P) M_j(b,P)
+//   B(ia s, jb s') = sum_P M_i(a,P) M_j(b,P)
+//                    - delta_ss' sum_P M_a(j,P) w_P M_i(b,P),
+// with and without the kept direct terms.
+BOOST_AUTO_TEST_CASE(uks_open_shell_operators_equal_explicit_sums) {
+  libint2::initialize();
+  Orbitals orbitals;
+  orbitals.QMAtoms().LoadFromFile(std::string(XTP_TEST_DATA_FOLDER) +
+                                  "/bse/molecule.xyz");
+  orbitals.SetupDftBasis(std::string(XTP_TEST_DATA_FOLDER) + "/bse/3-21G.xml");
+  AOBasis aobasis = orbitals.getDftBasis();
+  const Eigen::MatrixXd MOs = votca::tools::EigenIO_MatrixMarket::ReadMatrix(
+      std::string(XTP_TEST_DATA_FOLDER) + "/bse_operator/MOs.mm");
+  // beta orbitals: a rotation of the alpha ones, so that the spins differ
+  std::srand(7);
+  const votca::Index nmo = MOs.cols();
+  const Eigen::MatrixXd U = (Eigen::MatrixXd::Identity(nmo, nmo) +
+                             0.2 * Eigen::MatrixXd::Random(nmo, nmo))
+                                .householderQr()
+                                .householderQ();
+  const Eigen::MatrixXd MOs_beta = MOs * U;
+  TCMatrix_gwbse_spin M;
+  M.alpha.Initialize(aobasis.AOBasisSize(), 0, 16, 0, 16);
+  M.alpha.Fill(aobasis, aobasis, MOs);
+  M.beta.Initialize(aobasis.AOBasisSize(), 0, 16, 0, 16);
+  M.beta.Fill(aobasis, aobasis, MOs_beta);
+  Eigen::VectorXd w(aobasis.AOBasisSize());
+  for (votca::Index i = 0; i < w.size(); ++i) {
+    w(i) = 0.3 + 0.6 * double(i) / double(w.size());
+  }
+  BSEOperatorUKS_Options opt;
+  opt.homo_alpha = 4;
+  opt.homo_beta = 3;
+  opt.rpamin = 0;
+  opt.qpmin = 0;
+  opt.vmin = 1;
+  opt.cmax = 9;
+  const votca::Index nlev = opt.cmax - opt.vmin + 1;
+  Eigen::MatrixXd Hqp_a = Eigen::MatrixXd::Random(nlev, nlev);
+  Hqp_a = (Hqp_a + Hqp_a.transpose()).eval();
+  Eigen::MatrixXd Hqp_b = Eigen::MatrixXd::Random(nlev, nlev);
+  Hqp_b = (Hqp_b + Hqp_b.transpose()).eval();
+
+  struct Block {
+    const TCMatrix_gwbse* M;
+    const Eigen::MatrixXd* Hqp;
+    votca::Index homo, nv, nc, offset;
+  };
+  const votca::Index nv_a = opt.homo_alpha - opt.vmin + 1;
+  const votca::Index nc_a = opt.cmax - opt.homo_alpha;
+  const votca::Index nv_b = opt.homo_beta - opt.vmin + 1;
+  const votca::Index nc_b = opt.cmax - opt.homo_beta;
+  const std::array<Block, 2> blocks{
+      Block{&M.alpha, &Hqp_a, opt.homo_alpha, nv_a, nc_a, 0},
+      Block{&M.beta, &Hqp_b, opt.homo_beta, nv_b, nc_b, nv_a * nc_a}};
+  const votca::Index n = nv_a * nc_a + nv_b * nc_b;
+  Eigen::MatrixXd A = Eigen::MatrixXd::Zero(n, n);
+  Eigen::MatrixXd B = Eigen::MatrixXd::Zero(n, n);
+  for (std::size_t s1 = 0; s1 < 2; ++s1) {
+    const Block& b1 = blocks[s1];
+    for (std::size_t s2 = 0; s2 < 2; ++s2) {
+      const Block& b2 = blocks[s2];
+      for (votca::Index i = 0; i < b1.nv; ++i) {
+        for (votca::Index a = 0; a < b1.nc; ++a) {
+          const votca::Index I = opt.vmin + i;  // MO indices (rpamin = 0)
+          const votca::Index Aa = b1.homo + 1 + a;
+          const votca::Index r = b1.offset + i * b1.nc + a;
+          for (votca::Index j = 0; j < b2.nv; ++j) {
+            for (votca::Index b = 0; b < b2.nc; ++b) {
+              const votca::Index J = opt.vmin + j;
+              const votca::Index Bb = b2.homo + 1 + b;
+              const votca::Index c = b2.offset + j * b2.nc + b;
+              const double x = (*b1.M)[I].row(Aa).dot((*b2.M)[J].row(Bb));
+              double a_rc = x;
+              double b_rc = x;
+              if (s1 == s2) {
+                const auto& Mm = *b1.M;
+                const Eigen::MatrixXd& H = *b1.Hqp;
+                // Hqp rows: occupied vmin..homo, then the virtuals
+                if (i == j) {
+                  a_rc += H(b1.nv + a, b1.nv + b);
+                }
+                if (a == b) {
+                  a_rc -= H(i, j);
+                }
+                a_rc -= (Mm[Aa].row(Bb).array() * w.transpose().array() *
+                         Mm[I].row(J).array())
+                            .sum();
+                b_rc -= (Mm[Aa].row(J).array() * w.transpose().array() *
+                         Mm[I].row(Bb).array())
+                            .sum();
+              }
+              A(r, c) = a_rc;
+              B(r, c) = b_rc;
+            }
+          }
+        }
+      }
+    }
+  }
+  auto Dense = [](auto& op) {
+    return Eigen::MatrixXd(op *
+                           Eigen::MatrixXd::Identity(op.rows(), op.cols()));
+  };
+  for (bool cached : {false, true}) {
+    ExcitonUKSOperator_TDA uA(w, M, Hqp_a, Hqp_b);
+    ExcitonUKSOperator_BTDA_B uB(w, M, Hqp_a, Hqp_b);
+    if (cached) {
+      uA.set_direct_caches(std::make_shared<SymmetricTiles>(),
+                           std::make_shared<SymmetricTiles>());
+      uB.set_direct_caches(std::make_shared<SymmetricTiles>(),
+                           std::make_shared<SymmetricTiles>());
+    }
+    uA.configure(opt);
+    uB.configure(opt);
+    BOOST_REQUIRE_EQUAL(uA.rows(), n);
+    const Eigen::MatrixXd DA = Dense(uA);
+    const Eigen::MatrixXd DB = Dense(uB);
+    BOOST_CHECK_SMALL((DA - A).cwiseAbs().maxCoeff(), 1e-12);
+    BOOST_CHECK_SMALL((DB - B).cwiseAbs().maxCoeff(), 1e-12);
+    BOOST_CHECK_SMALL((uA.diagonal() - A.diagonal()).cwiseAbs().maxCoeff(),
+                      1e-12);
+    BOOST_CHECK_SMALL((uB.diagonal() - B.diagonal()).cwiseAbs().maxCoeff(),
+                      1e-12);
+  }
+  libint2::finalize();
+}
+
 // The cached dense direct term must give the same products as the row loop.
 BOOST_AUTO_TEST_CASE(direct_term_cache_equals_row_loop) {
   libint2::initialize();

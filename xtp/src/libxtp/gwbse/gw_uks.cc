@@ -99,12 +99,11 @@ void GW_UKS::configure(const options& opt) {
     XTP_LOG(Log::error, log_)
         << TimeStamp() << " UKS " << SpinName(spin)
         << " effective ranges: HOMO=" << homo << " LUMO=" << lumo
-        << " | RPA occ[" << opt_.rpamin << ":" << homo << "]"
-        << " virt[" << lumo << ":" << opt_.rpamax << "]"
-        << " (#occ=" << n_occ_rpa << ", #virt=" << n_virt_rpa << ")"
-        << " | GW occ[" << qp_occ_min << ":" << qp_occ_max << "]"
-        << " virt[" << qp_virt_min << ":" << qp_virt_max << "]"
-        << " (#occ=" << n_occ_qp << ", #virt=" << n_virt_qp << ")"
+        << " | RPA occ[" << opt_.rpamin << ":" << homo << "]" << " virt["
+        << lumo << ":" << opt_.rpamax << "]" << " (#occ=" << n_occ_rpa
+        << ", #virt=" << n_virt_rpa << ")" << " | GW occ[" << qp_occ_min << ":"
+        << qp_occ_max << "]" << " virt[" << qp_virt_min << ":" << qp_virt_max
+        << "]" << " (#occ=" << n_occ_qp << ", #virt=" << n_virt_qp << ")"
         << std::flush;
   };
 
@@ -518,6 +517,20 @@ Eigen::VectorXd GW_UKS::SolveQP(Spin spin,
 #endif
 
   const std::size_t si = (spin == Spin::Alpha) ? 0 : 1;
+  // HOMO-LUMO midpoint of the current QP guesses of this spin (DFT energies
+  // where a level is outside the QP range), for SolveQP_Grid's restricted
+  // window
+  {
+    const Index homo = Homo(spin);
+    const Index h = homo - opt_.qpmin;
+    const Eigen::VectorXd& dft = DftEnergies(spin);
+    const double e_homo = (h >= 0 && h < qptotal_) ? frequencies[h] : dft(homo);
+    const double e_lumo =
+        (h + 1 >= 0 && h + 1 < qptotal_) ? frequencies[h + 1] : dft(homo + 1);
+    qp_midgap_[si] = 0.5 * (e_homo + e_lumo);
+  }
+  Eigen::Array<bool, Eigen::Dynamic, 1> converged =
+      Eigen::Array<bool, Eigen::Dynamic, 1>::Zero(qptotal_);
   const bool track = opt_.qp_root_tracking;
   const bool use_tracked =
       track && tracking_active_ && tracked_root_[si].size() == qptotal_;
@@ -565,10 +578,12 @@ Eigen::VectorXd GW_UKS::SolveQP(Spin spin,
 
     if (newf) {
       frequencies_new[gw_level] = newf.value();
+      converged[gw_level] = true;
     } else {
       newf = SolveQP_Grid(spin, intercept, initial_f, gw_level, &grid_stats);
       if (newf) {
         frequencies_new[gw_level] = newf.value();
+        converged[gw_level] = true;
       } else {
         newf = SolveQP_Linearisation(spin, intercept, initial_f, gw_level,
                                      &lin_stats);
@@ -620,6 +635,20 @@ Eigen::VectorXd GW_UKS::SolveQP(Spin spin,
     tracked_Z_[si] = Z_new;
     tracked_local_total_ += n_local;
   }
+  if (!converged.all()) {
+    std::vector<Index> states;
+    for (Index l = 0; l < qptotal_; ++l) {
+      if (!converged[l]) {
+        states.push_back(l + opt_.qpmin);
+      }
+    }
+    IndexParser rp;
+    XTP_LOG(Log::error, log_)
+        << TimeStamp() << " Not converged " << SpinName(spin)
+        << " PQP levels (linearised solution used): "
+        << rp.CreateIndexString(states) << "; increase the grid search interval"
+        << std::flush;
+  }
   return frequencies_new;
 }
 
@@ -663,11 +692,21 @@ boost::optional<double> GW_UKS::SolveQP_Grid(Spin spin, double intercept0,
     const Index mo_level = gw_level + opt_.qpmin;
     const bool is_occupied = (mo_level <= Homo(spin));
 
+    // As GW::SolveQP_Grid: the fixed bounds assume the level lies inside
+    // them. An occupied level above -qp_zero_margin (the extra electron of
+    // an anion) or a virtual level below qp_virtual_min_energy would make
+    // every restricted scan fail; then the bound moves to this spin's
+    // HOMO-LUMO midpoint.
+    const double midgap = qp_midgap_[spin == Spin::Alpha ? 0 : 1];
     if (is_occupied) {
-      restricted_right_limit = std::min(full_right_limit, -opt_.qp_zero_margin);
+      const double bound =
+          (frequency0 < -opt_.qp_zero_margin) ? -opt_.qp_zero_margin : midgap;
+      restricted_right_limit = std::min(full_right_limit, bound);
     } else {
-      restricted_left_limit =
-          std::max(full_left_limit, opt_.qp_virtual_min_energy);
+      const double bound = (frequency0 > opt_.qp_virtual_min_energy)
+                               ? opt_.qp_virtual_min_energy
+                               : midgap;
+      restricted_left_limit = std::max(full_left_limit, bound);
     }
 
     const double tol = 1e-12;

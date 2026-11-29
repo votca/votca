@@ -721,6 +721,19 @@ class Orbitals {
   std::array<Eigen::MatrixXd, 3> CalcExcitonTransitionDipoles(
       const QMStateType &type, Index nstates) const;
 
+  /// <S^2> of the UKS reference determinant,
+  ///   M(M+1) + N_beta - sum_{i occ alpha, j occ beta} |<i_alpha|j_beta>|^2.
+  double GroundStateSpinSquared() const;
+
+  /// <S^2> of the stored UKS excitons (ExcitonUKS). For an excitation
+  /// sum Xa E^alpha + Xb E^beta acting on the reference (normalised):
+  ///   <S^2> = <S^2>_0 - [Q_cc.(Xa^T Xa) - Q_vv.(Xa Xa^T)
+  ///           + R_cc.(Xb^T Xb) - R_vv.(Xb Xb^T) + 2 Xa.(S_vv Xb S_cc^T)],
+  /// S = C_alpha^T S_AO C_beta, Q = S[:,occ_b] S[:,occ_b]^T,
+  /// R = S[occ_a,:]^T S[occ_a,:]; exact within the single excitations
+  /// (TDA). For the full BSE the X part, renormalised, is used.
+  Eigen::VectorXd ExcitonUKSSpinSquared() const;
+
   /// Write the orbital container to a checkpoint file on disk.
   void WriteToCpt(const std::string &filename) const;
 

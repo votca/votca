@@ -480,9 +480,14 @@ void GWBSE::Initialize(tools::Property& options) {
   }
 
   if (is_uks) {
+    // as for closed shells: "all" is GW + BSE, "exciton_uks" (or
+    // "excitons") alone is the BSE on the QP data stored in the .orb
+    if (tasks_string.find("all") != std::string::npos) {
+      do_gw_ = true;
+      do_bse_exciton_uks_ = true;
+    }
     if (tasks_string.find("excitons") != std::string::npos ||
         tasks_string.find("exciton_uks") != std::string::npos) {
-      do_gw_ = true;
       do_bse_exciton_uks_ = true;
     }
 
@@ -495,14 +500,14 @@ void GWBSE::Initialize(tools::Property& options) {
     }
   } else {
     if (tasks_string.find("all") != std::string::npos) {
-      if (is_uks) {
-        do_gw_ = true;
-        do_bse_exciton_uks_ = true;
-      } else {
-        do_gw_ = true;
-        do_bse_singlets_ = true;
-        do_bse_triplets_ = true;
-      }
+      do_gw_ = true;
+      do_bse_singlets_ = true;
+      do_bse_triplets_ = true;
+    }
+    if (tasks_string.find("exciton_uks") != std::string::npos) {
+      throw std::runtime_error(
+          "Invalid gwbse task for a closed-shell reference: 'exciton_uks' "
+          "needs unrestricted orbitals. Use 'singlets' and/or 'triplets'.");
     }
     if (tasks_string.find("singlets") != std::string::npos) {
       do_bse_singlets_ = true;
@@ -524,12 +529,6 @@ void GWBSE::Initialize(tools::Property& options) {
   }
   if (do_bse_exciton_uks_) {
     XTP_LOG(Log::error, *pLog_) << " exciton_uks " << flush;
-  }
-  if (exciton_dipole_states_ > 0 && do_bse_exciton_uks_) {
-    XTP_LOG(Log::error, *pLog_)
-        << " bse.exciton_dipoles is only implemented for restricted singlets "
-           "and triplets, ignored for UKS excitons"
-        << flush;
   }
 
   if (options.exists("bse.fragments")) {
@@ -953,6 +952,11 @@ void GWBSE::addoutput(tools::Property& summary) {
       oscs =
           orbitals_.Oscillatorstrengths(QMStateType(QMStateType::ExcitonUKS));
     }
+    // spin contamination of the excitons
+    const Eigen::VectorXd s2 = orbitals_.ExcitonUKSSpinSquared();
+    exciton_uks_summary.setAttribute(
+        "reference_S2",
+        (boost::format("%1$.6f") % orbitals_.GroundStateSpinSquared()).str());
 
     for (Index state = 0;
          state <
@@ -964,6 +968,7 @@ void GWBSE::addoutput(tools::Property& summary) {
                         (boost::format("%1$+1.6f ") %
                          (orbitals_.BSEUKS().eigenvalues()(state) * hrt2ev))
                             .str());
+      level_summary.add("S2", (boost::format("%1$.6f") % s2(state)).str());
       const Index ndip =
           static_cast<Index>(orbitals_.TransitionDipoles().size());
       const Index nosc = static_cast<Index>(oscs.size());
@@ -1138,7 +1143,7 @@ bool GWBSE::Evaluate() {
          (!orbitals_.hasQPdiagAlpha() || !orbitals_.hasQPdiagBeta()))) {
       throw std::runtime_error(
           "You want no GW calculation but the orb file has no matching QP "
-          "coefficients.");
+          "coefficients. Add 'gw' to gwbse.tasks (or use 'all').");
     }
   }
   const bool is_uks = orbitals_.hasUnrestrictedOrbitals();
@@ -1157,6 +1162,25 @@ bool GWBSE::Evaluate() {
     XTP_LOG(Log::error, *pLog_)
         << TimeStamp() << " Calculating beta spin Mmn " << flush;
     Mmn_spin.beta.Fill(auxbasis, dftbasis, orbitals_.MOs_beta().eigenvectors());
+    // options of the closed-shell path that the UKS path does not have
+    std::vector<std::string> ignored;
+    if (stream_rpa_) {
+      ignored.push_back("stream_rpa");
+    }
+    if (!sigma_plot_states_.empty()) {
+      ignored.push_back("gw.sigma_plot");
+    }
+    if (do_sigma_dump_) {
+      ignored.push_back("gw.sigma_dump");
+    }
+    if (exciton_dipole_states_ > 0) {
+      ignored.push_back("bse.exciton_dipoles");
+    }
+    for (const std::string& opt : ignored) {
+      XTP_LOG(Log::error, *pLog_)
+          << TimeStamp() << " Warning: " << opt
+          << " is not implemented for UKS and is ignored" << flush;
+    }
   } else {
     if (inactive_.complete_g) {
       // the inactive occupied levels in front stay in G, not in the RPA;

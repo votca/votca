@@ -976,6 +976,84 @@ std::array<Eigen::MatrixXd, 3> Orbitals::CalcExcitonTransitionDipoles(
   return result;
 }
 
+namespace {
+// alpha-beta MO overlap S = C_a^T S_AO C_b
+Eigen::MatrixXd AlphaBetaOverlap(const Orbitals& orb) {
+  AOOverlap ov;
+  ov.Fill(orb.getDftBasis());
+  return orb.MOs().eigenvectors().transpose() * ov.Matrix() *
+         orb.MOs_beta().eigenvectors();
+}
+}  // namespace
+
+double Orbitals::GroundStateSpinSquared() const {
+  if (!hasUnrestrictedOrbitals()) {
+    throw std::runtime_error(
+        "Orbitals::GroundStateSpinSquared needs unrestricted orbitals");
+  }
+  const Index na = getNumberOfAlphaElectrons();
+  const Index nb = getNumberOfBetaElectrons();
+  const Eigen::MatrixXd S = AlphaBetaOverlap(*this);
+  const double M = 0.5 * double(na - nb);
+  return M * (M + 1.0) + double(nb) - S.topLeftCorner(na, nb).squaredNorm();
+}
+
+Eigen::VectorXd Orbitals::ExcitonUKSSpinSquared() const {
+  if (!hasUnrestrictedOrbitals() || BSE_uks_.eigenvectors().cols() == 0) {
+    throw std::runtime_error(
+        "Orbitals::ExcitonUKSSpinSquared needs UKS BSE excitons");
+  }
+  const Index na = getNumberOfAlphaElectrons();
+  const Index nb = getNumberOfBetaElectrons();
+  const Index vmin = bse_vmin_;
+  const Index cmax = bse_cmax_;
+  // BSE windows per spin, as in the UKS BSE operator
+  const Index va = na - vmin, ca = cmax - na + 1;
+  const Index vb = nb - vmin, cb = cmax - nb + 1;
+  const Index sa = va * ca, sb = vb * cb;
+  const Eigen::MatrixXd& X = BSE_uks_.eigenvectors();
+  if (X.rows() != sa + sb) {
+    throw std::runtime_error(
+        "Orbitals::ExcitonUKSSpinSquared: exciton size does not match the "
+        "alpha and beta BSE windows");
+  }
+  const Eigen::MatrixXd S = AlphaBetaOverlap(*this);
+  const double M = 0.5 * double(na - nb);
+  const double s2_0 =
+      M * (M + 1.0) + double(nb) - S.topLeftCorner(na, nb).squaredNorm();
+  // Q (alpha MOs) and R (beta MOs) in the BSE windows
+  const Eigen::MatrixXd Q = S.leftCols(nb) * S.leftCols(nb).transpose();
+  const Eigen::MatrixXd R = S.topRows(na).transpose() * S.topRows(na);
+  const Eigen::MatrixXd Q_vv = Q.block(vmin, vmin, va, va);
+  const Eigen::MatrixXd Q_cc = Q.block(na, na, ca, ca);
+  const Eigen::MatrixXd R_vv = R.block(vmin, vmin, vb, vb);
+  const Eigen::MatrixXd R_cc = R.block(nb, nb, cb, cb);
+  const Eigen::MatrixXd S_vv = S.block(vmin, vmin, va, vb);
+  const Eigen::MatrixXd S_cc = S.block(na, nb, ca, cb);
+
+  Eigen::VectorXd result(X.cols());
+  for (Index s = 0; s < X.cols(); ++s) {
+    Eigen::VectorXd x = X.col(s);
+    const double norm = x.norm();
+    if (norm > 0.0) {
+      x /= norm;
+    }
+    // stored (c,v) column-major: the maps are X_alpha^T and X_beta^T
+    const Eigen::Map<const Eigen::MatrixXd> xa_t(x.data(), ca, va);
+    const Eigen::Map<const Eigen::MatrixXd> xb_t(x.data() + sa, cb, vb);
+    const Eigen::MatrixXd Xa = xa_t.transpose();  // (v, c)
+    const Eigen::MatrixXd Xb = xb_t.transpose();
+    const double delta =
+        Q_cc.cwiseProduct(Xa.transpose() * Xa).sum() -
+        Q_vv.cwiseProduct(Xa * Xa.transpose()).sum() +
+        R_cc.cwiseProduct(Xb.transpose() * Xb).sum() -
+        R_vv.cwiseProduct(Xb * Xb.transpose()).sum() +
+        2.0 * Xa.cwiseProduct(S_vv * Xb * S_cc.transpose()).sum();
+    result(s) = s2_0 - delta;
+  }
+  return result;
+}
+
 void Orbitals::OrderMOsbyEnergy() {
   std::vector<Index> sort_index = SortEnergies();
   tools::EigenSystem MO_copy = mos_;

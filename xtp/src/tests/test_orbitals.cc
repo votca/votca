@@ -585,3 +585,48 @@ BOOST_AUTO_TEST_CASE(exciton_transition_dipoles_full_bse) {
       std::runtime_error);
   libint2::finalize();
 }
+
+// <S^2> of UKS excitons (Orbitals::ExcitonUKSSpinSquared): with identical
+// alpha and beta orbitals of a closed shell, X_beta = +X_alpha is a singlet
+// (0) and X_beta = -X_alpha the M_S = 0 triplet (2); the reference has
+// <S^2> = 0, and with one more alpha electron S(S+1) = 3/4. The general
+// open-shell expression was checked against pyscf.fci.spin_op.spin_square
+// on CI vectors (UHF orbitals, to 1e-14).
+BOOST_AUTO_TEST_CASE(exciton_uks_spin_squared_limits) {
+  libint2::initialize();
+  Orbitals orb;
+  SetupExcitonOrbitals(orb);  // 4 alpha, 4 beta electrons, BSE 0..16
+  {
+    // the stored MOs are orthonormal to ~1e-6 only: Loewdin-orthonormalise
+    AOOverlap ov;
+    ov.Fill(orb.getDftBasis());
+    Eigen::MatrixXd& C = orb.MOs().eigenvectors();
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(C.transpose() *
+                                                      ov.Matrix() * C);
+    C = (C * es.operatorInverseSqrt()).eval();
+  }
+  orb.MOs_beta() = orb.MOs();
+  BOOST_REQUIRE(orb.hasUnrestrictedOrbitals());
+  BOOST_CHECK_SMALL(orb.GroundStateSpinSquared(), 1e-10);
+
+  const Index nv = 4, nc = 13, n = nv * nc;
+  std::srand(13);
+  Eigen::VectorXd x = Eigen::VectorXd::Random(n);
+  x.normalize();
+  Eigen::MatrixXd X(2 * n, 3);
+  X.col(0) << x, x;              // singlet
+  X.col(1) << x, -x;             // triplet M_S = 0
+  X.col(2) << 3.0 * x, 3.0 * x;  // not normalised: the result is
+  orb.BSEUKS().eigenvectors() = X;
+  orb.BSEUKS().eigenvalues() = Eigen::VectorXd::Ones(3);
+  orb.setTDAApprox(true);
+  const Eigen::VectorXd s2 = orb.ExcitonUKSSpinSquared();
+  BOOST_CHECK_SMALL(s2(0), 1e-10);
+  BOOST_CHECK_CLOSE(s2(1), 2.0, 1e-8);
+  BOOST_CHECK_SMALL(s2(2), 1e-10);
+
+  // doublet reference with identical orbitals: exactly 3/4
+  orb.setNumberOfAlphaElectrons(5);
+  BOOST_CHECK_CLOSE(orb.GroundStateSpinSquared(), 0.75, 1e-8);
+  libint2::finalize();
+}

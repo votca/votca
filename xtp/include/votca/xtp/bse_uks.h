@@ -24,6 +24,7 @@
 #include "logger.h"
 #include "orbitals.h"
 #include "qmfragment.h"
+#include "symmetric_tiles.h"
 #include "threecenter.h"
 
 namespace votca {
@@ -52,8 +53,9 @@ class BSE_UKS {
     double dyn_tolerance;
   };
 
-  BSE_UKS(Logger& log, const TCMatrix_gwbse_spin& Mmn)
-      : log_(log), Mmn_raw_(Mmn), Mmn_(Mmn) {}
+  /// Works on Mmn in place: the screening rotates its auxiliary frame
+  /// (orthogonal, so exchange integrals and the RPA are unchanged), no copy.
+  BSE_UKS(Logger& log, TCMatrix_gwbse_spin& Mmn) : log_(log), Mmn_(Mmn) {}
 
   void configure_with_precomputed_screening(
       const options& opt, Index homo_alpha, Index homo_beta,
@@ -77,9 +79,19 @@ class BSE_UKS {
   };
 
   Logger& log_;
-  const TCMatrix_gwbse_spin& Mmn_raw_;
-  TCMatrix_gwbse_spin Mmn_;
+  TCMatrix_gwbse_spin& Mmn_;
   options opt_;
+
+  // the screened direct terms (Hd, Hd2) per spin block, kept if the memory
+  // budget allows (see BSE::DecideDirectCaches)
+  struct DirectCaches {
+    std::shared_ptr<SymmetricTiles> hd_alpha, hd_beta, hd2_alpha, hd2_beta;
+    bool hd_decided = false;
+    bool hd2_decided = false;
+  };
+  mutable DirectCaches direct_caches_;
+  void DecideDirectCaches(bool coupling) const;
+  void ReleaseDirectCaches() const { direct_caches_ = DirectCaches(); }
 
   Index homo_alpha_ = 0;
   Index homo_beta_ = 0;
@@ -99,10 +111,6 @@ class BSE_UKS {
                                 const Eigen::VectorXd& RPAInputEnergies,
                                 Index homo) const;
 
-  void SetupDirectInteractionOperator(
-      const Eigen::VectorXd& RPAInputEnergiesAlpha,
-      const Eigen::VectorXd& RPAInputEnergiesBeta, double energy);
-
   template <typename BSE_OPERATOR>
   void configureBSEOperator(BSE_OPERATOR& H) const;
 
@@ -119,10 +127,6 @@ class BSE_UKS {
 
   template <typename BSE_OPERATOR>
   tools::EigenSystem solve_hermitian(BSE_OPERATOR& h) const;
-
-  template <typename BSE_OPERATOR_A, typename BSE_OPERATOR_B>
-  tools::EigenSystem Solve_nonhermitian_Davidson(BSE_OPERATOR_A& Aop,
-                                                 BSE_OPERATOR_B& Bop) const;
 
   void PrintWeightsUKS(const Eigen::VectorXd& coeffs) const;
 };
