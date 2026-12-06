@@ -138,9 +138,8 @@ Eigen::VectorXd ExcitonOverlaps(const Orbitals& ref, const QMState& ref_state,
     if (type != ref_state.Type()) {
       throw std::runtime_error("ExcitonOverlaps: UKS excitons with others");
     }
-    Eigen::VectorXd ov = ExcitonOverlapsUKS(ref, cur, S,
-                                            eref.eigenvectors().col(k),
-                                            ecur.eigenvectors());
+    Eigen::VectorXd ov = ExcitonOverlapsUKS(
+        ref, cur, S, eref.eigenvectors().col(k), ecur.eigenvectors());
     if (!ref.getTDAApprox() && !cur.getTDAApprox() &&
         eref.eigenvectors2().cols() > 0 && ecur.eigenvectors2().cols() > 0) {
       ov -= ExcitonOverlapsUKS(ref, cur, S, eref.eigenvectors2().col(k),

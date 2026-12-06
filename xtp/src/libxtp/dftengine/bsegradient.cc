@@ -459,7 +459,9 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
             const Eigen::MatrixXd sLR = gLR + gLR.transpose();
             const Eigen::MatrixXd t = C.transpose() * (I * (Cw * sLR));
 #pragma omp critical(bsegradient_Q)
-            { Qw += t; }
+            {
+              Qw += t;
+            }
           });
       Q.middleCols(lo, nw) = Qw;
     }
@@ -1422,8 +1424,7 @@ Eigen::MatrixXd DFTEngine::RelaxedDensityMatrix(const Orbitals& orb,
         "RelaxedDensityMatrix: not for truncated or embedded (PbE) bases");
   }
   const QMStateType type = state.Type();
-  if (type == QMStateType::ExcitonUKS ||
-      type == QMStateType::PQPstateAlpha ||
+  if (type == QMStateType::ExcitonUKS || type == QMStateType::PQPstateAlpha ||
       type == QMStateType::PQPstateBeta) {
     // UKS: an exciton or a perturbative QP level of one spin
     const bool exciton = (type == QMStateType::ExcitonUKS);
@@ -1453,20 +1454,19 @@ Eigen::MatrixXd DFTEngine::RelaxedDensityMatrix(const Orbitals& orb,
             "screening)");
       }
     }
-    if (response && (res.qp_rebuild_error > 1e-4 ||
-                     res.rpa_rebuild_error > 1e-4)) {
+    if (response &&
+        (res.qp_rebuild_error > 1e-4 || res.rpa_rebuild_error > 1e-4)) {
       throw std::runtime_error(
           "RelaxedDensityMatrix: the UKS QP energies rebuilt from the orb "
           "data differ from the GW ones by " +
-          std::to_string(std::max(res.qp_rebuild_error,
-                                  res.rpa_rebuild_error)) +
+          std::to_string(
+              std::max(res.qp_rebuild_error, res.rpa_rebuild_error)) +
           " Ha");
     }
     // removing an electron from an occupied level of that spin
     const Index homo_s = (spin == 0) ? orb.getNumberOfAlphaElectrons() - 1
                                      : orb.getNumberOfBetaElectrons() - 1;
-    const double sign =
-        (!exciton && state.StateIdx() <= homo_s) ? -1.0 : 1.0;
+    const double sign = (!exciton && state.StateIdx() <= homo_s) ? -1.0 : 1.0;
     return orb.DensityMatrixGroundState() + sign * res.relaxed_density;
   }
   BSEGradientInput in;

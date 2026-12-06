@@ -236,8 +236,7 @@ std::string QMRegion::RelaxedDensityUnavailable() const {
   const QMStateType type = initstate_.Type();
   if (type != QMStateType::Singlet && type != QMStateType::Triplet &&
       type != QMStateType::PQPstate && type != QMStateType::ExcitonUKS &&
-      type != QMStateType::PQPstateAlpha &&
-      type != QMStateType::PQPstateBeta) {
+      type != QMStateType::PQPstateAlpha && type != QMStateType::PQPstateBeta) {
     return "only for BSE excitons (singlets, triplets, UKS excitons) and "
            "perturbative QP levels (pqpN, pqpaN, pqpbN), not " +
            type.ToLongString();

@@ -312,8 +312,8 @@ class DFTEngine {
     Index qpmin = 0;
     Index qpmax = -1;
     std::array<Eigen::VectorXd, 2> qp_energies;  // qpmin..qpmax per spin
-    std::string sigma_integrator = "ppm";  // ppm or exact
-    double sigma_eta = 1e-3;               // gw.eta
+    std::string sigma_integrator = "ppm";        // ppm or exact
+    double sigma_eta = 1e-3;                     // gw.eta
     double ppm_imag = 0.5;
     bool qp_selfconsistent = false;  // evGW
     std::string out_of_window_shift = "max";
@@ -353,14 +353,14 @@ class DFTEngine {
       const Orbitals& orb, Index index);
   /// The input for the energy of QP level `level` of spin `spin` (0 alpha,
   /// 1 beta) of a UKS GW run in orb (window: the RPA window).
-  static BSEGradientInputUKS QPGradientInputUKSFromOrbitals(
-      const Orbitals& orb, Index level, Index spin);
+  static BSEGradientInputUKS QPGradientInputUKSFromOrbitals(const Orbitals& orb,
+                                                            Index level,
+                                                            Index spin);
   /// Switches on the QP-correction response for gw.mode G0W0/evGW with the
   /// ppm or exact self-energy; false (input unchanged) otherwise.
   static bool ConfigureQPResponseUKS(BSEGradientInputUKS& input,
                                      const Orbitals& orb,
-                                     const tools::Property& gwbse,
-                                     Logger* log);
+                                     const tools::Property& gwbse, Logger* log);
 
   /// Relaxed density matrix (AO, total, both spins) of a state of a GW-BSE
   /// run stored in orb: a singlet or triplet BSE state (ground-state

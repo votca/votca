@@ -189,9 +189,8 @@ Eigen::MatrixXd Orbitals::DensityMatrixFull(const QMState& state) const {
                                " requires an openshell calculation");
     }
     const Index homo = beta ? getHomoBeta() : getHomoAlpha();
-    const Eigen::VectorXd c = (beta ? MOs_beta() : MOs())
-                                  .eigenvectors()
-                                  .col(state.StateIdx());
+    const Eigen::VectorXd c =
+        (beta ? MOs_beta() : MOs()).eigenvectors().col(state.StateIdx());
     if (state.StateIdx() <= homo) {
       result -= c * c.transpose();
     } else {

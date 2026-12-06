@@ -1805,10 +1805,10 @@ Eigen::MatrixXd Vxc_Potential<Grid>::GradientResponseUKS(
       if (!box.Matrixsize()) {
         continue;
       }
-      const std::array<Eigen::MatrixXd, 2> DM{
-          box.ReadFromBigMatrix(dmat_alpha), box.ReadFromBigMatrix(dmat_beta)};
-      const std::array<Eigen::MatrixXd, 2> DP{
-          box.ReadFromBigMatrix(dir_alpha), box.ReadFromBigMatrix(dir_beta)};
+      const std::array<Eigen::MatrixXd, 2> DM{box.ReadFromBigMatrix(dmat_alpha),
+                                              box.ReadFromBigMatrix(dmat_beta)};
+      const std::array<Eigen::MatrixXd, 2> DP{box.ReadFromBigMatrix(dir_alpha),
+                                              box.ReadFromBigMatrix(dir_beta)};
       const Index nf = box.Matrixsize();
       std::vector<Index> local_idx_to_atom(nf);
       const std::vector<const AOShell*>& shells = box.getShells();
@@ -1848,8 +1848,7 @@ Eigen::MatrixXd Vxc_Potential<Grid>::GradientResponseUKS(
         if ((r[0] + r[1]) * w < 1.e-20) {
           continue;
         }
-        const double sig[3] = {g[0].dot(g[0]), g[0].dot(g[1]),
-                               g[1].dot(g[1])};
+        const double sig[3] = {g[0].dot(g[0]), g[0].dot(g[1]), g[1].dot(g[1])};
         const double ds[3] = {2.0 * g[0].dot(dg[0]),
                               g[0].dot(dg[1]) + dg[0].dot(g[1]),
                               2.0 * g[1].dot(dg[1])};
@@ -1864,10 +1863,10 @@ Eigen::MatrixXd Vxc_Potential<Grid>::GradientResponseUKS(
         const double vr[2] = {xc.vrho_a, xc.vrho_b};
         const double vs[3] = {xc.vsigma_aa, xc.vsigma_ab, xc.vsigma_bb};
         double dvr[2];
-        dvr[0] = r2[0] * dr[0] + r2[1] * dr[1] + rs[0] * ds[0] +
-                 rs[1] * ds[1] + rs[2] * ds[2];
-        dvr[1] = r2[1] * dr[0] + r2[2] * dr[1] + rs[3] * ds[0] +
-                 rs[4] * ds[1] + rs[5] * ds[2];
+        dvr[0] = r2[0] * dr[0] + r2[1] * dr[1] + rs[0] * ds[0] + rs[1] * ds[1] +
+                 rs[2] * ds[2];
+        dvr[1] = r2[1] * dr[0] + r2[2] * dr[1] + rs[3] * ds[0] + rs[4] * ds[1] +
+                 rs[5] * ds[2];
         double dvs[3] = {0.0, 0.0, 0.0};
         if (is_gga_) {
           for (int c = 0; c < 3; ++c) {
@@ -1944,7 +1943,6 @@ Eigen::MatrixXd Vxc_Potential<Grid>::GradientResponseUKS(
   }
   return grad;
 }
-
 
 template class Vxc_Potential<Vxc_Grid>;
 

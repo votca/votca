@@ -1107,7 +1107,9 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
             const Eigen::MatrixXd t =
                 sp[s].C.transpose() * (I * (sp[s].Cw * sLR));
 #pragma omp critical(bsegradient_uks_Q)
-            { Qw[s] += t; }
+            {
+              Qw[s] += t;
+            }
           }
         });
     for (std::size_t s = 0; s < 2; ++s) {
