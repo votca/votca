@@ -64,6 +64,7 @@
 // Local VOTCA includes
 #include "votca/xtp/aomatrix.h"
 #include "votca/xtp/dftengine.h"
+#include "votca/xtp/dftgradient.h"
 #include "votca/xtp/eigen.h"
 #include "votca/xtp/orbitals.h"
 #include "votca/xtp/out_of_window_shift.h"
@@ -79,6 +80,29 @@
 namespace votca {
 namespace xtp {
 
+// libint2_derivative_calls.cc
+using AOMatrixDerivative = std::array<Eigen::MatrixXd, 3>;
+std::vector<AOMatrixDerivative> ComputeOverlapDerivatives(
+    const AOBasis& aobasis);
+std::vector<AOMatrixDerivative> ComputeKineticDerivatives(
+    const AOBasis& aobasis);
+std::vector<AOMatrixDerivative> ComputeNuclearAttractionDerivatives(
+    const AOBasis& aobasis, const QMMolecule& atoms);
+bool HasLibint2DerivativeSupport();
+
+namespace {
+Eigen::MatrixXd ContractAODerivatives(const std::vector<AOMatrixDerivative>& d,
+                                      const Eigen::MatrixXd& P) {
+  Eigen::MatrixXd grad = Eigen::MatrixXd::Zero(Index(d.size()), 3);
+  for (Index a = 0; a < Index(d.size()); ++a) {
+    for (Index k = 0; k < 3; ++k) {
+      grad(a, k) = d[std::size_t(a)][std::size_t(k)].cwiseProduct(P).sum();
+    }
+  }
+  return grad;
+}
+}  // namespace
+
 DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
     const Orbitals& orb, const BSEGradientInputUKS& in) {
   if (auxbasis_name_.empty()) {
@@ -93,6 +117,11 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
   if (!orb.hasUnrestrictedOrbitals()) {
     throw std::runtime_error(
         "BSEExcitationRelaxedDensityUKS: needs unrestricted orbitals");
+  }
+  if (!in.density_only && !HasLibint2DerivativeSupport()) {
+    throw std::runtime_error(
+        "BSEExcitationRelaxedDensityUKS: the nuclear gradient needs libint2 "
+        "derivative integrals");
   }
   Orbitals work = orb;
   Prepare(work);
@@ -841,9 +870,33 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
       }
     }
   }
+  // ---- explicit derivative of the integrals B^s = (R|pq) L: metric term
+  // (needs g and B), then the three-center term with gL
+  Eigen::MatrixXd grad;
+  if (!in.density_only) {
+    Eigen::MatrixXd G = Eigen::MatrixXd::Zero(naux, naux);
+    for (std::size_t s = 0; s < 2; ++s) {
+      G.noalias() += gmat[s].transpose() * Bmat[s];
+    }
+    G = (0.5 * (G + G.transpose())).eval();
+    grad = -0.5 * ContractCoulombMetricDerivatives(auxbasis_, Lmet * G * Lmet);
+  }
   for (std::size_t s = 0; s < 2; ++s) {
     Bmat[s].resize(0, 0);
     gmat[s] = (gmat[s] * Lmet).eval();  // column R: sum_P L_RP g^P
+  }
+  if (!in.density_only) {
+    grad += ContractThreeCenterDerivatives(
+        auxbasis_, dftbasis_, [&](Index R, Eigen::MatrixXd& Gamma) {
+          Gamma = Eigen::MatrixXd::Zero(sp[0].C.rows(), sp[0].C.rows());
+          for (std::size_t s = 0; s < 2; ++s) {
+            Gamma.noalias() +=
+                sp[s].Cw *
+                (Eigen::Map<const Eigen::MatrixXd>(gmat[s].col(R).data(), nw,
+                                                   nw) *
+                 sp[s].Cw.transpose());
+          }
+        });
   }
 
   // ---- orbital part Q_s (all MOs r, window p)
@@ -889,24 +942,31 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
 
   // ---- same-space blocks and diagonal: D_s
   const double kDegenerate = 1e-8;
-  std::array<Eigen::MatrixXd, 2> Dmo;
+  // and the energy-weighted density W_s (overlap derivative, -Tr(W S^R)):
+  // same-space and diagonal blocks as in bsegradient.cc
+  std::array<Eigen::MatrixXd, 2> Dmo, Wmo;
   for (std::size_t s = 0; s < 2; ++s) {
     const Spin& q = sp[s];
     Eigen::VectorXd wfull = Eigen::VectorXd::Zero(nmo);
     wfull.segment(lo, nw) = w[s];
     Dmo[s] = Eigen::MatrixXd::Zero(nmo, nmo);
+    Wmo[s] = Eigen::MatrixXd::Zero(nmo, nmo);
     auto same_space = [&](Index first, Index n) {
       for (Index r = first; r < first + n; ++r) {
         for (Index p = first; p < first + n; ++p) {
           if (r == p) {
             Dmo[s](p, p) = wfull(p);
+            Wmo[s](p, p) = 0.5 * Q[s](p, p) + wfull(p) * q.eps(p);
             continue;
           }
           const double de = q.eps(p) - q.eps(r);
           if (std::abs(de) < kDegenerate) {
+            Wmo[s](r, p) = 0.25 * (Q[s](r, p) + Q[s](p, r));
             continue;
           }
           Dmo[s](r, p) = (Q[s](r, p) - Q[s](p, r)) / (2.0 * de);
+          Wmo[s](r, p) =
+              (Q[s](r, p) * q.eps(p) - Q[s](p, r) * q.eps(r)) / (2.0 * de);
         }
       }
     };
@@ -1022,6 +1082,74 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
     Pmo.block(0, no, no, nv) = -0.5 * Z[s].transpose();
     result.relaxed_density_spin[s] = sp[s].C * Pmo * sp[s].C.transpose();
     result.relaxed_density += result.relaxed_density_spin[s];
+  }
+  if (!in.density_only) {
+    // ---- energy-weighted density: occ-occ block += G[P] + Gu (both from
+    // the occupied-space response), occ-virt 1/2 (Q_ia - Z_ai eps_i)
+    std::array<Eigen::MatrixXd, 2> Pmo;
+    for (std::size_t s = 0; s < 2; ++s) {
+      const Index no = nocc[s], nv = nmo - nocc[s];
+      Pmo[s] = Dmo[s];
+      Pmo[s].block(no, 0, nv, no) = -0.5 * Z[s];
+      Pmo[s].block(0, no, no, nv) = -0.5 * Z[s].transpose();
+    }
+    const std::array<Eigen::MatrixXd, 2> GP = fock_response(Pmo);
+    Eigen::MatrixXd Wao = Eigen::MatrixXd::Zero(sp[0].C.rows(), sp[0].C.rows());
+    std::array<Eigen::MatrixXd, 2> Pxc;
+    for (std::size_t s = 0; s < 2; ++s) {
+      const Index no = nocc[s], nv = nmo - nocc[s];
+      Wmo[s].topLeftCorner(no, no) += GP[s].topLeftCorner(no, no);
+      if (has_u) {
+        Wmo[s].topLeftCorner(no, no) += Gu[s].topLeftCorner(no, no);
+      }
+      for (Index i = 0; i < no; ++i) {
+        for (Index a = 0; a < nv; ++a) {
+          const double wai =
+              0.5 * (Q[s](i, no + a) - Z[s](a, i) * sp[s].eps(i));
+          Wmo[s](no + a, i) = wai;
+          Wmo[s](i, no + a) = wai;
+        }
+      }
+      Wao += sp[s].C * Wmo[s] * sp[s].C.transpose();
+      Pxc[s] = result.relaxed_density_spin[s] +
+               sp[s].C * u[s].asDiagonal() * sp[s].C.transpose();
+    }
+    const Eigen::MatrixXd& Pao = result.relaxed_density;
+    // ---- sum_s Tr(P_s h^R) - Tr(W S^R)
+    grad += ContractAODerivatives(ComputeKineticDerivatives(dftbasis_), Pao);
+    grad += ContractAODerivatives(
+        ComputeNuclearAttractionDerivatives(dftbasis_, mol), Pao);
+    grad -= ContractAODerivatives(ComputeOverlapDerivatives(dftbasis_), Wao);
+    // RI-J with the total densities (exact: quadratic in the density)
+    const Eigen::MatrixXd D0 = sp[0].P0 + sp[1].P0;
+    grad += 0.5 * (DFTGradient::RIJGradient(D0 + Pao, auxbasis_, dftbasis_) -
+                   DFTGradient::RIJGradient(D0 - Pao, auxbasis_, dftbasis_));
+    // exact exchange per spin: -a_x sum_s P_s K^R[C_occ,s C_occ,s^T]
+    if (ScaHFX_ > 0) {
+      for (std::size_t s = 0; s < 2; ++s) {
+        const SymmetricEigenSystem es =
+            SymmetricEigen(result.relaxed_density_spin[s]);
+        const double cutoff = 1e-12 * es.values.cwiseAbs().maxCoeff();
+        std::vector<Index> keep;
+        for (Index k = 0; k < es.values.size(); ++k) {
+          if (std::abs(es.values(k)) > cutoff) {
+            keep.push_back(k);
+          }
+        }
+        Eigen::MatrixXd Uk(es.vectors.rows(), Index(keep.size()));
+        Eigen::VectorXd lambda(Index(keep.size()));
+        for (Index k = 0; k < Index(keep.size()); ++k) {
+          Uk.col(k) = es.vectors.col(keep[std::size_t(k)]);
+          lambda(k) = es.values(keep[std::size_t(k)]);
+        }
+        grad -= ScaHFX_ * DFTGradient::RIPairGradient(
+                              Uk, lambda, sp[s].C.leftCols(nocc[s]),
+                              auxbasis_, dftbasis_);
+      }
+    }
+    // XC: d/dt of the UKS ground-state XC gradient along P_s + U_s
+    grad += vxc.GradientResponseUKS(sp[0].P0, sp[1].P0, Pxc[0], Pxc[1], mol);
+    result.gradient = grad;
   }
   XTP_LOG(Log::error, *pLog_)
       << TimeStamp() << " UKS relaxed density: "

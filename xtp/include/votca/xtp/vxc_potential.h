@@ -164,6 +164,15 @@ class Vxc_Potential {
   Eigen::MatrixXd GridWeightGradientUKS(const Eigen::MatrixXd& dmat_alpha,
                                         const Eigen::MatrixXd& dmat_beta,
                                         const QMMolecule& atoms) const;
+  /// d/dt [PulayGradientUKS + GridWeightGradientUKS](D_a + t P_a,
+  /// D_b + t P_b) at t = 0, analytically in one grid pass (the XC part of
+  /// relaxed UKS excited-state gradients). Needs second derivatives from
+  /// libxc.
+  Eigen::MatrixXd GradientResponseUKS(const Eigen::MatrixXd& dmat_alpha,
+                                      const Eigen::MatrixXd& dmat_beta,
+                                      const Eigen::MatrixXd& dir_alpha,
+                                      const Eigen::MatrixXd& dir_beta,
+                                      const QMMolecule& atoms) const;
   // ===========================================================================
 
  private:

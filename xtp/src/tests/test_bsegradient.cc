@@ -938,4 +938,188 @@ BOOST_AUTO_TEST_CASE(uks_relaxed_density_finite_field) {
   libint2::finalize();
 }
 
+// UKS nuclear gradient. Closed shell: the UKS Lagrangian with C_a = C_b and
+// the exciton [X; X]/sqrt2 gives the RKS singlet gradient, with fixed
+// corrections and with the QP response (G0W0, evGW), also for a QP level.
+BOOST_AUTO_TEST_CASE(uks_gradient_closed_shell_equals_rks) {
+  if (!HasLibint2DerivativeSupport()) {
+    std::cout << "SKIPPING: this libint2 build lacks derivative integrals"
+              << std::endl;
+    return;
+  }
+  libint2::initialize();
+  const std::string functional = "XC_HYB_GGA_XC_PBEH";
+  const Windows w{0, 23, 0, 23};
+  DFTEngine dft;
+  InitializeEngine(dft, functional);
+  Orbitals orb = RunSCF(WaterPositions(), dft);
+  const Eigen::VectorXd& eps = orb.MOs().eigenvalues();
+  const Index nmo = eps.size();
+  const Index homo = orb.getHomo();
+  Orbitals u = orb;
+  u.MOs_beta() = u.MOs();
+  u.setNumberOfAlphaElectrons(homo + 1);
+  u.setNumberOfBetaElectrons(homo + 1);
+  for (bool tda : {true, false}) {
+    Orbitals o = orb;
+    Eigen::VectorXd X, Y;
+    SolveBSE(o, w, true, tda, &X, &Y);
+    const Eigen::VectorXd ebse =
+        eps.segment(w.vmin, w.cmax - w.vmin + 1) +
+        ShiftBSE(nmo, homo).segment(w.vmin, w.cmax - w.vmin + 1);
+    const Eigen::VectorXd erpa =
+        eps.segment(w.rpamin, w.rpamax - w.rpamin + 1) +
+        ShiftRPA(nmo, homo).segment(w.rpamin, w.rpamax - w.rpamin + 1);
+    // 0: fixed, 1: G0W0 response, 2: evGW response, 3: G0W0 QP level
+    for (int mode = 0; mode < (tda ? 4 : 1); ++mode) {
+      const bool level = (mode == 3);
+      DFTEngine::BSEGradientInput in;
+      in.vmin = w.vmin;
+      in.cmax = w.cmax;
+      in.rpamin = w.rpamin;
+      in.rpamax = w.rpamax;
+      if (level) {
+        in.qp_levels = {homo};
+      } else {
+        in.singlet = true;
+        in.X = X;
+        in.Y = tda ? Eigen::VectorXd() : Y;
+      }
+      in.energies_bse = ebse;
+      in.energies_rpa = erpa;
+      DFTEngine::BSEGradientInputUKS uin;
+      uin.vmin = w.vmin;
+      uin.cmax = w.cmax;
+      uin.rpamin = w.rpamin;
+      uin.rpamax = w.rpamax;
+      if (level) {
+        uin.qp_level = homo;
+      } else {
+        const double r = 1.0 / std::sqrt(2.0);
+        uin.X.resize(2 * X.size());
+        uin.X << r * X, r * X;
+        if (!tda) {
+          uin.Y.resize(2 * Y.size());
+          uin.Y << r * Y, r * Y;
+        }
+      }
+      uin.energies_bse = {ebse, ebse};
+      uin.energies_rpa = {erpa, erpa};
+      if (mode > 0) {
+        in.qp_response = uin.qp_response = true;
+        in.qpmin = uin.qpmin = 1;
+        in.qpmax = uin.qpmax = 12;
+        in.qp_energies = ebse.segment(1 - w.vmin, 12);
+        uin.qp_energies = {in.qp_energies, in.qp_energies};
+        in.qp_selfconsistent = uin.qp_selfconsistent = (mode == 2);
+        in.out_of_window_shift = uin.out_of_window_shift = "nearest";
+      }
+      uin.density_only = false;
+      const DFTEngine::BSEGradientResult rks =
+          dft.BSEExcitationGradient(orb, in);
+      const Eigen::MatrixXd& grks =
+          level ? rks.qp_gradients.front() : rks.gradient;
+      const DFTEngine::BSEGradientResultUKS uks =
+          dft.BSEExcitationRelaxedDensityUKS(u, uin);
+      const double dev = (uks.gradient - grks).cwiseAbs().maxCoeff();
+      std::cout << "  closed-shell gradient tda " << tda << " mode " << mode
+                << ": max |g_UKS - g_RKS| " << dev << ", |g| "
+                << grks.cwiseAbs().maxCoeff() << std::endl;
+      BOOST_CHECK_SMALL(dev, 1e-7);
+    }
+  }
+  libint2::finalize();
+}
+
+// Open shell (water cation): directional finite differences of the lowest
+// UKS exciton with fixed corrections, TDA and full BSE.
+BOOST_AUTO_TEST_CASE(uks_gradient_finite_differences) {
+  if (!HasLibint2DerivativeSupport()) {
+    std::cout << "SKIPPING: this libint2 build lacks derivative integrals"
+              << std::endl;
+    return;
+  }
+  libint2::initialize();
+  const std::string functional = "XC_HYB_GGA_XC_PBEH";
+  const Windows w{0, 23, 0, 23};
+  DFTEngine dft;
+  InitializeEngine(dft, functional, Eigen::Vector3d::Zero(), 1, 2);
+  Orbitals orb = RunSCF(WaterPositions(), dft, 1, 2);
+  const double h = 5e-4;  // Angstrom
+  Eigen::Matrix3d d;
+  d << 0.31, -0.52, 0.17,  //
+      -0.44, 0.08, 0.61,   //
+      0.23, 0.57, -0.29;
+  d /= d.norm();
+  for (bool tda : {true, false}) {
+    Orbitals o = orb;
+    DFTEngine::BSEGradientInputUKS in;
+    const double omega = SolveBSE_UKS(o, w, tda, &in);
+    in.density_only = false;
+    const DFTEngine::BSEGradientResultUKS res =
+        dft.BSEExcitationRelaxedDensityUKS(orb, in);
+    BOOST_CHECK_SMALL(res.omega - omega, 1e-7);
+    DFTEngine dp;
+    InitializeEngine(dp, functional, Eigen::Vector3d::Zero(), 1, 2);
+    Orbitals op = RunSCF(WaterPositions() + h * d, dp, 1, 2);
+    DFTEngine dm;
+    InitializeEngine(dm, functional, Eigen::Vector3d::Zero(), 1, 2);
+    Orbitals om = RunSCF(WaterPositions() - h * d, dm, 1, 2);
+    const double fd = (SolveBSE_UKS(op, w, tda) - SolveBSE_UKS(om, w, tda)) /
+                      (2.0 * h) * kAngstromPerBohr;
+    const double analytic = (res.gradient.array() * d.array()).sum();
+    std::cout << "  cation tda " << tda << ": dOmega/dR.d analytic "
+              << analytic << ", finite difference " << fd << "\n"
+              << res.gradient << std::endl;
+    BOOST_CHECK_SMALL(res.gradient.colwise().sum().cwiseAbs().maxCoeff(),
+                      1e-6);
+    BOOST_CHECK_SMALL(std::abs(analytic - fd) / res.gradient.norm(), 5e-5);
+  }
+  libint2::finalize();
+}
+
+// Root following of UKS excitons (water cation): the overlaps of a state
+// with all states at the same geometry are the unit vector, and after a
+// small distortion the same state dominates.
+BOOST_AUTO_TEST_CASE(uks_exciton_overlaps_root_following) {
+  libint2::initialize();
+  const std::string functional = "XC_HYB_GGA_XC_PBEH";
+  const Windows w{0, 23, 0, 23};
+  for (bool tda : {true, false}) {
+    DFTEngine d0;
+    InitializeEngine(d0, functional, Eigen::Vector3d::Zero(), 1, 2);
+    Orbitals o0 = RunSCF(WaterPositions(), d0, 1, 2);
+    SolveBSE_UKS(o0, w, tda);
+    Eigen::Matrix3d bent = WaterPositions();
+    bent(1, 0) += 0.02;
+    bent(2, 1) -= 0.015;
+    DFTEngine d1;
+    InitializeEngine(d1, functional, Eigen::Vector3d::Zero(), 1, 2);
+    Orbitals o1 = RunSCF(bent, d1, 1, 2);
+    SolveBSE_UKS(o1, w, tda);
+    for (Index k = 0; k < 3; ++k) {
+      const QMState sk(QMStateType::ExcitonUKS, k, false);
+      const Eigen::VectorXd same =
+          ExcitonOverlaps(o0, sk, o0, QMStateType::ExcitonUKS);
+      for (Index i = 0; i < same.size(); ++i) {
+        BOOST_CHECK_SMALL(same(i) - (i == k ? 1.0 : 0.0), 1e-8);
+      }
+      const Eigen::VectorXd b =
+          ExcitonOverlaps(o0, sk, o1, QMStateType::ExcitonUKS);
+      std::cout << (tda ? "TDA" : "full BSE") << " XU" << k + 1
+                << " overlaps, distorted: " << b.transpose() << std::endl;
+      BOOST_CHECK_LT(b.maxCoeff(), 1.0 + 1e-6);
+      // the higher states of the full BSE reorder here (XU2 leaves the
+      // three lowest states); XU1 is followed in both cases
+      if (k == 0 || tda) {
+        Index best = 0;
+        b.maxCoeff(&best);
+        BOOST_CHECK_EQUAL(best, k);
+        BOOST_CHECK_GT(b(k), 0.9);
+      }
+    }
+  }
+  libint2::finalize();
+}
+
 BOOST_AUTO_TEST_SUITE_END()

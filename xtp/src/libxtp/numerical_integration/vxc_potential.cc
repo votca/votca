@@ -1771,6 +1771,181 @@ Eigen::MatrixXd Vxc_Potential<Grid>::GridWeightGradientUKS(
   return grad;
 }
 
+// Directional derivative of PulayGradientUKS + GridWeightGradientUKS: every
+// per-point quantity of those two (temp_s, g_s, Gmat_s, Hessian_rho_s,
+// vrho_s, vsigma_c, V_s, the energy density) is replaced by its first-order
+// change along (P_a, P_b), with
+//   dvrho_s   = sum_t v2rho2_st drho_t + sum_c v2rhosigma_sc dsigma_c
+//   dvsigma_c = sum_t v2rhosigma_tc drho_t + sum_d v2sigma2_cd dsigma_d
+// (libxc order: v2rho2 aa,ab,bb; v2rhosigma a.aa,a.ab,a.bb,b.aa,b.ab,b.bb;
+// v2sigma2 aa.aa,aa.ab,aa.bb,ab.ab,ab.bb,bb.bb).
+template <class Grid>
+Eigen::MatrixXd Vxc_Potential<Grid>::GradientResponseUKS(
+    const Eigen::MatrixXd& dmat_alpha, const Eigen::MatrixXd& dmat_beta,
+    const Eigen::MatrixXd& dir_alpha, const Eigen::MatrixXd& dir_beta,
+    const QMMolecule& atoms) const {
+  const Index natoms = atoms.size();
+  const Eigen::MatrixXd Rij = grid_.CalcInverseAtomDist(atoms);
+  {
+    const double rho[2] = {0.1, 0.05};
+    const double sigma[3] = {0.01, 0.005, 0.004};
+    double vs[3], rr[3], rs[6], ss[6];
+    EvaluateFXCSpinBatch(1, rho, sigma, vs, rr, rs, ss);
+  }
+  const Index nthreads = OPENMP::getMaxThreads();
+  std::vector<Eigen::MatrixXd> grad_thread(nthreads,
+                                           Eigen::MatrixXd::Zero(natoms, 3));
+  std::exception_ptr eptr = nullptr;
+#pragma omp parallel for schedule(guided)
+  for (Index i = 0; i < grid_.getBoxesSize(); ++i) {
+    try {
+      const Index thread_id = OPENMP::getThreadId();
+      Eigen::MatrixXd& gt = grad_thread[thread_id];
+      const GridBox& box = grid_[i];
+      if (!box.Matrixsize()) {
+        continue;
+      }
+      const std::array<Eigen::MatrixXd, 2> DM{
+          box.ReadFromBigMatrix(dmat_alpha), box.ReadFromBigMatrix(dmat_beta)};
+      const std::array<Eigen::MatrixXd, 2> DP{
+          box.ReadFromBigMatrix(dir_alpha), box.ReadFromBigMatrix(dir_beta)};
+      const Index nf = box.Matrixsize();
+      std::vector<Index> local_idx_to_atom(nf);
+      const std::vector<const AOShell*>& shells = box.getShells();
+      const std::vector<GridboxRange>& ao_ranges = box.getAOranges();
+      for (std::size_t sh = 0; sh < shells.size(); ++sh) {
+        const Index atom = shells[sh]->getAtomIndex();
+        for (Index k = 0; k < ao_ranges[sh].size; ++k) {
+          local_idx_to_atom[ao_ranges[sh].start + k] = atom;
+        }
+      }
+      const std::vector<Eigen::Vector3d>& points = box.getGridPoints();
+      const std::vector<double>& weights = box.getGridWeights();
+      const std::vector<Index>& owner_atoms = box.getOwnerAtoms();
+
+      for (Index pt = 0; pt < box.size(); ++pt) {
+        const double w = weights[pt];
+        const Index owner = owner_atoms[pt];
+        if (owner < 0) {
+          throw std::runtime_error(
+              "GradientResponseUKS: grid point has no owner atom set; the "
+              "grid must be built with Vxc_Grid::GridSetup.");
+        }
+        const AOShell::AOValuesHessian ao = box.CalcAOValuesHessian(points[pt]);
+        const Eigen::VectorXd& phi = ao.values;
+        const Eigen::MatrixX3d& dphi = ao.derivatives;
+        std::array<Eigen::VectorXd, 2> t, tp;
+        std::array<double, 2> r, dr;
+        std::array<Eigen::Vector3d, 2> g, dg;
+        for (std::size_t s = 0; s < 2; ++s) {
+          t[s] = DM[s] * phi;
+          tp[s] = DP[s] * phi;
+          r[s] = phi.dot(t[s]);
+          dr[s] = phi.dot(tp[s]);
+          g[s] = 2.0 * (dphi.transpose() * t[s]);
+          dg[s] = 2.0 * (dphi.transpose() * tp[s]);
+        }
+        if ((r[0] + r[1]) * w < 1.e-20) {
+          continue;
+        }
+        const double sig[3] = {g[0].dot(g[0]), g[0].dot(g[1]),
+                               g[1].dot(g[1])};
+        const double ds[3] = {2.0 * g[0].dot(dg[0]),
+                              g[0].dot(dg[1]) + dg[0].dot(g[1]),
+                              2.0 * g[1].dot(dg[1])};
+        const XC_entry_spin xc =
+            EvaluateXCSpin(r[0], r[1], sig[0], sig[1], sig[2]);
+        const double rho2[2] = {r[0], r[1]};
+        double vs3[3], r2[3], rs[6], s2[6];
+        EvaluateFXCSpinBatch(1, rho2, sig, vs3, r2, rs, s2);
+        const double S[3][3] = {{s2[0], s2[1], s2[2]},
+                                {s2[1], s2[3], s2[4]},
+                                {s2[2], s2[4], s2[5]}};
+        const double vr[2] = {xc.vrho_a, xc.vrho_b};
+        const double vs[3] = {xc.vsigma_aa, xc.vsigma_ab, xc.vsigma_bb};
+        double dvr[2];
+        dvr[0] = r2[0] * dr[0] + r2[1] * dr[1] + rs[0] * ds[0] +
+                 rs[1] * ds[1] + rs[2] * ds[2];
+        dvr[1] = r2[1] * dr[0] + r2[2] * dr[1] + rs[3] * ds[0] +
+                 rs[4] * ds[1] + rs[5] * ds[2];
+        double dvs[3] = {0.0, 0.0, 0.0};
+        if (is_gga_) {
+          for (int c = 0; c < 3; ++c) {
+            dvs[c] = rs[c] * dr[0] + rs[3 + c] * dr[1] + S[c][0] * ds[0] +
+                     S[c][1] * ds[1] + S[c][2] * ds[2];
+          }
+        }
+        // rho part: translation and basis terms
+        gt.row(owner) += (w * (dvr[0] * g[0] + vr[0] * dg[0] + dvr[1] * g[1] +
+                               vr[1] * dg[1]))
+                             .transpose();
+        for (Index mu = 0; mu < nf; ++mu) {
+          const double c = dvr[0] * t[0](mu) + vr[0] * tp[0](mu) +
+                           dvr[1] * t[1](mu) + vr[1] * tp[1](mu);
+          gt.row(local_idx_to_atom[mu]) -= 2.0 * w * c * dphi.row(mu);
+        }
+        if (is_gga_) {
+          // V_s and its change
+          const std::array<Eigen::Vector3d, 2> V{
+              2.0 * vs[0] * g[0] + vs[1] * g[1],
+              2.0 * vs[2] * g[1] + vs[1] * g[0]};
+          const std::array<Eigen::Vector3d, 2> dV{
+              2.0 * dvs[0] * g[0] + 2.0 * vs[0] * dg[0] + dvs[1] * g[1] +
+                  vs[1] * dg[1],
+              2.0 * dvs[2] * g[1] + 2.0 * vs[2] * dg[1] + dvs[1] * g[0] +
+                  vs[1] * dg[0]};
+          for (std::size_t s = 0; s < 2; ++s) {
+            const Eigen::MatrixX3d Gm = 2.0 * (DM[s] * dphi);
+            const Eigen::MatrixX3d Gp = 2.0 * (DP[s] * dphi);
+            Eigen::Matrix3d H = Eigen::Matrix3d::Zero();
+            Eigen::Matrix3d Hp = Eigen::Matrix3d::Zero();
+            for (Index mu = 0; mu < nf; ++mu) {
+              H += 2.0 * t[s](mu) * ao.hessians[mu];
+              Hp += 2.0 * tp[s](mu) * ao.hessians[mu];
+            }
+            const Eigen::Matrix3d M = dphi.transpose() * Gm;
+            const Eigen::Matrix3d Mp = dphi.transpose() * Gp;
+            H += 0.5 * (M + M.transpose());
+            Hp += 0.5 * (Mp + Mp.transpose());
+            gt.row(owner) += (w * (Hp * V[s] + H * dV[s])).transpose();
+            const Eigen::VectorXd GVp = Gp * V[s] + Gm * dV[s];
+            for (Index mu = 0; mu < nf; ++mu) {
+              const Eigen::Vector3d d = dphi.row(mu).transpose();
+              const Eigen::Matrix3d& Hm = ao.hessians[mu];
+              const Eigen::Vector3d c = d * GVp(mu) +
+                                        2.0 * tp[s](mu) * (Hm * V[s]) +
+                                        2.0 * t[s](mu) * (Hm * dV[s]);
+              gt.row(local_idx_to_atom[mu]) -= (w * c).transpose();
+            }
+          }
+        }
+        // grid weights: d(rho f_xc) = sum_s vrho_s drho_s + vsigma . dsigma
+        AddSSWWeightDerivative(
+            points[pt], owner, w,
+            vr[0] * dr[0] + vr[1] * dr[1] +
+                (is_gga_ ? vs[0] * ds[0] + vs[1] * ds[1] + vs[2] * ds[2] : 0.0),
+            atoms, Rij, gt);
+      }
+    } catch (...) {
+#pragma omp critical
+      {
+        if (!eptr) {
+          eptr = std::current_exception();
+        }
+      }
+    }
+  }
+  if (eptr) {
+    std::rethrow_exception(eptr);
+  }
+  Eigen::MatrixXd grad = Eigen::MatrixXd::Zero(natoms, 3);
+  for (const Eigen::MatrixXd& gtt : grad_thread) {
+    grad += gtt;
+  }
+  return grad;
+}
+
+
 template class Vxc_Potential<Vxc_Grid>;
 
 }  // namespace xtp

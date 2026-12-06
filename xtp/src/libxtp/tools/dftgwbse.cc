@@ -516,9 +516,11 @@ void DftGwBse::ComputeExcitedStateForces(Orbitals& orbitals) {
     state = FollowState(orbitals);
   }
   const bool singlet = state.Type() == QMStateType::Singlet;
-  if (!singlet && state.Type() != QMStateType::Triplet) {
+  const bool uks = state.Type() == QMStateType::ExcitonUKS;
+  if (!singlet && !uks && state.Type() != QMStateType::Triplet) {
     throw std::runtime_error(
-        "excited_state_forces: only singlet or triplet BSE states (e.g. s1)");
+        "excited_state_forces: only BSE singlets, triplets or UKS excitons "
+        "(e.g. s1, xu1)");
   }
   if (package_options_.get("name").as<std::string>() != "xtp") {
     throw std::runtime_error("excited_state_forces: needs the xtp DFT package");
@@ -537,17 +539,51 @@ void DftGwBse::ComputeExcitedStateForces(Orbitals& orbitals) {
       << TimeStamp() << " Analytic forces of BSE state " << state.ToString()
       << (orbitals.getTDAApprox() ? " (TDA)" : " (full BSE)") << std::flush;
 
-  DFTEngine::BSEGradientInput input = DFTEngine::BSEGradientInputFromOrbitals(
-      orbitals, singlet, state.StateIdx());
-  SetupQPResponse(input, orbitals);
   DFTEngine dft;
   dft.setLogger(&log_);
   dft.Initialize(package_options_);
-  const DFTEngine::BSEGradientResult result =
-      dft.BSEExcitationGradient(orbitals, input);
+  DFTEngine::BSEGradientResult result;
+  bool qp_response = false;
+  bool qp_selfconsistent = false;
+  if (uks) {
+    // open-shell reference: the UKS Lagrangian (bsegradient_uks.cc)
+    DFTEngine::BSEGradientInputUKS uin =
+        DFTEngine::BSEGradientInputUKSFromOrbitals(orbitals, state.StateIdx());
+    if (excited_state_forces_qp_response_ &&
+        DFTEngine::ConfigureQPResponseUKS(
+            uin, orbitals, gwbseengine_options_.get("gwbse"), &log_)) {
+      XTP_LOG(Log::error, log_)
+          << TimeStamp() << " Including the response of the QP corrections"
+          << std::flush;
+    } else {
+      XTP_LOG(Log::error, log_)
+          << TimeStamp()
+          << " QP corrections kept fixed (excited_state_forces_qp_response "
+             "false, or not G0W0/evGW with sigma_integrator ppm)"
+          << std::flush;
+    }
+    uin.density_only = false;
+    const DFTEngine::BSEGradientResultUKS ures =
+        dft.BSEExcitationRelaxedDensityUKS(orbitals, uin);
+    result.omega = ures.omega;
+    result.gradient = ures.gradient;
+    result.qp_rebuild_error = ures.qp_rebuild_error;
+    result.rpa_rebuild_error = ures.rpa_rebuild_error;
+    qp_response = uin.qp_response;
+    qp_selfconsistent = uin.qp_selfconsistent;
+  } else {
+    DFTEngine::BSEGradientInput input =
+        DFTEngine::BSEGradientInputFromOrbitals(orbitals, singlet,
+                                                state.StateIdx());
+    SetupQPResponse(input, orbitals);
+    result = dft.BSEExcitationGradient(orbitals, input);
+    qp_response = input.qp_response;
+    qp_selfconsistent = input.qp_selfconsistent;
+  }
 
   const double omega =
-      (singlet ? orbitals.BSESinglets() : orbitals.BSETriplets())
+      (uks ? orbitals.BSEUKS()
+           : (singlet ? orbitals.BSESinglets() : orbitals.BSETriplets()))
           .eigenvalues()(state.StateIdx());
   // the gradient belongs to the Rayleigh quotient of the stored exciton,
   // which differs from the Davidson eigenvalue at the level of the
@@ -576,19 +612,19 @@ void DftGwBse::ComputeExcitedStateForces(Orbitals& orbitals) {
            "energies consistent with the forces"
         << std::flush;
   }
-  if (input.qp_response) {
+  if (qp_response) {
     XTP_LOG(Log::error, log_)
         << TimeStamp() << " QP energies rebuilt for the gradient: max "
         << "deviation " << result.qp_rebuild_error << " Ha" << std::flush;
   }
-  if (input.qp_selfconsistent) {
+  if (qp_selfconsistent) {
     XTP_LOG(Log::error, log_)
         << TimeStamp() << " RPA energies rebuilt for the gradient: max "
         << "deviation " << result.rpa_rebuild_error << " Ha" << std::flush;
   }
   // the QP solver and the interpolated pole sums of GW are converged to
   // about 1e-6 Ha; a larger deviation means a different setup
-  if (input.qp_response && result.qp_rebuild_error > 1e-4) {
+  if (qp_response && result.qp_rebuild_error > 1e-4) {
     throw std::runtime_error(
         "excited_state_forces: the QP energies rebuilt for the gradient "
         "differ from the GW ones by " +

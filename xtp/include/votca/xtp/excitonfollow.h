@@ -34,7 +34,9 @@ namespace xtp {
 /// with the excitons in their AO representation C_v X^T C_c^T and the
 /// mixed AO overlap <chi(R_ref)|chi(R_cur)> between the two geometries (so
 /// the moving basis is accounted for). Equals 1 for the same state at the
-/// same geometry. Both orbitals need the same basis set and atoms.
+/// same geometry. Both orbitals need the same basis set and atoms. UKS
+/// excitons (ExcitonUKS): the sum of the alpha and beta block overlaps,
+/// each with its own MOs.
 Eigen::VectorXd ExcitonOverlaps(const Orbitals& ref, const QMState& ref_state,
                                 const Orbitals& cur, QMStateType type);
 

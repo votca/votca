@@ -271,9 +271,9 @@ both spins, with the out-of-window shift of each spin), and the
 :math:`L_s \mathrel{+}= 2 \sum_t f_\mathrm{xc}^{st} U_t`. Perturbative QP
 levels of one spin (``pqpaN``, ``pqpbN``) have relaxed densities in the
 same way: the density of the ion with the electron removed from (occupied)
-or added to (empty) that level. There are no UKS excited-state forces.
-Both ``dftgwbse`` (``relaxed_density xu1``, ``pqpa4``, ...) and the
-iterative ``qmmm`` scheme use it. For a closed shell it reproduces the RKS
+or added to (empty) that level. Both ``dftgwbse`` (``relaxed_density
+xu1``, ``pqpa4``, ...) and the iterative ``qmmm`` scheme use it. For a
+closed shell it reproduces the RKS
 singlet and triplet densities (``[X; \pm X]/\sqrt 2``) and the RKS QP-level
 densities, with and without the QP response. For the water cation
 (PBE0/def2-SVP, TDA and full BSE, fixed corrections) the dipole change
@@ -289,6 +289,26 @@ virtuals of small ions in small basis sets), the energy is not smooth and
 the iterative QM/MM loop can oscillate. CH4\ :sup:`+` (PBE, 3-21G, G0W0,
 default windows) is such a case; evGW in a QP window without those levels
 converges in four iterations.
+
+The same Lagrangian gives the nuclear gradient of UKS excitons
+(``excited_state_forces xu1``, with ``dftpackage.xtpdft.compute_forces``
+for the UKS ground-state forces; libint2 with derivative integrals). Per
+spin the energy-weighted density is that of the closed-shell case with
+the UKS factors, :math:`W_{s,ij} \mathrel{+}= G_{s,ij}[\tilde P] +
+(G_u)_{s,ij}`, :math:`W_{s,ai} = \tfrac12 (Q_{s,ia} - Z_{s,ai}
+\epsilon_{s,i})`; the two-electron terms are RI-J with the total
+densities, the exact exchange :math:`-a_x \sum_s` with the occupied
+orbitals of each spin, and the XC term the first-order change of the UKS
+ground-state XC gradient along :math:`\tilde P_s + U_s`
+(``Vxc_Potential::GradientResponseUKS``). Root following
+(``excited_state_forces_follow``) sums the overlaps of the alpha and beta
+blocks. For a closed shell the UKS gradient equals the RKS singlet one to
+:math:`10^{-8}` Ha/Bohr (fixed corrections, G0W0, evGW, QP levels, TDA and
+full BSE). For the water cation (PBE0/def2-SVP, full BSE, directional
+finite differences with 5e-4 Å) dΩ/dR·d is 0.0343351 against 0.0343351
+(G0W0, QP response), 0.0360761 against 0.0360759 (evGW) and, with fixed
+corrections, agrees to :math:`10^{-5}` relative (TDA and full). Gradients
+of QP levels of one spin (``qp_gradients``) are not wired for UKS.
 
 For water (PBE0/def2-SVP, full BSE), the dipole change of the relaxed S1
 density agrees with finite-field derivatives of the S1 energy to
@@ -476,7 +496,9 @@ with the exact self-energy, in agreement with [Holzer:2026]_.
 Limitations
 ***********
 
-* Closed-shell ground states; singlet and triplet BSE states.
+* Closed-shell ground states with singlet and triplet BSE states, or UKS
+  (open-shell) ground states with UKS excitons (``xuN``; QP response only
+  with ``ppm``; no QP-level gradients).
 * Only the xtp DFT package, with an auxiliary basis (RI).
 * No embedding or environment screening (QM/MM), no truncated bases.
 * No off-diagonal QP Hamiltonian in the BSE (``use_Hqp_offdiag``), no

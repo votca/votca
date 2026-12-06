@@ -318,6 +318,9 @@ class DFTEngine {
     bool qp_selfconsistent = false;  // evGW
     std::string out_of_window_shift = "max";
     double out_of_window_fit_fraction = 0.3;
+    /// only the relaxed density (default); false also gives the nuclear
+    /// gradient dOmega/dR (needs libint2 derivative integrals)
+    bool density_only = true;
   };
   struct BSEGradientResultUKS {
     double omega = 0.0;  // rebuilt excitation energy (equals the BSE one)
@@ -331,6 +334,8 @@ class DFTEngine {
     /// from the input ones (qp_response only)
     double qp_rebuild_error = 0.0;
     double rpa_rebuild_error = 0.0;
+    /// dOmega/dR (Natoms x 3, Hartree/Bohr) unless density_only
+    Eigen::MatrixXd gradient;
   };
   /// Relaxed difference density of a UKS BSE excitation energy (TDA or full)
   /// with static RPA screening, or of the QP energy of one level of one
