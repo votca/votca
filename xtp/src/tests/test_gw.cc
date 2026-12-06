@@ -1746,10 +1746,15 @@ BOOST_AUTO_TEST_CASE(qsgw_uks_closed_shell_equals_rks) {
     GW::options opt = MakeGWTestOptions();
     opt.sigma_integration = c.integration;
     opt.do_qsgw = true;
-    opt.qsgw_max_iterations = 60;
+    // RKS and UKS agree only at the converged fixed point; unconverged runs
+    // end on different iterates (the hybrid case, 36 iterations with
+    // Anderson order 20 / alpha 0.2 here, did not converge in 60 on a CI
+    // runner). Anderson order 3 / alpha 0.7 converges all cases in 9-32
+    // iterations and stays robust for alpha 0.2-0.7.
+    opt.qsgw_max_iterations = 200;
     opt.qsgw_sc_limit = 1e-7;
-    opt.gw_mixing_order = 20;
-    opt.gw_mixing_alpha = 0.2;
+    opt.gw_mixing_order = 3;
+    opt.gw_mixing_alpha = 0.7;
     opt.qpmax = 13;
     opt.qsgw_max_virt_correction = 0.35;
     opt.qsgw_hartree_update = c.hartree;
@@ -1809,25 +1814,29 @@ BOOST_AUTO_TEST_CASE(qsgw_uks_closed_shell_equals_rks) {
     uks.CalculateQSGW();
     const Eigen::VectorXd ea = uks.getGWAResultsAlpha();
     const Eigen::VectorXd eb = uks.getGWAResultsBeta();
-    BOOST_TEST_MESSAGE("UKS QSGW " << c.integration << " hartree " << c.hartree
-                                   << " " << c.regularization << " env "
-                                   << c.environment << " hybrid " << c.hybrid
-                                   << ": max |QSGW - seed| "
-                                   << (e_rks - seed_rks).cwiseAbs().maxCoeff()
-                                   << ", max |UKS - RKS| "
-                                   << (ea - e_rks).cwiseAbs().maxCoeff());
-    BOOST_REQUIRE_EQUAL(ea.size(), e_rks.size());
-    BOOST_CHECK_GT((e_rks - seed_rks).cwiseAbs().maxCoeff(), 1e-4);
-    BOOST_CHECK_SMALL((ea - e_rks).cwiseAbs().maxCoeff(), 1e-6);
-    BOOST_CHECK_SMALL((eb - e_rks).cwiseAbs().maxCoeff(), 1e-6);
-    for (const Eigen::MatrixXd* U :
-         {&uks.getQSGWRotationAlpha(), &uks.getQSGWRotationBeta()}) {
-      BOOST_CHECK_EQUAL(U->rows(), nq);
-      BOOST_CHECK_SMALL(
-          ((*U).transpose() * (*U) - Eigen::MatrixXd::Identity(nq, nq))
-              .cwiseAbs()
-              .maxCoeff(),
-          1e-10);
+    BOOST_TEST_CONTEXT("case " << c.integration << " hartree " << c.hartree
+                               << " " << c.regularization << " env "
+                               << c.environment << " hybrid " << c.hybrid) {
+      BOOST_TEST_MESSAGE("UKS QSGW " << c.integration << " hartree "
+                                     << c.hartree << " " << c.regularization
+                                     << " env " << c.environment << " hybrid "
+                                     << c.hybrid << ": max |QSGW - seed| "
+                                     << (e_rks - seed_rks).cwiseAbs().maxCoeff()
+                                     << ", max |UKS - RKS| "
+                                     << (ea - e_rks).cwiseAbs().maxCoeff());
+      BOOST_REQUIRE_EQUAL(ea.size(), e_rks.size());
+      BOOST_CHECK_GT((e_rks - seed_rks).cwiseAbs().maxCoeff(), 1e-4);
+      BOOST_CHECK_SMALL((ea - e_rks).cwiseAbs().maxCoeff(), 1e-6);
+      BOOST_CHECK_SMALL((eb - e_rks).cwiseAbs().maxCoeff(), 1e-6);
+      for (const Eigen::MatrixXd* U :
+           {&uks.getQSGWRotationAlpha(), &uks.getQSGWRotationBeta()}) {
+        BOOST_CHECK_EQUAL(U->rows(), nq);
+        BOOST_CHECK_SMALL(
+            ((*U).transpose() * (*U) - Eigen::MatrixXd::Identity(nq, nq))
+                .cwiseAbs()
+                .maxCoeff(),
+            1e-10);
+      }
     }
   }
   libint2::finalize();
