@@ -32,6 +32,7 @@
 #include "votca/xtp/bse_uks.h"
 #include "votca/xtp/bseoperator_btda.h"
 #include "votca/xtp/davidsonsolver.h"
+#include "votca/xtp/environmentscreening.h"
 #include "votca/xtp/memorybudget.h"
 #include "votca/xtp/populationanalysis.h"
 #include "votca/xtp/rpa_uks.h"
@@ -403,6 +404,78 @@ tools::EigenSystem BSE_UKS::Solve_excitons_uks_BTDA() const {
   return result;
 }
 
+void BSE_UKS::setReactionField(const Eigen::MatrixXd& R, bool include_kreac) {
+  reaction_field_ = R;
+  include_kreac_ = include_kreac;
+  dressing_ = (R.size() > 0) ? EnvironmentScreening::DressingMatrix(R)
+                             : Eigen::MatrixXd();
+}
+
+void BSE_UKS::MatchDressingToRoute() {
+  if (reaction_field_.size() == 0) {
+    return;
+  }
+  ReleaseDirectCaches();
+  for (TCMatrix_gwbse* M : {&Mmn_.alpha, &Mmn_.beta}) {
+    if (DressedRoute() && !M->Dressed()) {
+      M->DressAuxIndex(dressing_);
+    } else if (!DressedRoute() && M->Dressed()) {
+      M->UndressAuxIndex();
+    }
+  }
+}
+
+SymmetricEigenSystem BSE_UKS::ScreenedInteraction(
+    const Eigen::MatrixXd& epsilon, Index* n_negative) const {
+  if (reaction_field_.size() > 0 && !include_kreac_) {
+    // as BSE::ScreenedInteraction: diagonalize W_tot, not eps, so that
+    // Kx = M U U^T M^T stays v
+    if (n_negative != nullptr) {
+      *n_negative = 0;
+    }
+    const Index n = epsilon.rows();
+    const Eigen::MatrixXd I = Eigen::MatrixXd::Identity(n, n);
+    const Eigen::MatrixXd u_inv =
+        InverseSPD(I + Mmn_.alpha.ToCurrentAuxFrame(reaction_field_));
+    Eigen::MatrixXd W = InverseSPD(u_inv + epsilon - I);
+    W = 0.5 * (W + W.transpose()).eval();
+    return SymmetricEigen(W);
+  }
+  return bse_screening::InverseDielectric(epsilon, n_negative);
+}
+
+Eigen::VectorXd BSE_UKS::ReactionFieldExchange(const tools::EigenSystem& es,
+                                               bool tda) const {
+  const Eigen::MatrixXd Rc = Mmn_.alpha.ToCurrentAuxFrame(reaction_field_);
+  const Index vmin = opt_.vmin - opt_.rpamin;
+  const Index nstates = es.eigenvalues().size();
+  Eigen::VectorXd result = Eigen::VectorXd::Zero(nstates);
+#pragma omp parallel for schedule(dynamic)
+  for (Index s = 0; s < nstates; ++s) {
+    Eigen::VectorXd coeffs = es.eigenvectors().col(s);
+    if (!tda) {
+      coeffs += es.eigenvectors2().col(s);
+    }
+    Eigen::VectorXd d = Eigen::VectorXd::Zero(Mmn_.alpha.auxsize());
+    auto add = [&](const TCMatrix_gwbse& M, Index offset, Index vtotal,
+                   Index ctotal, Index homo) {
+      if (vtotal * ctotal == 0) {
+        return;
+      }
+      const Eigen::Map<const Eigen::MatrixXd> mat(coeffs.data() + offset,
+                                                  ctotal, vtotal);
+      const Index cmin = homo + 1 - opt_.rpamin;
+      for (Index v = 0; v < vtotal; ++v) {
+        d += M[v + vmin].middleRows(cmin, ctotal).transpose() * mat.col(v);
+      }
+    };
+    add(Mmn_.alpha, 0, alpha_vtotal_, alpha_ctotal_, homo_alpha_);
+    add(Mmn_.beta, alpha_size_, beta_vtotal_, beta_ctotal_, homo_beta_);
+    result(s) = d.dot(Rc * d);
+  }
+  return result;
+}
+
 void BSE_UKS::Solve_excitons_uks(Orbitals& orb) const {
   orb.setTDAApprox(opt_.useTDA);
   if (opt_.useTDA) {
@@ -411,6 +484,24 @@ void BSE_UKS::Solve_excitons_uks(Orbitals& orb) const {
     orb.BSEUKS() = Solve_excitons_uks_BTDA();
   }
   orb.CalcCoupledTransition_Dipoles(QMStateType(QMStateType::ExcitonUKS));
+
+  if (reaction_field_.size() > 0) {
+    const Eigen::VectorXd kreac =
+        ReactionFieldExchange(orb.BSEUKS(), opt_.useTDA);
+    XTP_LOG(Log::error, log_)
+        << TimeStamp() << " Environment K_reac (linear-response part), "
+        << (include_kreac_ ? "included" : "NOT included, estimate only")
+        << ", first order [eV]:" << flush;
+    for (Index i = 0; i < kreac.size(); ++i) {
+      XTP_LOG(Log::error, log_)
+          << (boost::format("  XU = %1$4d Omega = %2$+1.4f eV  <K_reac> = "
+                            "%3$+1.4f eV") %
+              (i + 1) % (orb.BSEUKS().eigenvalues()(i) * tools::conv::hrt2ev) %
+              (kreac(i) * tools::conv::hrt2ev))
+                 .str()
+          << flush;
+    }
+  }
 }
 
 template <typename BSE_OPERATOR>
@@ -577,10 +668,13 @@ void BSE_UKS::Analyze_excitons_uks(
                                   orb.getNumberOfBetaElectrons());
     XTP_LOG(Log::error, log_)
         << boost::format(
-               "  Reference <S^2> = %1$.4f (exact %2$.4f); exciton <S^2>%3$s") %
+               "  Reference%4$s <S^2> = %1$.4f (exact %2$.4f); exciton "
+               "<S^2>%3$s") %
                s2_ground % (S * (S + 1.0)) %
-               (orb.getTDAApprox() ? ""
-                                   : " from the X part (full BSE, approximate)")
+               (orb.getTDAApprox()
+                    ? ""
+                    : " from the X part (full BSE, approximate)") %
+               (orb.isQSGW() ? " (QSGW orbitals)" : "")
         << flush;
   }
 
@@ -598,10 +692,11 @@ void BSE_UKS::Analyze_excitons_uks(
     XTP_LOG(Log::error, log_)
         << boost::format(
                "  XU%1$-4d %2$+1.6f  <S^2> = %3$.4f  <FT> = %4$+1.4f "
-               "<K_x> = %5$+1.4f <K_d> = %6$+1.4f") %
+               "%7$s = %5$+1.4f <K_d> = %6$+1.4f") %
                (i + 1) % (es.eigenvalues()(i) * tools::conv::hrt2ev) % s2(i) %
                (ft(i) * tools::conv::hrt2ev) % (kx(i) * tools::conv::hrt2ev) %
-               (kd(i) * tools::conv::hrt2ev)
+               (kd(i) * tools::conv::hrt2ev) %
+               (DressedRoute() ? "<K_x+K_reac>" : "<K_x>")
         << flush;
 
     const Eigen::Vector3d& trdip = orb.TransitionDipoles()[i];
@@ -708,8 +803,8 @@ void BSE_UKS::Perturbative_DynamicalScreening(Orbitals& orb) {
 
     for (Index iter = 0; iter < opt_.max_dyn_iter; ++iter) {
       const double old_energy = BSEenergies_dynamic(i_exc);
-      const SymmetricEigenSystem W = bse_screening::InverseDielectric(
-          rpa.calculate_epsilon_r(old_energy), &n_negative);
+      const SymmetricEigenSystem W =
+          ScreenedInteraction(rpa.calculate_epsilon_r(old_energy), &n_negative);
       BSEenergies_dynamic(i_exc) =
           BSEenergies(i_exc) + Hd_static_contribution - Hd(&W);
 

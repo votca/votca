@@ -1422,6 +1422,31 @@ Eigen::MatrixXd DFTEngine::RelaxedDensityMatrix(const Orbitals& orb,
         "RelaxedDensityMatrix: not for truncated or embedded (PbE) bases");
   }
   const QMStateType type = state.Type();
+  if (type == QMStateType::ExcitonUKS) {
+    // UKS exciton: orbital response with fixed QP corrections (the response
+    // of UKS QP corrections is not implemented)
+    const BSEGradientInputUKS uin =
+        BSEGradientInputUKSFromOrbitals(orb, state.StateIdx());
+    if (pLog_ != nullptr) {
+      XTP_LOG(Log::error, *pLog_)
+          << TimeStamp() << " Relaxed density of " << state.ToString()
+          << " (UKS: orbital response, fixed QP corrections)" << std::flush;
+    }
+    const BSEGradientResultUKS res = BSEExcitationRelaxedDensityUKS(orb, uin);
+    const double omega = orb.BSEUKS().eigenvalues()(state.StateIdx());
+    if (std::abs(res.omega - omega) > 1e-4) {
+      throw std::runtime_error(
+          "RelaxedDensityMatrix: the UKS excitation energy rebuilt from the "
+          "orb data (" +
+          std::to_string(res.omega) + " Ha) differs from the BSE one (" +
+          std::to_string(omega) +
+          " Ha); this GW-BSE setup is not covered (e.g. environment "
+          "screening)");
+    }
+    (void)gwbse;
+    (void)qp_response;
+    return orb.DensityMatrixGroundState() + res.relaxed_density;
+  }
   BSEGradientInput in;
   double sign = 1.0;
   if (type == QMStateType::Singlet || type == QMStateType::Triplet) {

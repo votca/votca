@@ -37,7 +37,7 @@ class RPA;
 
 class Sigma_base {
  public:
-  Sigma_base(TCMatrix_gwbse& Mmn, const RPA& rpa) : Mmn_(Mmn), rpa_(rpa) {};
+  Sigma_base(TCMatrix_gwbse& Mmn, const RPA& rpa) : Mmn_(Mmn), rpa_(rpa){};
 
   virtual ~Sigma_base() = default;
 
@@ -147,6 +147,11 @@ class Sigma_base {
   };
   virtual bool HasPoleForm() const { return false; }
   virtual DiagPoleForm PoleForm(Index gw_level) const;
+  /// CalcCorrelationSRG from the pole forms of all levels of the window
+  /// (shared with Sigma_base_UKS).
+  static Eigen::MatrixXd SRGFromPoleForms(
+      const std::vector<DiagPoleForm>& forms,
+      const Eigen::VectorXd& frequencies, double s);
 
   /// The screening W_c = W - v in modes s, for the self-energy dump.
   /// Frame: the eigenvectors phi_i of eps^-1(0) in the auxiliary basis of
@@ -168,6 +173,12 @@ class Sigma_base {
   /// exact evaluator then keeps the aux x modes array Z).
   void setKeepScreeningData(bool keep) { keep_screening_data_ = keep; }
   virtual ScreeningData ScreeningDump(const Eigen::VectorXd& nu) const;
+  /// ScreeningData from modes a_is given as (phi^T Z)^2-like weights:
+  /// fills frame_moments and frame_eps_inv_imag from the weights
+  /// a (frame x modes) and the mode frequencies (also used by the UKS
+  /// evaluators).
+  static void FrameSums(const Eigen::MatrixXd& a, const Eigen::VectorXd& omegas,
+                        const Eigen::VectorXd& nu, ScreeningData& data);
   // Calculates Sigma_c diagonal elements
   virtual double CalcCorrelationDiagElementDerivative(
       Index gw_level, double frequency) const = 0;
@@ -211,12 +222,6 @@ class Sigma_base {
   Index qptotal_ = 0;
   Index rpatotal_ = 0;
   bool keep_screening_data_ = false;
-
-  /// ScreeningData from modes a_is given as (phi^T Z)^2-like weights:
-  /// fills frame_moments and frame_eps_inv_imag from the weights
-  /// a (frame x modes) and the mode frequencies.
-  static void FrameSums(const Eigen::MatrixXd& a, const Eigen::VectorXd& omegas,
-                        const Eigen::VectorXd& nu, ScreeningData& data);
 
   void CountDiagEval() const { diag_eval_counter_.fetch_add(1); }
 

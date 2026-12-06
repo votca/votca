@@ -1,10 +1,10 @@
 <?xml version="1.0"?>
 <options>
-  <excitondipoles help="Dipoles between BSE excitons from an orb file: state-to-state transition dipoles and oscillator strengths (excited-state absorption S_i to S_j, T_i to T_j) and the unrelaxed dipole change of each state, length gauge, restricted singlets/triplets.">
+  <excitondipoles help="Dipoles between BSE excitons from an orb file: state-to-state transition dipoles and oscillator strengths (excited-state absorption S_i to S_j, T_i to T_j) and the unrelaxed dipole change of each state, length gauge; restricted singlets/triplets or, for an unrestricted reference, the UKS excitons.">
     <job_name help="Input file name without extension, also used for intermediate files" default="system"/>
     <input help="orbfile to read from, otherwise job_name.orb" default="OPTIONAL"/>
     <output help="XML output file, otherwise job_name_excitondipoles.xml" default="OPTIONAL"/>
-    <spin help="BSE spin type(s)" default="singlet" choices="singlet,triplet,all"/>
+    <spin help="BSE spin type(s) for closed shells (ignored for UKS excitons)" default="singlet" choices="singlet,triplet,all"/>
     <nstates help="Number of lowest states to include, 0 takes all stored states" default="0" choices="int+"/>
   </excitondipoles>
 </options>

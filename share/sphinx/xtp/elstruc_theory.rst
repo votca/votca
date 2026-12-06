@@ -186,5 +186,8 @@ transition dipoles for excited-state absorption, with
 :math:`f_{ij}=\tfrac{2}{3}(\Omega_j-\Omega_i)|\langle S_i|\mathbf{d}|S_j\rangle|^2`;
 for :math:`i=j` the unrelaxed change of the dipole moment on excitation,
 the dipole of the unrelaxed difference density. Both are independent of the
-origin. They are printed by the ``gwbse`` option ``bse.exciton_dipoles`` and
-by the tool ``excitondipoles`` from an existing ``.orb`` file.
+origin. For excitons of an unrestricted (UKS) reference the same
+expression holds in each spin block, with the alpha or beta orbitals and
+amplitudes, and the two blocks add (no spin factor). They are printed by the
+``gwbse`` option ``bse.exciton_dipoles`` and by the tool ``excitondipoles``
+from an existing ``.orb`` file.

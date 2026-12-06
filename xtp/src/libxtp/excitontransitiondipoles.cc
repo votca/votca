@@ -36,9 +36,11 @@ ExcitonTransitionDipoles::ExcitonTransitionDipoles(const Orbitals& orb,
     : type_(type) {
   d_ = orb.CalcExcitonTransitionDipoles(type, nstates);
   const Index n = d_[0].rows();
-  const Eigen::VectorXd& all = (type == QMStateType::Singlet)
-                                   ? orb.BSESinglets().eigenvalues()
-                                   : orb.BSETriplets().eigenvalues();
+  const Eigen::VectorXd& all =
+      (type == QMStateType::ExcitonUKS)
+          ? orb.BSEUKS().eigenvalues()
+          : ((type == QMStateType::Singlet) ? orb.BSESinglets().eigenvalues()
+                                            : orb.BSETriplets().eigenvalues());
   omega_ = all.head(n);
 }
 

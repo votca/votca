@@ -48,14 +48,25 @@ bool ExcitonDipoles::Run() {
   orbitals.ReadFromCpt(orbfile_);
 
   std::vector<QMStateType> types;
-  if (spin_ == "singlet" || spin_ == "all") {
+  if (orbitals.hasUnrestrictedOrbitals()) {
+    // open shell: the UKS excitons, whatever spin says
+    if (!orbitals.hasBSEUKS()) {
+      throw std::runtime_error("excitondipoles: no UKS BSE excitons in " +
+                               orbfile_);
+    }
+    XTP_LOG(Log::error, log_)
+        << "Unrestricted reference: UKS excitons (option spin ignored)"
+        << std::flush;
+    types.push_back(QMStateType(QMStateType::ExcitonUKS));
+  } else if (spin_ == "singlet" || spin_ == "all") {
     if (!orbitals.hasBSESinglets()) {
       throw std::runtime_error("excitondipoles: no BSE singlets in " +
                                orbfile_);
     }
     types.push_back(QMStateType(QMStateType::Singlet));
   }
-  if (spin_ == "triplet" || spin_ == "all") {
+  if (!orbitals.hasUnrestrictedOrbitals() &&
+      (spin_ == "triplet" || spin_ == "all")) {
     if (!orbitals.hasBSETriplets()) {
       throw std::runtime_error("excitondipoles: no BSE triplets in " +
                                orbfile_);

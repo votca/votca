@@ -531,6 +531,10 @@ class Orbitals {
   /// after QSGW with the GW window rotated to the QSGW orbitals,
   /// C_qp = C_dft U with U = QPdiag().eigenvectors().
   Eigen::MatrixXd BSEOrbitals() const;
+  /// UKS: the orbitals of each spin the BSE was solved in, as BSEOrbitals
+  /// (QSGW: the window rotated with QPdiagAlpha/Beta eigenvectors).
+  Eigen::MatrixXd BSEOrbitalsAlpha() const;
+  Eigen::MatrixXd BSEOrbitalsBeta() const;
 
   /// Report whether triplet BSE eigenpairs are available.
   bool hasBSETriplets() const {
@@ -701,8 +705,9 @@ class Orbitals {
   void CalcCoupledTransition_Dipoles(const QMStateType &type);
 
   /// Dipole matrix elements between the lowest nstates BSE excitons of one
-  /// spin type (Singlet or Triplet, closed shell); nstates <= 0 or larger
-  /// than the number stored takes all stored states.
+  /// type (Singlet or Triplet for closed shells, ExcitonUKS for open
+  /// shells: the expression below for each spin block with its own MOs,
+  /// summed); nstates <= 0 or larger than the number stored takes all.
   ///
   /// Returns D_k (k = x, y, z), nstates x nstates, symmetric, in e*bohr:
   ///   D_k(i,j) = <S_i|d_k|S_j> - delta_ij <0|d_k|0>,  d = -r (length gauge).

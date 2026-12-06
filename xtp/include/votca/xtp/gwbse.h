@@ -60,7 +60,7 @@ class AOBasis;
 
 class GWBSE {
  public:
-  GWBSE(Orbitals& orbitals) : orbitals_(orbitals) {};
+  GWBSE(Orbitals& orbitals) : orbitals_(orbitals){};
   void Initialize(tools::Property& options);
 
   std::string Identify() { return "gwbse"; }
@@ -132,12 +132,15 @@ class GWBSE {
   double inactive_chunk_bytes_ = 0.0;     // 0: from the --memory budget
   double inactive_virtual_cutoff_ = 0.0;  // Ha above the LUMO; 0: all
   // stream_rpa: occupied levels below the QP/BSE windows are not stored;
-  // their response is streamed (InactiveScreening::Responses)
+  // their response is streamed (InactiveScreening::Responses). For UKS the
+  // same number of levels in both spin channels; C and homo of the channel,
+  // the response with the closed-shell factor 4 (UKS: times 1/2 per spin)
   bool stream_rpa_ = false;
   Index streamed_holes_ = 0;
   Eigen::MatrixXd StreamedResponse(const AOBasis& auxbasis,
                                    const AOBasis& dftbasis,
                                    const TCMatrix_gwbse& Mmn,
+                                   const Eigen::MatrixXd& C, Index homo,
                                    const Eigen::VectorXd& rpa_energies,
                                    const std::vector<double>& frequencies,
                                    std::vector<Eigen::MatrixXd>& Y) const;

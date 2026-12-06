@@ -1,0 +1,94 @@
+<jobs>
+	<job>
+		<id>0</id>
+		<tag>Methane_0:pqpa4</tag>
+		<input>
+			<site_energies>0:pqpa4</site_energies>
+			<regions>
+				<qmregion>
+					<id>0</id>
+					<state>pqpa4</state>
+					<segments>0:n</segments>
+				</qmregion>
+			</regions>
+		</input>
+		<status>COMPLETE</status>
+		<host>vm:5627</host>
+		<time>16:30:39</time>
+		<output>
+			<regions>
+				<region Tot_charge="2.000000e+00" id="0" size="1" type="qmregion">
+					<E_total>-1061.788860</E_total>
+					<Initial_State>pqpa4</Initial_State>
+					<Final_State>pqpa4</Final_State>
+				</region>
+				<region Tot_charge="-8.743006e-16" id="1" size="16" type="polarregion">
+					<E_static>0.030862</E_static>
+					<E_polar>0.731693</E_polar>
+					<E_total>0.762555</E_total>
+				</region>
+				<region Tot_charge="-6.536438e-15" id="3" size="118" type="staticregion"/>
+				<region Tot_charge="-2.040035e-15" id="2" size="37" type="polarregion">
+					<E_static>0.001264</E_static>
+					<E_polar>0.167159</E_polar>
+					<E_total>0.168423</E_total>
+				</region>
+			</regions>
+			<E_tot>-1060.857882</E_tot>
+			<Compute_Time>5</Compute_Time>
+			<Total_Charge>2.000000</Total_Charge>
+			<Iterations>4</Iterations>
+			<E_ground>-1081.557529</E_ground>
+			<screened_site_energies>
+				<qp>20.699647</qp>
+				<state>pqpa4</state>
+			</screened_site_energies>
+		</output>
+	</job>
+	<job>
+		<id>1</id>
+		<tag>Methane_0:pqpb4</tag>
+		<input>
+			<site_energies>0:pqpb4</site_energies>
+			<regions>
+				<qmregion>
+					<id>0</id>
+					<state>pqpb4</state>
+					<segments>0:n</segments>
+				</qmregion>
+			</regions>
+		</input>
+		<status>COMPLETE</status>
+		<host>vm:5627</host>
+		<time>16:30:44</time>
+		<output>
+			<regions>
+				<region Tot_charge="0.000000e+00" id="0" size="1" type="qmregion">
+					<E_total>-1094.683233</E_total>
+					<Initial_State>pqpb4</Initial_State>
+					<Final_State>pqpb4</Final_State>
+				</region>
+				<region Tot_charge="-8.743006e-16" id="1" size="16" type="polarregion">
+					<E_static>0.030862</E_static>
+					<E_polar>0.731693</E_polar>
+					<E_total>0.762555</E_total>
+				</region>
+				<region Tot_charge="-6.536438e-15" id="3" size="118" type="staticregion"/>
+				<region Tot_charge="-2.040035e-15" id="2" size="37" type="polarregion">
+					<E_static>0.001264</E_static>
+					<E_polar>0.167159</E_polar>
+					<E_total>0.168423</E_total>
+				</region>
+			</regions>
+			<E_tot>-1093.752255</E_tot>
+			<Compute_Time>5</Compute_Time>
+			<Total_Charge>-0.000000</Total_Charge>
+			<Iterations>4</Iterations>
+			<E_ground>-1081.557529</E_ground>
+			<screened_site_energies>
+				<qp>-12.194726</qp>
+				<state>pqpb4</state>
+			</screened_site_energies>
+		</output>
+	</job>
+</jobs>

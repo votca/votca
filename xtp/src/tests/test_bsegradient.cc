@@ -44,9 +44,11 @@
 #include "votca/xtp/aomatrix.h"
 #include "votca/xtp/basisset.h"
 #include "votca/xtp/bse.h"
+#include "votca/xtp/bse_uks.h"
 #include "votca/xtp/dftengine.h"
 #include "votca/xtp/excitonfollow.h"
 #include "votca/xtp/orbitals.h"
+#include "votca/xtp/rpa_uks.h"
 #include "votca/xtp/threecenter.h"
 
 using namespace votca::xtp;
@@ -94,11 +96,13 @@ votca::xtp::Logger& TestLog() {
 // field: a homogeneous electric field (a.u.), H0 -= F . r (DFTEngine
 // externalfield)
 void InitializeEngine(DFTEngine& dft, const std::string& functional,
-                      const Eigen::Vector3d& field = Eigen::Vector3d::Zero()) {
+                      const Eigen::Vector3d& field = Eigen::Vector3d::Zero(),
+                      Index charge = 0, Index spin = 1) {
   dft.setLogger(&TestLog());
   std::string xml_path = "/tmp/xtp_test_bsegradient_dft.xml";
   std::ofstream xml(xml_path);
-  xml << "<dftpackage>\n<spin>1</spin>\n<name>xtp</name>\n<charge>0</charge>\n";
+  xml << "<dftpackage>\n<spin>" << spin << "</spin>\n<name>xtp</name>\n<charge>"
+      << charge << "</charge>\n";
   if (!field.isZero()) {
     xml.precision(17);
     xml << "<externalfield>" << field(0) << " " << field(1) << " " << field(2)
@@ -221,9 +225,11 @@ double SolveBSE(Orbitals& orb, const Windows& w, bool singlet, bool tda,
   return es->eigenvalues()(0);
 }
 
-Orbitals RunSCF(const Eigen::Matrix3d& pos, DFTEngine& dft) {
+Orbitals RunSCF(const Eigen::Matrix3d& pos, DFTEngine& dft, Index charge = 0,
+                Index spin = 1) {
   Orbitals orb;
   orb.QMAtoms() = BuildWater(pos);
+  orb.setChargeAndSpin(charge, spin);
   BOOST_REQUIRE(dft.Evaluate(orb));
   return orb;
 }
@@ -619,6 +625,218 @@ BOOST_AUTO_TEST_CASE(exciton_overlaps_root_following) {
       b.maxCoeff(&best);
       BOOST_CHECK_EQUAL(best, k);
       BOOST_CHECK_GT(b(k), 0.9);
+    }
+  }
+  libint2::finalize();
+}
+
+namespace {
+// UKS BSE of the converged UKS ground state in orb with the fixed shifts
+// of SolveBSE (per spin, the same functions of the level index relative to
+// that spin's HOMO); returns the lowest exciton and its amplitudes.
+double SolveBSE_UKS(Orbitals& orb, const Windows& w, bool tda,
+                    DFTEngine::BSEGradientInputUKS* in = nullptr) {
+  QMMolecule mol = orb.QMAtoms();
+  BasisSet dftset;
+  dftset.Load(DataFile("def2-svp.xml"));
+  BasisSet auxset;
+  auxset.Load(DataFile("aux-def2-svp.xml"));
+  AOBasis dftbasis;
+  dftbasis.Fill(dftset, mol);
+  AOBasis auxbasis;
+  auxbasis.Fill(auxset, mol);
+  const std::array<Index, 2> homo{orb.getNumberOfAlphaElectrons() - 1,
+                                  orb.getNumberOfBetaElectrons() - 1};
+  std::array<Eigen::VectorXd, 2> ebse, erpa;
+  std::array<Eigen::MatrixXd, 2> Hqp;
+  for (std::size_t s = 0; s < 2; ++s) {
+    const Eigen::VectorXd& eps =
+        (s == 0) ? orb.MOs().eigenvalues() : orb.MOs_beta().eigenvalues();
+    const Index nmo = eps.size();
+    const Eigen::VectorXd a = ShiftBSE(nmo, homo[s]);
+    const Eigen::VectorXd pi = ShiftRPA(nmo, homo[s]);
+    const Index nqp = w.cmax - w.vmin + 1;
+    ebse[s] = eps.segment(w.vmin, nqp) + a.segment(w.vmin, nqp);
+    erpa[s] = eps.segment(w.rpamin, w.rpamax - w.rpamin + 1) +
+              pi.segment(w.rpamin, w.rpamax - w.rpamin + 1);
+    Hqp[s] = ebse[s].asDiagonal();
+  }
+  TCMatrix_gwbse_spin Mmn;
+  Mmn.alpha.Initialize(auxbasis.AOBasisSize(), w.rpamin, w.rpamax, w.rpamin,
+                       w.rpamax);
+  Mmn.beta.Initialize(auxbasis.AOBasisSize(), w.rpamin, w.rpamax, w.rpamin,
+                      w.rpamax);
+  Mmn.alpha.Fill(auxbasis, dftbasis, orb.MOs().eigenvectors());
+  Mmn.beta.Fill(auxbasis, dftbasis, orb.MOs_beta().eigenvectors());
+  RPA_UKS rpa(TestLog(), Mmn);
+  rpa.configure(homo[0], homo[1], w.rpamin, w.rpamax);
+  rpa.setRPAInputEnergies(erpa[0], erpa[1]);
+  const SymmetricEigenSystem es = SymmetricEigen(rpa.calculate_epsilon_r(0.0));
+  Eigen::VectorXd einv = Eigen::VectorXd::Zero(es.values.size());
+  for (Index i = 0; i < es.values.size(); ++i) {
+    einv(i) = (es.values(i) > 1e-8) ? 1.0 / es.values(i) : 0.0;
+  }
+  BSE_UKS::options o;
+  o.useTDA = tda;
+  o.rpamin = w.rpamin;
+  o.rpamax = w.rpamax;
+  o.qpmin = w.vmin;
+  o.qpmax = w.cmax;
+  o.vmin = w.vmin;
+  o.cmax = w.cmax;
+  o.nmax = 3;
+  o.davidson_correction = "DPR";
+  o.davidson_tolerance = "lapack";
+  o.davidson_update = "safe";
+  o.davidson_maxiter = 100;
+  o.min_print_weight = 0.5;
+  o.use_Hqp_offdiag = false;
+  o.max_dyn_iter = 0;
+  o.dyn_tolerance = 1e-5;
+  orb.setBSEindices(w.vmin, w.cmax);
+  orb.setTDAApprox(tda);
+  BSE_UKS bse(TestLog(), Mmn);
+  bse.configure_with_precomputed_screening(
+      o, homo[0], homo[1], erpa[0], erpa[1], Hqp[0], Hqp[1], einv, es.vectors);
+  bse.Solve_excitons_uks(orb);
+  if (in != nullptr) {
+    in->vmin = w.vmin;
+    in->cmax = w.cmax;
+    in->rpamin = w.rpamin;
+    in->rpamax = w.rpamax;
+    in->X = orb.BSEUKS().eigenvectors().col(0);
+    in->Y = tda ? Eigen::VectorXd() : orb.BSEUKS().eigenvectors2().col(0);
+    in->energies_bse = ebse;
+    in->energies_rpa = erpa;
+  }
+  return orb.BSEUKS().eigenvalues()(0);
+}
+}  // namespace
+
+// Closed shell through the UKS code: the excitons [X; X]/sqrt2 (singlet)
+// and [X; -X]/sqrt2 (triplet, M_S = 0) of the RKS BSE have the RKS singlet
+// and triplet relaxed densities and excitation energies (TDA and full).
+BOOST_AUTO_TEST_CASE(uks_relaxed_density_closed_shell_equals_rks) {
+  libint2::initialize();
+  const std::string functional = "XC_HYB_GGA_XC_PBEH";
+  const Windows w{0, 23, 0, 23};
+  DFTEngine dft;
+  InitializeEngine(dft, functional);
+  Orbitals orb = RunSCF(WaterPositions(), dft);
+  const Eigen::VectorXd& eps = orb.MOs().eigenvalues();
+  const Index nmo = eps.size();
+  const Index homo = orb.getHomo();
+  for (bool tda : {true, false}) {
+    for (bool singlet : {true, false}) {
+      Orbitals o = orb;
+      Eigen::VectorXd X, Y;
+      const double omega = SolveBSE(o, w, singlet, tda, &X, &Y);
+      DFTEngine::BSEGradientInput in;
+      in.singlet = singlet;
+      in.vmin = w.vmin;
+      in.cmax = w.cmax;
+      in.rpamin = w.rpamin;
+      in.rpamax = w.rpamax;
+      in.X = X;
+      in.Y = tda ? Eigen::VectorXd() : Y;
+      in.energies_bse =
+          eps.segment(w.vmin, w.cmax - w.vmin + 1) +
+          ShiftBSE(nmo, homo).segment(w.vmin, w.cmax - w.vmin + 1);
+      in.energies_rpa =
+          eps.segment(w.rpamin, w.rpamax - w.rpamin + 1) +
+          ShiftRPA(nmo, homo).segment(w.rpamin, w.rpamax - w.rpamin + 1);
+      in.density_only = true;
+      const DFTEngine::BSEGradientResult rks =
+          dft.BSEExcitationGradient(orb, in);
+
+      Orbitals u = orb;
+      u.MOs_beta() = u.MOs();
+      u.setNumberOfAlphaElectrons(homo + 1);
+      u.setNumberOfBetaElectrons(homo + 1);
+      DFTEngine::BSEGradientInputUKS uin;
+      uin.vmin = w.vmin;
+      uin.cmax = w.cmax;
+      uin.rpamin = w.rpamin;
+      uin.rpamax = w.rpamax;
+      const double r = 1.0 / std::sqrt(2.0);
+      const double sign = singlet ? 1.0 : -1.0;
+      uin.X.resize(2 * X.size());
+      uin.X << r * X, sign * r * X;
+      if (!tda) {
+        uin.Y.resize(2 * Y.size());
+        uin.Y << r * Y, sign * r * Y;
+      }
+      uin.energies_bse = {in.energies_bse, in.energies_bse};
+      uin.energies_rpa = {in.energies_rpa, in.energies_rpa};
+      const DFTEngine::BSEGradientResultUKS uks =
+          dft.BSEExcitationRelaxedDensityUKS(u, uin);
+      const double dev =
+          (uks.relaxed_density - rks.relaxed_density).cwiseAbs().maxCoeff();
+      std::cout << "  closed shell tda " << tda << " singlet " << singlet
+                << ": omega RKS " << rks.omega << " UKS " << uks.omega
+                << " (BSE " << omega << "), max |P_UKS - P_RKS| " << dev
+                << ", |P| " << rks.relaxed_density.cwiseAbs().maxCoeff()
+                << std::endl;
+      BOOST_CHECK_SMALL(uks.omega - rks.omega, 1e-10);
+      BOOST_CHECK_SMALL(uks.omega - omega, 1e-7);
+      BOOST_CHECK_SMALL(dev, 1e-7);
+      BOOST_CHECK_SMALL(
+          (uks.relaxed_density_spin[0] - uks.relaxed_density_spin[1])
+              .cwiseAbs()
+              .maxCoeff(),
+          1e-7);
+    }
+  }
+  libint2::finalize();
+}
+
+// Open shell (water cation, doublet): dOmega/dF_k = -Tr(r_k P) of the
+// lowest UKS exciton against finite fields, TDA and full BSE.
+BOOST_AUTO_TEST_CASE(uks_relaxed_density_finite_field) {
+  libint2::initialize();
+  const std::string functional = "XC_HYB_GGA_XC_PBEH";
+  const Windows w{0, 23, 0, 23};
+  DFTEngine dft;
+  InitializeEngine(dft, functional, Eigen::Vector3d::Zero(), 1, 2);
+  Orbitals orb = RunSCF(WaterPositions(), dft, 1, 2);
+  BOOST_REQUIRE(orb.hasUnrestrictedOrbitals());
+  BasisSet dftset;
+  dftset.Load(DataFile("def2-svp.xml"));
+  AOBasis dftbasis;
+  dftbasis.Fill(dftset, orb.QMAtoms());
+  AODipole dipole;
+  dipole.setCenter(orb.QMAtoms().getPos());
+  dipole.Fill(dftbasis);
+  AOOverlap overlap;
+  overlap.Fill(dftbasis);
+  for (bool tda : {true, false}) {
+    Orbitals o = orb;
+    DFTEngine::BSEGradientInputUKS in;
+    const double omega = SolveBSE_UKS(o, w, tda, &in);
+    const DFTEngine::BSEGradientResultUKS res =
+        dft.BSEExcitationRelaxedDensityUKS(orb, in);
+    BOOST_CHECK_SMALL(res.omega - omega, 1e-7);
+    BOOST_CHECK_SMALL(
+        (res.relaxed_density.cwiseProduct(overlap.Matrix())).sum(), 1e-8);
+    const double f = 2e-4;
+    for (Index k : {2, 0}) {
+      const Eigen::MatrixXd& rk = dipole.Matrix()[k];
+      Eigen::Vector3d field = Eigen::Vector3d::Zero();
+      field(k) = f;
+      DFTEngine dp;
+      InitializeEngine(dp, functional, field, 1, 2);
+      Orbitals op = RunSCF(WaterPositions(), dp, 1, 2);
+      DFTEngine dm;
+      InitializeEngine(dm, functional, -field, 1, 2);
+      Orbitals om = RunSCF(WaterPositions(), dm, 1, 2);
+      const double fd =
+          (SolveBSE_UKS(op, w, tda) - SolveBSE_UKS(om, w, tda)) / (2.0 * f);
+      const double analytic = -(rk.cwiseProduct(res.relaxed_density)).sum();
+      std::cout << "  cation tda " << tda << " field " << k
+                << ": dOmega/dF analytic " << analytic << ", finite field "
+                << fd << " (Z-vector " << res.zvector_iterations
+                << " iterations)" << std::endl;
+      BOOST_CHECK_SMALL(std::abs(analytic - fd), 1e-5 + 1e-4 * std::abs(fd));
     }
   }
   libint2::finalize();

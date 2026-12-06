@@ -239,9 +239,30 @@ field. Computing it needs no derivative integrals.
   change from the ground state. The response of the QP corrections
   follows ``excited_state_forces_qp_response``. With ``tasks gradients`` it
   is computed from an earlier run.
-* ``qmmm``: ``qmregion.relaxed_density true`` polarizes the polar regions
-  with the relaxed density of the tracked state in the iterative scheme
-  (not with ``environment_screening``).
+* ``qmmm``: in the iterative scheme the polar regions are polarized by the
+  relaxed density of the tracked state by default
+  (``qmregion.relaxed_density auto``). This holds where it is available:
+  BSE singlets and triplets and perturbative QP levels, the xtp DFT
+  package with an auxiliary basis, no ECP, no DFT-in-DFT, no QSGW, and
+  ``bse.use_Hqp_offdiag false``. Otherwise the unrelaxed density is used,
+  and the log says why. ``true`` requires the relaxed density (an error
+  where it is not available), ``false`` keeps the unrelaxed one. Each
+  QM/MM iteration then solves one Z-vector equation for the tracked
+  state. With ``environment_screening`` the environment sees the ground
+  state only, so no excited-state density is used.
+
+UKS excitons (``xuN``, open-shell references) have relaxed densities as
+well (``DFTEngine::BSEExcitationRelaxedDensityUKS``). The same Lagrangian
+is used per spin: the exchange couples all spin blocks, the direct terms
+stay within a spin block, and the screening is spin summed. The orbital
+response is an unrestricted Z-vector, with the Fock response
+:math:`G_s = J[d_\alpha + d_\beta] - a_x K[d_s] + \sum_t f_\mathrm{xc}^{st} d_t`.
+The QP corrections are kept fixed (no UKS QP response), and there are no
+UKS excited-state forces. Both ``dftgwbse`` (``relaxed_density xu1``) and
+the iterative ``qmmm`` scheme use it. For a closed shell it reproduces the
+RKS singlet and triplet densities (``[X; \pm X]/\sqrt 2``). For the water
+cation (PBE0/def2-SVP, TDA and full BSE) the dipole change agrees with
+finite fields to about :math:`10^{-5}` relative.
 
 For water (PBE0/def2-SVP, full BSE), the dipole change of the relaxed S1
 density agrees with finite-field derivatives of the S1 energy to

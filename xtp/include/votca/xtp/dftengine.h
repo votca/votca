@@ -22,6 +22,7 @@
 #define VOTCA_XTP_DFTENGINE_H
 
 // Standard includes
+#include <array>
 #include <map>
 
 // VOTCA includes
@@ -280,6 +281,45 @@ class DFTEngine {
   /// the corrections stay fixed). log may be nullptr.
   static bool ConfigureQPResponse(BSEGradientInput& input, const Orbitals& orb,
                                   const tools::Property& gwbse, Logger* log);
+
+  /// UKS BSE excitation (exciton of an open-shell reference), fixed QP
+  /// corrections: windows as BSEGradientInput (absolute MO indices, the
+  /// same for both spins; occupied/virtual split at the HOMO of each spin),
+  /// amplitudes in the UKS BSE layout (alpha block, then beta; v * ctotal
+  /// + c within a block), the energies of the levels vmin..cmax of each spin
+  /// in the BSE Hamiltonian and of rpamin..rpamax in the static RPA.
+  struct BSEGradientInputUKS {
+    Index vmin = 0;
+    Index cmax = 0;
+    Index rpamin = 0;
+    Index rpamax = 0;
+    Eigen::VectorXd X;
+    Eigen::VectorXd Y;  // empty for the TDA
+    std::array<Eigen::VectorXd, 2> energies_bse;
+    std::array<Eigen::VectorXd, 2> energies_rpa;
+    double eta = 1e-4;  // broadening of the static RPA (RPA_UKS::eta_)
+  };
+  struct BSEGradientResultUKS {
+    double omega = 0.0;  // rebuilt excitation energy (equals the BSE one)
+    /// relaxed difference density (AO): total and per spin, so that
+    /// dOmega/dlambda = Tr(h' P) for a spin-independent perturbation and
+    /// Tr(h'_a P_a) + Tr(h'_b P_b) in general
+    Eigen::MatrixXd relaxed_density;
+    std::array<Eigen::MatrixXd, 2> relaxed_density_spin;
+    Index zvector_iterations = 0;
+  };
+  /// Relaxed difference density of a UKS BSE excitation energy (TDA or full)
+  /// with static RPA screening and fixed QP corrections: the Lagrangian of
+  /// BSEExcitationGradient for the UKS reference in orb (orbital response
+  /// by an unrestricted Z-vector, response of the spin-summed screening),
+  /// no nuclear gradient. Derivation in bsegradient_uks.cc.
+  BSEGradientResultUKS BSEExcitationRelaxedDensityUKS(
+      const Orbitals& orb, const BSEGradientInputUKS& input);
+  /// The input of BSEExcitationRelaxedDensityUKS for UKS exciton `index`
+  /// (0-based) of a GW-BSE run stored in orb. Throws for off-diagonal Hqp
+  /// and QSGW.
+  static BSEGradientInputUKS BSEGradientInputUKSFromOrbitals(
+      const Orbitals& orb, Index index);
 
   /// Relaxed density matrix (AO, total, both spins) of a state of a GW-BSE
   /// run stored in orb: a singlet or triplet BSE state (ground-state

@@ -228,6 +228,13 @@ Eigen::MatrixXd Sigma_base::CalcCorrelationSRG(
   for (Index n = 0; n < qptotal_; ++n) {
     forms.push_back(PoleForm(n));
   }
+  return SRGFromPoleForms(forms, frequencies, s);
+}
+
+Eigen::MatrixXd Sigma_base::SRGFromPoleForms(
+    const std::vector<DiagPoleForm>& forms, const Eigen::VectorXd& frequencies,
+    double s) {
+  const Index qptotal = Index(forms.size());
   const DiagPoleForm& first = forms.front();
   const ExactPoles& poles = first.poles;
   const Index B = poles.nlevels();
@@ -245,9 +252,9 @@ Eigen::MatrixXd Sigma_base::CalcCorrelationSRG(
       }
     }
   }
-  Eigen::MatrixXd result(qptotal_, qptotal_);
+  Eigen::MatrixXd result(qptotal, qptotal);
 #pragma omp parallel for schedule(dynamic)
-  for (Index n1 = 0; n1 < qptotal_; ++n1) {
+  for (Index n1 = 0; n1 < qptotal; ++n1) {
     const Eigen::Map<const Eigen::ArrayXd> r1(forms[std::size_t(n1)].residues,
                                               P);
     const Eigen::ArrayXd d1 = frequencies(n1) - z;

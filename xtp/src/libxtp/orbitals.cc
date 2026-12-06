@@ -266,6 +266,32 @@ Eigen::MatrixXd Orbitals::BSEOrbitals() const {
   return C;
 }
 
+namespace {
+Eigen::MatrixXd RotateQSGWWindow(const tools::EigenSystem& mos,
+                                 const tools::EigenSystem& qpdiag, bool qsgw,
+                                 Index qpmin, Index qpmax) {
+  Eigen::MatrixXd C = mos.eigenvectors();
+  if (qsgw) {
+    const Index qptotal = qpmax - qpmin + 1;
+    if (qpdiag.eigenvectors().rows() != qptotal) {
+      throw std::runtime_error(
+          "Orbitals: QSGW flag set, but no QSGW orbitals (QPdiag) stored");
+    }
+    C.middleCols(qpmin, qptotal) =
+        mos.eigenvectors().middleCols(qpmin, qptotal) * qpdiag.eigenvectors();
+  }
+  return C;
+}
+}  // namespace
+
+Eigen::MatrixXd Orbitals::BSEOrbitalsAlpha() const {
+  return RotateQSGWWindow(mos_, QPdiag_alpha_, is_qsgw_, qpmin_, qpmax_);
+}
+
+Eigen::MatrixXd Orbitals::BSEOrbitalsBeta() const {
+  return RotateQSGWWindow(mos_beta_, QPdiag_beta_, is_qsgw_, qpmin_, qpmax_);
+}
+
 Eigen::MatrixXd Orbitals::CalculateQParticleAORepresentation() const {
   if (!hasQPdiag()) {
     throw std::runtime_error("Orbitals file does not contain QP coefficients");
@@ -369,12 +395,12 @@ Eigen::MatrixXd Orbitals::TransitionDensityMatrix(const QMState& state) const {
     Eigen::MatrixXd tdm = Eigen::MatrixXd::Zero(mos_.eigenvectors().rows(),
                                                 mos_.eigenvectors().rows());
 
+    const Eigen::MatrixXd C_alpha = BSEOrbitalsAlpha();
+    const Eigen::MatrixXd C_beta = BSEOrbitalsBeta();
     if (alpha_size > 0) {
       const Eigen::VectorXd coeffs_alpha = coeffs.head(alpha_size);
-      const auto occ_alpha =
-          mos_.eigenvectors().middleCols(bse_vmin_, alpha_vtotal);
-      const auto virt_alpha =
-          mos_.eigenvectors().middleCols(getLumoAlpha(), alpha_ctotal);
+      const auto occ_alpha = C_alpha.middleCols(bse_vmin_, alpha_vtotal);
+      const auto virt_alpha = C_alpha.middleCols(getLumoAlpha(), alpha_ctotal);
       const Eigen::Map<const Eigen::MatrixXd> mat_alpha(
           coeffs_alpha.data(), alpha_ctotal, alpha_vtotal);
 
@@ -383,10 +409,8 @@ Eigen::MatrixXd Orbitals::TransitionDensityMatrix(const QMState& state) const {
 
     if (beta_size > 0) {
       const Eigen::VectorXd coeffs_beta = coeffs.tail(beta_size);
-      const auto occ_beta =
-          mos_beta_.eigenvectors().middleCols(bse_vmin_, beta_vtotal);
-      const auto virt_beta =
-          mos_beta_.eigenvectors().middleCols(getLumoBeta(), beta_ctotal);
+      const auto occ_beta = C_beta.middleCols(bse_vmin_, beta_vtotal);
+      const auto virt_beta = C_beta.middleCols(getLumoBeta(), beta_ctotal);
       const Eigen::Map<const Eigen::MatrixXd> mat_beta(
           coeffs_beta.data(), beta_ctotal, beta_vtotal);
 
@@ -461,6 +485,8 @@ std::array<Eigen::MatrixXd, 2> Orbitals::DensityMatrixExcitedState(
     }
 
     const Index nao = mos_.eigenvectors().rows();
+    const Eigen::MatrixXd C_alpha = BSEOrbitalsAlpha();
+    const Eigen::MatrixXd C_beta = BSEOrbitalsBeta();
     std::array<Eigen::MatrixXd, 2> dmat;
     dmat[0] = Eigen::MatrixXd::Zero(nao, nao);  // hole
     dmat[1] = Eigen::MatrixXd::Zero(nao, nao);  // electron
@@ -473,8 +499,7 @@ std::array<Eigen::MatrixXd, 2> Orbitals::DensityMatrixExcitedState(
       const Index vtotal = alpha_spin ? alpha_vtotal : beta_vtotal;
       const Index ctotal = alpha_spin ? alpha_ctotal : beta_ctotal;
 
-      const auto& mos_spin =
-          alpha_spin ? mos_.eigenvectors() : mos_beta_.eigenvectors();
+      const Eigen::MatrixXd& mos_spin = alpha_spin ? C_alpha : C_beta;
       const Index lumo = alpha_spin ? getLumoAlpha() : getLumoBeta();
 
       const auto occlevels = mos_spin.middleCols(bse_vmin_, vtotal);
@@ -496,8 +521,7 @@ std::array<Eigen::MatrixXd, 2> Orbitals::DensityMatrixExcitedState(
       const Index vtotal = alpha_spin ? alpha_vtotal : beta_vtotal;
       const Index ctotal = alpha_spin ? alpha_ctotal : beta_ctotal;
 
-      const auto& mos_spin =
-          alpha_spin ? mos_.eigenvectors() : mos_beta_.eigenvectors();
+      const Eigen::MatrixXd& mos_spin = alpha_spin ? C_alpha : C_beta;
       const Index lumo = alpha_spin ? getLumoAlpha() : getLumoBeta();
 
       const auto occlevels = mos_spin.middleCols(bse_vmin_, vtotal);
@@ -722,6 +746,13 @@ double Orbitals::getExcitedStateEnergy(const QMState& state) const {
                                " which has not been calculated");
     }
     omega = BSE_triplet_.eigenvalues()[state.StateIdx()];
+  } else if (state.Type() == QMStateType::ExcitonUKS) {
+    if (BSE_uks_.eigenvalues().size() < state.StateIdx() + 1) {
+      throw std::runtime_error("Orbitals::getTotalEnergy You want " +
+                               state.ToString() +
+                               " which has not been calculated");
+    }
+    omega = BSE_uks_.eigenvalues()[state.StateIdx()];
   } else if (state.Type() == QMStateType::DQPstate) {
     if (QPdiag_.eigenvalues().size() < state.StateIdx() + 1 - getGWAmin()) {
       throw std::runtime_error("Orbitals::getTotalEnergy You want " +
@@ -742,7 +773,24 @@ double Orbitals::getExcitedStateEnergy(const QMState& state) const {
                                state.ToString() +
                                " which has not been calculated");
     }
-    return QPpert_energies_(state.StateIdx() - getGWAmin(), 3);
+    return QPpert_energies_(state.StateIdx() - getGWAmin());
+  } else if (state.Type().isSpinQPState()) {
+    const bool beta = state.Type().isBetaQPState();
+    const bool diag = state.Type() == QMStateType::DQPstateAlpha ||
+                      state.Type() == QMStateType::DQPstateBeta;
+    const Index i = state.StateIdx() - getGWAmin();
+    const Eigen::VectorXd e =
+        diag ? Eigen::VectorXd(
+                   (beta ? QPdiag_beta_ : QPdiag_alpha_).eigenvalues())
+             : Eigen::VectorXd(
+                   (beta ? QPpert_energies_beta_ : QPpert_energies_alpha_)
+                       .col(0));
+    if (i < 0 || i >= e.size()) {
+      throw std::runtime_error("Orbitals::getTotalEnergy You want " +
+                               state.ToString() +
+                               " which has not been calculated");
+    }
+    return e(i);
   } else if (state.Type() == QMStateType::LMOstate) {
     if (lmos_energies_.size() < state.StateIdx() + 1) {
       throw std::runtime_error(
@@ -752,7 +800,8 @@ double Orbitals::getExcitedStateEnergy(const QMState& state) const {
     return lmos_energies_(state.StateIdx());
   } else {
     throw std::runtime_error(
-        "GetTotalEnergy only knows states:singlet,triplet,KS,DQP,PQP,LMOs");
+        "GetTotalEnergy only knows states:singlet,triplet,UKS exciton,KS,DQP,"
+        "PQP (also per spin),LMOs");
   }
   return omega;  //  e.g. hartree
 }
@@ -845,15 +894,16 @@ void Orbitals::CalcCoupledTransition_Dipoles(const QMStateType& type) {
     std::array<Eigen::MatrixXd, 3> interlevel_dipoles_alpha;
     std::array<Eigen::MatrixXd, 3> interlevel_dipoles_beta;
 
+    const Eigen::MatrixXd C_alpha = BSEOrbitalsAlpha();
+    const Eigen::MatrixXd C_beta = BSEOrbitalsBeta();
     const Eigen::MatrixXd virt_alpha =
-        mos_.eigenvectors().middleCols(alpha_homo + 1, alpha_ctotal);
+        C_alpha.middleCols(alpha_homo + 1, alpha_ctotal);
     const Eigen::MatrixXd occ_alpha =
-        mos_.eigenvectors().middleCols(bse_vmin_, alpha_vtotal);
+        C_alpha.middleCols(bse_vmin_, alpha_vtotal);
 
     const Eigen::MatrixXd virt_beta =
-        mos_beta_.eigenvectors().middleCols(beta_homo + 1, beta_ctotal);
-    const Eigen::MatrixXd occ_beta =
-        mos_beta_.eigenvectors().middleCols(bse_vmin_, beta_vtotal);
+        C_beta.middleCols(beta_homo + 1, beta_ctotal);
+    const Eigen::MatrixXd occ_beta = C_beta.middleCols(bse_vmin_, beta_vtotal);
 
     for (Index i = 0; i < 3; ++i) {
       interlevel_dipoles_alpha[i] =
@@ -902,17 +952,90 @@ void Orbitals::CalcCoupledTransition_Dipoles(const QMStateType& type) {
       "restricted singlets and combined UKS excitons.");
 }
 
+namespace {
+// One block of particle-hole pairs (pair index v * nc + c): for each
+// Cartesian component the sum X^T G[X] (+ Y^T G[Y]) with
+// G[A] = r_cc A - A r_vv, A stored as (c, v).
+void AddPairBlockDipoles(const Eigen::MatrixXd& occ,
+                         const Eigen::MatrixXd& virt, const AODipole& dipole,
+                         const Eigen::MatrixXd& X, const Eigen::MatrixXd& Y,
+                         std::array<Eigen::MatrixXd, 3>& sum) {
+  const Index nv = occ.cols();
+  const Index nc = virt.cols();
+  const Index nstates = X.cols();
+  if (nv == 0 || nc == 0) {
+    return;
+  }
+  Eigen::MatrixXd G(nv * nc, nstates);
+  for (Index k = 0; k < 3; ++k) {
+    const Eigen::MatrixXd r_vv = occ.transpose() * dipole.Matrix()[k] * occ;
+    const Eigen::MatrixXd r_cc = virt.transpose() * dipole.Matrix()[k] * virt;
+    auto apply = [&](const Eigen::MatrixXd& in) {
+      for (Index s = 0; s < nstates; ++s) {
+        Eigen::Map<const Eigen::MatrixXd> a(in.col(s).data(), nc, nv);
+        Eigen::Map<Eigen::MatrixXd> g(G.col(s).data(), nc, nv);
+        g.noalias() = r_cc * a;
+        g.noalias() -= a * r_vv;
+      }
+    };
+    apply(X);
+    sum[k].noalias() += X.transpose() * G;
+    if (Y.size() > 0) {
+      apply(Y);
+      sum[k].noalias() += Y.transpose() * G;
+    }
+  }
+}
+}  // namespace
+
 std::array<Eigen::MatrixXd, 3> Orbitals::CalcExcitonTransitionDipoles(
     const QMStateType& type, Index nstates) const {
-  if (type != QMStateType::Singlet && type != QMStateType::Triplet) {
+  if (type != QMStateType::Singlet && type != QMStateType::Triplet &&
+      type != QMStateType::ExcitonUKS) {
     throw std::runtime_error(
         "Orbitals::CalcExcitonTransitionDipoles only implemented for "
-        "restricted singlets and triplets, not for " +
+        "singlets, triplets and UKS excitons, not for " +
         type.ToLongString());
   }
+  const bool uks = (type == QMStateType::ExcitonUKS);
   const tools::EigenSystem& es =
-      (type == QMStateType::Singlet) ? BSE_singlet_ : BSE_triplet_;
-  const Index nvc = bse_vtotal_ * bse_ctotal_;
+      uks ? BSE_uks_
+          : ((type == QMStateType::Singlet) ? BSE_singlet_ : BSE_triplet_);
+
+  // the spin blocks (one for restricted singlets/triplets): orbitals of the
+  // occupied and virtual window and the offset of the block in the vectors.
+  // Restricted: the BSE orbitals (QSGW: the rotated ones). UKS: alpha and
+  // beta MOs, windows vmin..homo_s and homo_s+1..cmax as in the UKS BSE.
+  struct Block {
+    Eigen::MatrixXd occ, virt;
+    Index offset;
+  };
+  std::vector<Block> blocks;
+  if (uks) {
+    if (!hasUnrestrictedOrbitals()) {
+      throw std::runtime_error(
+          "Orbitals::CalcExcitonTransitionDipoles: UKS excitons need "
+          "unrestricted orbitals");
+    }
+    Index offset = 0;
+    for (bool alpha : {true, false}) {
+      const Eigen::MatrixXd C = alpha ? BSEOrbitalsAlpha() : BSEOrbitalsBeta();
+      const Index homo = alpha ? getHomoAlpha() : getHomoBeta();
+      const Index nv = homo - bse_vmin_ + 1;
+      const Index nc = bse_cmax_ - homo;
+      blocks.push_back(
+          {C.middleCols(bse_vmin_, nv), C.middleCols(homo + 1, nc), offset});
+      offset += nv * nc;
+    }
+  } else {
+    const Eigen::MatrixXd orbitals = BSEOrbitals();
+    blocks.push_back({orbitals.middleCols(bse_vmin_, bse_vtotal_),
+                      orbitals.middleCols(bse_cmin_, bse_ctotal_), 0});
+  }
+  Index nvc = 0;
+  for (const Block& b : blocks) {
+    nvc += b.occ.cols() * b.virt.cols();
+  }
   const Index nstored = es.eigenvectors().cols();
   if (nstored == 0 || es.eigenvectors().rows() != nvc) {
     throw std::runtime_error("Orbitals::CalcExcitonTransitionDipoles: no BSE " +
@@ -930,59 +1053,45 @@ std::array<Eigen::MatrixXd, 3> Orbitals::CalcExcitonTransitionDipoles(
         "antiresonant (Y) eigenvectors");
   }
 
-  // the BSE vectors live in the BSE orbitals (QSGW: the rotated ones); the
-  // result does not depend on the origin, the molecular centre only keeps
-  // the matrix elements small
-  const Eigen::MatrixXd orbitals = BSEOrbitals();
-  const Eigen::MatrixXd occ = orbitals.middleCols(bse_vmin_, bse_vtotal_);
-  const Eigen::MatrixXd virt = orbitals.middleCols(bse_cmin_, bse_ctotal_);
+  // the result does not depend on the origin; the molecular centre only
+  // keeps the matrix elements small
   AODipole dipole;
   dipole.setCenter(atoms_.getPos());
   dipole.Fill(getDftBasis());
 
-  const Eigen::MatrixXd X = es.eigenvectors().leftCols(nstates);
-  Eigen::MatrixXd Y;
-  if (full_bse) {
-    Y = es.eigenvectors2().leftCols(nstates);
+  std::array<Eigen::MatrixXd, 3> m;
+  for (auto& mk : m) {
+    mk = Eigen::MatrixXd::Zero(nstates, nstates);
   }
-
+  // the spin blocks add: the dipole operator does not couple them, and each
+  // spin-orbital block has the same expression (restricted singlets and
+  // triplets: spin-adapted pairs, the same as one block)
+  for (const Block& b : blocks) {
+    const Index n = b.occ.cols() * b.virt.cols();
+    const Eigen::MatrixXd X = es.eigenvectors().block(b.offset, 0, n, nstates);
+    const Eigen::MatrixXd Y =
+        full_bse
+            ? Eigen::MatrixXd(es.eigenvectors2().block(b.offset, 0, n, nstates))
+            : Eigen::MatrixXd();
+    AddPairBlockDipoles(b.occ, b.virt, dipole, X, Y, m);
+  }
   std::array<Eigen::MatrixXd, 3> result;
-  Eigen::MatrixXd GX(nvc, nstates);
-  Eigen::MatrixXd GY(full_bse ? nvc : 0, nstates);
   for (Index k = 0; k < 3; ++k) {
-    const Eigen::MatrixXd r_vv = occ.transpose() * dipole.Matrix()[k] * occ;
-    const Eigen::MatrixXd r_cc = virt.transpose() * dipole.Matrix()[k] * virt;
-    // G[A] = r_cc A - A r_vv with A stored as (c,v): <A_i, G[A_j]> gives
-    // sum_cc' F_cc' r_cc' - sum_vv' E_vv' r_vv' for that block
-    auto apply = [&](const Eigen::MatrixXd& in, Eigen::MatrixXd& out) {
-      for (Index s = 0; s < nstates; ++s) {
-        Eigen::Map<const Eigen::MatrixXd> a(in.col(s).data(), bse_ctotal_,
-                                            bse_vtotal_);
-        Eigen::Map<Eigen::MatrixXd> g(out.col(s).data(), bse_ctotal_,
-                                      bse_vtotal_);
-        g.noalias() = r_cc * a;
-        g.noalias() -= a * r_vv;
-      }
-    };
-    apply(X, GX);
-    Eigen::MatrixXd m = X.transpose() * GX;
-    if (full_bse) {
-      apply(Y, GY);
-      m += Y.transpose() * GY;
-    }
     // electron charge: d = -r
-    result[k] = -0.5 * (m + m.transpose());
+    result[k] = -0.5 * (m[k] + m[k].transpose());
   }
   return result;
 }
 
 namespace {
-// alpha-beta MO overlap S = C_a^T S_AO C_b
+// alpha-beta overlap S = C_a^T S_AO C_b of the orbitals the excitons are
+// built on (QSGW: the QSGW orbitals, whose determinant is then also the
+// reference of GroundStateSpinSquared)
 Eigen::MatrixXd AlphaBetaOverlap(const Orbitals& orb) {
   AOOverlap ov;
   ov.Fill(orb.getDftBasis());
-  return orb.MOs().eigenvectors().transpose() * ov.Matrix() *
-         orb.MOs_beta().eigenvectors();
+  return orb.BSEOrbitalsAlpha().transpose() * ov.Matrix() *
+         orb.BSEOrbitalsBeta();
 }
 }  // namespace
 

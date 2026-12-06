@@ -17,8 +17,9 @@
  *
  */
 
+#include <boost/algorithm/string.hpp>
+
 // Local VOTCA includes
-#include "votca/xtp/qmregion.h"
 #include "votca/xtp/aogaussiansites.h"
 #include "votca/xtp/aomatrix.h"
 #include "votca/xtp/basisset.h"
@@ -33,6 +34,7 @@
 #include "votca/xtp/gwbse.h"
 #include "votca/xtp/pmlocalization.h"
 #include "votca/xtp/polarregion.h"
+#include "votca/xtp/qmregion.h"
 #include "votca/xtp/qmstate.h"
 #include "votca/xtp/staticregion.h"
 #include "votca/xtp/vxc_grid.h"
@@ -96,9 +98,29 @@ void QMRegion::Initialize(const tools::Property& prop) {
   DeltaDmax_ = prop.get("tolerance_density_max").as<double>();
 
   dftoptions_ = prop.get("dftpackage");
+  if (initstate_.Type().isOpenShellState() &&
+      dftoptions_.get("spin").as<Index>() < 2) {
+    throw std::runtime_error(
+        "State " + initstate_.ToString() +
+        " belongs to an open-shell reference: set dftpackage.spin "
+        "(multiplicity, e.g. 2 for a radical ion) and dftpackage.charge of "
+        "the QM region.");
+  }
   localize_options_ = prop.get("localize");
-  relaxed_density_ =
-      prop.ifExistsReturnElseReturnDefault<bool>("relaxed_density", false);
+  relaxed_density_mode_ = boost::algorithm::to_lower_copy(
+      prop.ifExistsReturnElseReturnDefault<std::string>("relaxed_density",
+                                                        "auto"));
+  boost::trim(relaxed_density_mode_);
+  if (relaxed_density_mode_ == "1" || relaxed_density_mode_ == "yes") {
+    relaxed_density_mode_ = "true";
+  } else if (relaxed_density_mode_ == "0" || relaxed_density_mode_ == "no") {
+    relaxed_density_mode_ = "false";
+  }
+  if (relaxed_density_mode_ != "auto" && relaxed_density_mode_ != "true" &&
+      relaxed_density_mode_ != "false") {
+    throw std::runtime_error("relaxed_density: auto, true or false, not '" +
+                             relaxed_density_mode_ + "'");
+  }
 
   if (prop.get("dftpackage.xtpdft.dft_in_dft.activeatoms")
           .as<std::string>()
@@ -125,12 +147,6 @@ void QMRegion::Initialize(const tools::Property& prop) {
           "screened again in GW. Run the neutral molecule and ask for the "
           "quasiparticle level instead: state pqpN (or dqpN) with N the "
           "HOMO or LUMO index.");
-    }
-    if (initstate_.Type() == QMStateType::ExcitonUKS) {
-      throw std::runtime_error(
-          "environment_screening is implemented for closed-shell GW-BSE "
-          "only; the unrestricted exciton state " +
-          initstate_.ToString() + " is not supported.");
     }
     if (!do_gwbse_) {
       throw std::runtime_error(
@@ -166,24 +182,89 @@ void QMRegion::Initialize(const tools::Property& prop) {
         << ", site width " << screening_site_width_ << " alpha^(1/3)"
         << std::flush;
   }
-  if (relaxed_density_) {
-    if (!do_gwbse_) {
-      throw std::runtime_error(
-          "relaxed_density: needs a GW-BSE state (exciton or QP level)");
+  // relaxed_density: true requires it, auto (the default) uses it where
+  // it is available and the unrelaxed density otherwise, false never.
+  if (relaxed_density_mode_ != "false" && do_gwbse_ && !screening_) {
+    const std::string why = RelaxedDensityUnavailable();
+    if (why.empty()) {
+      relaxed_density_ = true;
+    } else if (relaxed_density_mode_ == "true") {
+      throw std::runtime_error("relaxed_density: " + why);
+    } else {
+      XTP_LOG(Log::error, log_)
+          << " The polar regions see the unrelaxed density of "
+          << initstate_.ToString() << ": " << why << std::flush;
     }
-    if (screening_) {
-      throw std::runtime_error(
-          "relaxed_density: not available with environment_screening (the "
-          "screened GW-BSE energy has no relaxed density yet)");
-    }
-    if (do_dft_in_dft_) {
-      throw std::runtime_error(
-          "relaxed_density: not available with DFT-in-DFT embedding");
-    }
-    if (dftoptions_.get("name").as<std::string>() != "xtp") {
-      throw std::runtime_error("relaxed_density: needs the xtp DFT package");
-    }
+  } else if (relaxed_density_mode_ == "true") {
+    throw std::runtime_error(
+        do_gwbse_ ? "relaxed_density: not available with "
+                    "environment_screening (the screened GW-BSE energy has no "
+                    "relaxed density yet)"
+                  : "relaxed_density: needs a GW-BSE state (exciton or QP "
+                    "level)");
   }
+  if (relaxed_density_) {
+    XTP_LOG(Log::error, log_)
+        << " The polar regions see the relaxed density of "
+        << initstate_.ToString() << " (relaxed_density "
+        << relaxed_density_mode_ << ")" << std::flush;
+  }
+  if (initstate_.Type().isSpinQPState() && !screening_) {
+    throw std::runtime_error(
+        "State " + initstate_.ToString() +
+        " (QP level of an open-shell reference) needs environment_screening.");
+  }
+  // An exciton of an open-shell reference in the state-specific loop only
+  // with its relaxed density (UKS Z-vector); the unrelaxed one is not
+  // offered there. With environment_screening the loop sees the ground state.
+  if (initstate_.Type() == QMStateType::ExcitonUKS && !screening_ &&
+      !relaxed_density_) {
+    throw std::runtime_error(
+        "State " + initstate_.ToString() +
+        " (exciton of an open-shell reference) in the state-specific QM/MM "
+        "loop needs its relaxed density (relaxed_density auto or true"
+        "; not available here: " +
+        (relaxed_density_mode_ == "false" ? std::string("relaxed_density false")
+                                          : RelaxedDensityUnavailable()) +
+        "), or environment_screening.");
+  }
+}
+
+// Why DFTEngine::RelaxedDensityMatrix cannot serve the tracked state with
+// these options; empty if it can. Conditions that only show at run time
+// (e.g. a non-positive RPA eigenvalue) still throw there.
+std::string QMRegion::RelaxedDensityUnavailable() const {
+  const QMStateType type = initstate_.Type();
+  if (type != QMStateType::Singlet && type != QMStateType::Triplet &&
+      type != QMStateType::PQPstate && type != QMStateType::ExcitonUKS) {
+    return "only for BSE excitons (singlets, triplets, UKS excitons) and "
+           "perturbative QP levels, not " +
+           type.ToLongString();
+  }
+  if (do_dft_in_dft_) {
+    return "not with DFT-in-DFT embedding";
+  }
+  if (dftoptions_.get("name").as<std::string>() != "xtp") {
+    return "needs the xtp DFT package";
+  }
+  if (dftoptions_
+          .ifExistsReturnElseReturnDefault<std::string>("auxbasisset", "")
+          .empty()) {
+    return "needs an auxiliary basis (dftpackage.auxbasisset)";
+  }
+  if (!dftoptions_.ifExistsReturnElseReturnDefault<std::string>("ecp", "")
+           .empty()) {
+    return "ECPs are not supported";
+  }
+  if (gwbseoptions_.ifExistsReturnElseReturnDefault<bool>("bse.use_Hqp_offdiag",
+                                                          false)) {
+    return "needs bse.use_Hqp_offdiag false";
+  }
+  if (gwbseoptions_.ifExistsReturnElseReturnDefault<bool>("gw.do_qsgw",
+                                                          false)) {
+    return "QSGW is not supported";
+  }
+  return "";
 }
 
 void QMRegion::SaveReferenceOrbitals() {
@@ -210,8 +291,13 @@ InactiveScreeningInput QMRegion::PrepareOrbitalsForGWBSE() {
   citations::Cite("Baumeier:2014");
   citations::Cite("Tirimbo:2020b");
   citations::Cite("Tirimbo:2024a");
-  if (orb_.isOpenShell()) {
-    throw std::runtime_error("GWBSE not implemented for open-shell systems");
+  // open shells: UKS GW-BSE (xuN states), not with DFT-in-DFT and not for
+  // a restricted open-shell reference
+  if (orb_.isOpenShell() &&
+      (do_dft_in_dft_ || !orb_.hasUnrestrictedOrbitals())) {
+    throw std::runtime_error(
+        "GWBSE for open-shell systems needs unrestricted (UKS) orbitals and "
+        "no DFT-in-DFT embedding");
   }
   const InactiveScreeningInput::Mode inactive_mode =
       InactiveScreeningInput::Parse(
@@ -261,9 +347,28 @@ InactiveScreeningInput QMRegion::PrepareOrbitalsForGWBSE() {
   return inactive;
 }
 
+Index QMRegion::ReferenceCharge() const {
+  if (initstate_.Type() == QMStateType::Electron) {
+    return -1;
+  } else if (initstate_.Type() == QMStateType::Hole) {
+    return +1;
+  } else if (initstate_.Type().isOpenShellState()) {
+    return dftoptions_.get("charge").as<Index>();
+  }
+  return 0;
+}
+
 double QMRegion::StateEnergy(const QMState& state) const {
   if (state.Type().isExciton()) {
     return orb_.getExcitedStateEnergy(state);
+  }
+  if (state.Type().isSpinQPState()) {
+    // a level of one spin of the ion: remove an electron from an occupied
+    // level of that spin, add one to an empty one
+    const Index homo =
+        state.Type().isBetaQPState() ? orb_.getHomoBeta() : orb_.getHomoAlpha();
+    return (state.StateIdx() > homo) ? orb_.getExcitedStateEnergy(state)
+                                     : -orb_.getExcitedStateEnergy(state);
   }
   // quasiparticle: adding an electron to an unoccupied level, removing one
   // from an occupied level
@@ -436,6 +541,23 @@ void QMRegion::AppendScreenedSiteEnergies(tools::Property& prop) const {
   //   h: E_h - E_n = -eps_HOMO    e: E_e - E_n = eps_LUMO
   //   s/t: Omega of the tracked exciton, if the job's state is one.
   // Quasiparticle energies are the diagonalized ones (DQP) if available.
+  if (orb_.hasUnrestrictedOrbitals()) {
+    // An open-shell (ion) reference: the exciton energy on top of it, in
+    // eV. No e/h/s/t: those are site energies relative to a neutral closed
+    // shell, which -j read differences; xu is reported only.
+    tools::Property& out = prop.add("screened_site_energies", "");
+    if (screened_state_.Type() == QMStateType::ExcitonUKS) {
+      out.add("xu", std::to_string(StateEnergy(screened_state_) *
+                                   tools::conv::hrt2ev));
+    } else if (screened_state_.Type().isSpinQPState()) {
+      // removing an electron from (adding one to) a level of the ion: the
+      // ionization energy (minus the affinity) of the ion, as h (e)
+      out.add("qp", std::to_string(StateEnergy(screened_state_) *
+                                   tools::conv::hrt2ev));
+    }
+    out.add("state", screened_state_.ToString());
+    return;
+  }
   const Index homo = orb_.getHomo();
   auto qp = [&](Index level) {
     const std::string kind = orb_.hasQPdiag() ? "dqp" : "pqp";
@@ -553,13 +675,7 @@ void QMRegion::Evaluate(std::vector<std::unique_ptr<Region> >& regions) {
       << e_ext << std::flush;
   XTP_LOG(Log::info, log_) << "Writing inputs" << std::flush;
 
-  Index crg = 0;
-  if (initstate_.Type() == QMStateType::Electron) {
-    crg = -1;
-  } else if (initstate_.Type() == QMStateType::Hole) {
-    crg = +1;
-  }
-  qmpackage_->setCharge(crg);
+  qmpackage_->setCharge(ReferenceCharge());
   qmpackage_->setRunDir(workdir_);
   // PbE: start from the previous full reference, not the embedded MOs
   RestoreReferenceOrbitals();
@@ -645,13 +761,7 @@ void QMRegion::Evaluate(std::vector<std::unique_ptr<Region> >& regions) {
     xtpdft->setLog(&log_);
     xtpdft->Initialize(dftoptions_);
     xtpdft->setRunDir(workdir_);
-    Index charge = 0;
-    if (initstate_.Type() == QMStateType::Electron) {
-      charge = -1;
-    } else if (initstate_.Type() == QMStateType::Hole) {
-      charge = +1;
-    }
-    xtpdft->setCharge(charge);
+    xtpdft->setCharge(ReferenceCharge());
 
     std::vector<double> energies = std::vector<double>(regions.size(), 0.0);
     for (std::unique_ptr<Region>& reg : regions) {
@@ -824,8 +934,14 @@ double QMRegion::charge() const {
     charge = double(nuccharge - electrons);
   } else {
     QMState state = statetracker_.InitialState();
-    if (state.Type().isExciton()) {
-      charge = 0.0;
+    if (state.Type().isSpinQPState()) {
+      const Index homo = state.Type().isBetaQPState() ? orb_.getHomoBeta()
+                                                      : orb_.getHomoAlpha();
+      charge =
+          double(ReferenceCharge()) + ((state.StateIdx() <= homo) ? 1.0 : -1.0);
+    } else if (state.Type().isExciton()) {
+      // an exciton of the reference: neutral, or the ion of an xuN state
+      charge = double(ReferenceCharge());
     } else if (state.Type().isSingleParticleState() ||
                state.Type().isKSState()) {
       if (state.StateIdx() <= orb_.getHomo()) {
@@ -853,13 +969,7 @@ void QMRegion::Reset() {
       std::unique_ptr<QMPackage>(QMPackageFactory().Create(dft_package_name));
   qmpackage_->setLog(&log_);
   qmpackage_->Initialize(dftoptions_);
-  Index charge = 0;
-  if (initstate_.Type() == QMStateType::Electron) {
-    charge = -1;
-  } else if (initstate_.Type() == QMStateType::Hole) {
-    charge = +1;
-  }
-  qmpackage_->setCharge(charge);
+  qmpackage_->setCharge(ReferenceCharge());
   return;
 }
 double QMRegion::InteractwithQMRegion(const QMRegion&) {

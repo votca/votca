@@ -8,10 +8,12 @@
 #ifndef VOTCA_XTP_GW_UKS_H
 #define VOTCA_XTP_GW_UKS_H
 
+#include <functional>
 #include <memory>
 #include <unordered_set>
 
 #include "dfttimings.h"
+#include "gw.h"
 #include "logger.h"
 #include "orbitals.h"
 #include "qp_solver_utils.h"
@@ -91,6 +93,14 @@ class GW_UKS {
     double qp_virtual_min_energy = -0.1;
     std::string qp_root_finder = "brent";
     std::string qp_grid_search_mode = "adaptive_with_dense_fallback";
+    // QSGW, as GW::options
+    Index qsgw_max_iterations = 50;
+    double qsgw_sc_limit = 1e-5;
+    double qsgw_max_virt_correction = 0.5;
+    bool qsgw_hartree_update = true;
+    bool qsgw_hartree_screened = true;
+    std::string qsgw_regularization = "eta";
+    double qsgw_srg_s = 500.0;
   };
 
   GW_UKS(Logger& log, TCMatrix_gwbse_spin& Mmn,
@@ -100,6 +110,22 @@ class GW_UKS {
 
   void configure(const options& opt);
   void CalculateGWPerturbation();
+  /// Called with the alpha and beta RPA input energies right before each
+  /// build of the screening, see GW::setScreeningHook (e.g. stream_rpa: the
+  /// streamed response, TCMatrix_gwbse::setAdditionalResponse on
+  /// Mmn.alpha, which RPA_UKS adds once for both channels)
+  using ScreeningHook =
+      std::function<void(const Eigen::VectorXd&, const Eigen::VectorXd&)>;
+  void setScreeningHook(ScreeningHook hook) {
+    screening_hook_ = std::move(hook);
+  }
+  /// Static polarizable environment, see GW::setReactionField: the same
+  /// reaction field R for both spins. Sigma_reac per spin (static COH+SEX
+  /// with the occupied levels of that spin), and both spin integrals
+  /// dressed with (1 + R)^1/2 for the screening; they stay dressed.
+  void setReactionField(const Eigen::MatrixXd& R);
+  const Eigen::MatrixXd& getSigmaReacAlpha() const { return Sigma_reac_alpha_; }
+  const Eigen::MatrixXd& getSigmaReacBeta() const { return Sigma_reac_beta_; }
   /// Frozen-core exchange per spin, see GW::setCoreExchange
   void setCoreExchange(const Eigen::MatrixXd& alpha,
                        const Eigen::MatrixXd& beta) {
@@ -107,6 +133,46 @@ class GW_UKS {
     core_exchange_beta_ = beta;
   }
   void CalculateHQP();
+
+  /**
+   * \brief Quasiparticle self-consistent GW for both spins, as
+   * GW::CalculateQSGW, after CalculateGWPerturbation (the seed).
+   *
+   * Per spin s: H_s = H0_s + tilde_Sigma_s with H0_s = diag(e_DFT,s) - V_xc,s
+   * (minus ScaHFX K_s[DFT] for a hybrid start) and tilde_Sigma_s the
+   * symmetrised static Sigma_x + Sigma_c (eta or SRG) + Sigma_reac of the
+   * current QP orbitals of that spin, in the DFT-MO basis of the window.
+   * The spins couple through W (both rotated channels screen) and through
+   * the Hartree update J[rho_QP] - J[rho_DFT], whose density is the total
+   * alpha + beta one. One Anderson history on [tilde_Sigma_a; tilde_Sigma_b].
+   * The window is trimmed (qsgw_max_virt_correction) to the first virtual
+   * that is too large in either spin.
+   */
+  void CalculateQSGW();
+  /// U_s (DFT MOs -> QSGW orbitals of the window, columns), qptotal square
+  const Eigen::MatrixXd& getQSGWRotationAlpha() const {
+    return qsgw_rotation_[0];
+  }
+  const Eigen::MatrixXd& getQSGWRotationBeta() const {
+    return qsgw_rotation_[1];
+  }
+  /// Seed vs QSGW energies and the composition of the QSGW orbitals
+  void PrintQSGW(const std::string& seed_label, double threshold = 0.05) const;
+
+  /// E_QP(omega) = intercept + Sigma_c(omega) of the given states (absolute
+  /// MO indices, IndexParser syntax) on a grid of steps points around their
+  /// DFT energies, as GW::PlotSigma, one file per spin: filename with
+  /// _alpha / _beta before the extension.
+  void PlotSigma(const std::string& filename, Index steps, double spacing,
+                 const std::string& states);
+
+  /// The self-energy dump of GW::DumpSigma for both spins (ppm or exact):
+  /// groups /sigma_alpha and /sigma_beta with the datasets of /sigma (mu:
+  /// this spin's DFT midgap; levels_emax_ev above this spin's LUMO; no
+  /// sigma_reac) and one /screening (W is spin summed; w_energies: alpha
+  /// then beta). Call after CalculateHQP.
+  void DumpSigma(const GW::sigma_dump_options& dopt, const std::string& gw_mode,
+                 const std::string& version);
 
   Eigen::VectorXd getGWAResultsAlpha() const;
   Eigen::VectorXd getGWAResultsBeta() const;
@@ -234,6 +300,11 @@ class GW_UKS {
   Eigen::MatrixXd& SigmaC(Spin spin);
   const Eigen::MatrixXd& SigmaX(Spin spin) const;
   const Eigen::MatrixXd& SigmaC(Spin spin) const;
+  const Eigen::MatrixXd& SigmaReac(Spin spin) const;
+  /// e_dft + Sigma_x + Sigma_reac - Vxc on the diagonal of the QP window
+  Eigen::VectorXd Intercepts(Spin spin) const;
+  void DressForEnvironment();
+  void PrintReactionFieldShifts(Spin spin) const;
   Sigma_base_UKS& SigmaEvaluator(Spin spin);
   const Sigma_base_UKS& SigmaEvaluator(Spin spin) const;
   Index Homo(Spin spin) const;
@@ -257,6 +328,10 @@ class GW_UKS {
   // HOMO-LUMO midpoint of the current QP guesses per spin, for the
   // restricted QP scan (see GW::SolveQP_Grid)
   mutable double qp_midgap_[2] = {0.0, 0.0};
+  // RPA energies seen by the last QP solve (energies in G for PlotSigma)
+  Eigen::VectorXd rpa_solved_[2];
+  // QP solution of the last solve per spin (DumpSigma)
+  Eigen::VectorXd qp_solution_[2];
   mutable bool tracking_active_ = false;
   mutable Index tracked_local_total_ = 0;
   Eigen::MatrixXd core_exchange_alpha_;  // see setCoreExchange
@@ -323,12 +398,25 @@ class GW_UKS {
   const Eigen::VectorXd& dft_energies_alpha_;
   const Eigen::VectorXd& dft_energies_beta_;
   RPA_UKS rpa_;
+  ScreeningHook screening_hook_;
   std::unique_ptr<Sigma_base_UKS> sigma_alpha_;
   std::unique_ptr<Sigma_base_UKS> sigma_beta_;
   Eigen::MatrixXd Sigma_x_alpha_;
   Eigen::MatrixXd Sigma_x_beta_;
   Eigen::MatrixXd Sigma_c_alpha_;
   Eigen::MatrixXd Sigma_c_beta_;
+  Eigen::MatrixXd Sigma_reac_alpha_;  // zero without an environment
+  Eigen::MatrixXd Sigma_reac_beta_;
+  Eigen::MatrixXd reaction_field_;  // R, fill-time aux frame; empty: off
+  Eigen::MatrixXd dressing_;        // (1 + R)^1/2
+
+  // QSGW (index 0 alpha, 1 beta)
+  Eigen::MatrixXd qsgw_rotation_[2];
+  Eigen::VectorXd qsgw_seed_energies_[2];
+  Eigen::VectorXd qsgw_final_energies_[2];  // empty: no QSGW run
+  void ConfigureSigma(Index qpmax);
+  void BuildScreening();
+  Eigen::VectorXd HartreeKernelDensity(bool screened) const;
 };
 
 }  // namespace xtp

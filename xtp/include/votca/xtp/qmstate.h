@@ -43,7 +43,13 @@ class QMStateType {
     DQPstate,
     KSstate,
     LMOstate,
-    ExcitonUKS
+    ExcitonUKS,
+    // QP levels of one spin of an open-shell (UKS) reference: absolute MO
+    // index of that spin's levels (pqpa5, dqpb4, ...)
+    PQPstateAlpha,
+    PQPstateBeta,
+    DQPstateAlpha,
+    DQPstateBeta
   };
 
   QMStateType(const statetype& type) : type_(type) { ; }
@@ -82,11 +88,28 @@ class QMStateType {
 
   bool isSingleParticleState() const {
     return (type_ == statetype::PQPstate || type_ == statetype::DQPstate ||
-            type_ == statetype::KSstate || type_ == statetype::LMOstate);
+            type_ == statetype::KSstate || type_ == statetype::LMOstate ||
+            isSpinQPState());
   }
 
   bool isGWState() const {
-    return (type_ == statetype::PQPstate || type_ == statetype::DQPstate);
+    return (type_ == statetype::PQPstate || type_ == statetype::DQPstate ||
+            isSpinQPState());
+  }
+
+  /// a QP level of one spin of a UKS reference (pqpa, pqpb, dqpa, dqpb)
+  bool isSpinQPState() const {
+    return (
+        type_ == statetype::PQPstateAlpha || type_ == statetype::PQPstateBeta ||
+        type_ == statetype::DQPstateAlpha || type_ == statetype::DQPstateBeta);
+  }
+  bool isBetaQPState() const {
+    return (type_ == statetype::PQPstateBeta ||
+            type_ == statetype::DQPstateBeta);
+  }
+  /// an excitation of an open-shell (UKS) reference: XU or a spin QP level
+  bool isOpenShellState() const {
+    return type_ == statetype::ExcitonUKS || isSpinQPState();
   }
 
   bool isKSState() const { return (type_ == statetype::KSstate); }

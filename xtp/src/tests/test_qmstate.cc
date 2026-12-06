@@ -102,4 +102,34 @@ BOOST_AUTO_TEST_CASE(QMState_test) {
   BOOST_CHECK_EQUAL(lmo.StateIdx(), 1);
 }
 
+// QP levels of one spin of a UKS reference: absolute MO indices, round trip.
+BOOST_AUTO_TEST_CASE(QMState_spin_qp_test) {
+  for (const std::string name : {"pqpa5", "pqpb4", "dqpa3", "dqpb7"}) {
+    QMState q;
+    q.FromString(name);
+    BOOST_CHECK(q.Type().isSpinQPState());
+    BOOST_CHECK(q.Type().isGWState());
+    BOOST_CHECK(q.Type().isOpenShellState());
+    BOOST_CHECK_EQUAL(q.Type().isBetaQPState(), name[3] == 'b');
+    BOOST_CHECK_EQUAL(q.StateIdx(), std::stoi(name.substr(4)));
+    BOOST_CHECK_EQUAL(q.ToString(), name);
+    QMState back;
+    back.FromString(q.ToLongString());
+    BOOST_CHECK(back == q);
+  }
+}
+
+// UKS excitons are 1-based in strings, like singlets, and round-trip.
+BOOST_AUTO_TEST_CASE(QMState_uks_exciton_test) {
+  QMState xu;
+  xu.FromString("xu1");
+  BOOST_CHECK(xu.Type() == QMStateType::ExcitonUKS);
+  BOOST_CHECK_EQUAL(xu.StateIdx(), 0);
+  BOOST_CHECK_EQUAL(xu.ToString(), "XU1");
+  BOOST_CHECK_EQUAL(xu.ToLongString(), "uks-exciton 1");
+  QMState back;
+  back.FromString(xu.ToString());
+  BOOST_CHECK(back == xu);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

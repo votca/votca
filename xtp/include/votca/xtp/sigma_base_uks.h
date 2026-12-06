@@ -22,9 +22,11 @@
 #define VOTCA_XTP_SIGMA_BASE_UKS_H
 
 #include <functional>
+#include <stdexcept>
 
 #include "eigen.h"
 #include "votca/xtp/rpa_uks.h"
+#include "votca/xtp/sigma_base.h"
 #include "votca/xtp/threecenter.h"
 
 namespace votca {
@@ -57,6 +59,22 @@ class Sigma_base_UKS {
   }
 
   Eigen::MatrixXd CalcExchangeMatrix() const;
+  /// d_P = sum_{i occ of this spin} M_ii,P in the current auxiliary frame
+  /// (the density of this spin in the auxiliary basis).
+  Eigen::VectorXd OccupiedDensity() const;
+  /// J_mn = M_mn,P k_P over the QP window, k the total (alpha + beta)
+  /// density with the kernel applied, in the current frame (QSGW Hartree
+  /// update, see GW_UKS::CalculateQSGW).
+  Eigen::MatrixXd CalcHartreeMatrix(
+      const Eigen::VectorXd& kernel_density) const;
+  /// SRG-regularized static correlation, as Sigma_base::CalcCorrelationSRG.
+  Eigen::MatrixXd CalcCorrelationSRG(const Eigen::VectorXd& frequencies,
+                                     double s) const;
+  /// Static COH+SEX self-energy of an environment reaction field for this
+  /// spin, as Sigma_base::CalcReactionFieldMatrix with the occupied levels
+  /// of this spin: 1/2 sum_m s_m (nm|v_reac|n'm), m over the RPA window of
+  /// this spin (the closed-shell expression is the same per spin).
+  Eigen::MatrixXd CalcReactionFieldMatrix(const Eigen::MatrixXd& R) const;
   Eigen::VectorXd CalcCorrelationDiag(const Eigen::VectorXd& frequencies) const;
   /// Off-diagonal Sigma_c of all pairs (diagonal zero); the default sums
   /// the elements, PPM and exact override it with blocked products.
@@ -64,6 +82,21 @@ class Sigma_base_UKS {
       const Eigen::VectorXd& frequencies) const;
 
   virtual void PrepareScreening() = 0;
+
+  /// Pole form of the diagonal Sigma_c of a level and the screening data
+  /// for the self-energy dump, as Sigma_base (ppm and exact only)
+  virtual bool HasPoleForm() const { return false; }
+  virtual Sigma_base::DiagPoleForm PoleForm(Index) const {
+    throw std::runtime_error(
+        "The pole form of Sigma_c is only available for sigma_integrator ppm "
+        "and exact");
+  }
+  virtual Sigma_base::ScreeningData ScreeningDump(
+      const Eigen::VectorXd&) const {
+    throw std::runtime_error(
+        "Screening data are only available for sigma_integrator ppm and "
+        "exact");
+  }
   /// False if CalcCorrelationOffDiag only returns zeros (CDA).
   virtual bool HasOffDiagonal() const { return true; }
   virtual double CalcCorrelationDiagElementDerivative(
