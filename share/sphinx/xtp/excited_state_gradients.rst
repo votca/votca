@@ -167,9 +167,15 @@ is stored in the orb file (``qp_gradients``, one block of
   QP Hamiltonian); the levels must lie in the QP window.
 * For KS-degenerate levels only the gradient of the mean energy is
   defined; each partner gets this gradient (logged).
-* The restrictions of the excited-state forces apply (closed shell, RI, no
-  embedding, G0W0 or evGW with ``ppm`` or ``exact``; otherwise the
+* The restrictions of the excited-state forces apply (RI, no embedding,
+  G0W0 or evGW with ``ppm`` or ``exact``, for UKS ``ppm``; otherwise the
   gradient of the KS energy with fixed corrections is returned).
+* Open-shell (UKS) runs: each item applies to both spins, with ``homo``
+  and ``lumo`` of each spin, unless it starts with ``alpha`` or ``beta``
+  (``qp_gradients alpha homo-1:lumo, beta lumo``). The alpha gradients are
+  stored as ``qp_gradients``/``qp_gradient_levels``, the beta ones as
+  ``qp_gradients_beta``/``qp_gradient_levels_beta``. Each level needs its
+  own UKS Lagrangian (the integrals are not shared between levels).
 
 Gradients can be added to an existing orb file without repeating DFT and
 GW-BSE, which matters for large molecules: ``dftgwbse`` with
@@ -307,8 +313,10 @@ blocks. For a closed shell the UKS gradient equals the RKS singlet one to
 full BSE). For the water cation (PBE0/def2-SVP, full BSE, directional
 finite differences with 5e-4 Å) dΩ/dR·d is 0.0343351 against 0.0343351
 (G0W0, QP response), 0.0360761 against 0.0360759 (evGW) and, with fixed
-corrections, agrees to :math:`10^{-5}` relative (TDA and full). Gradients
-of QP levels of one spin (``qp_gradients``) are not wired for UKS.
+corrections, agrees to :math:`10^{-5}` relative (TDA and full). The QP
+levels of one spin (``qp_gradients``) agree with finite differences of the
+QP energies to :math:`10^{-7}` Ha/Bohr (G0W0: alpha 4, 5, beta 3, 4, 5)
+and :math:`4\times 10^{-7}` (evGW).
 
 For water (PBE0/def2-SVP, full BSE), the dipole change of the relaxed S1
 density agrees with finite-field derivatives of the S1 energy to
@@ -497,8 +505,8 @@ Limitations
 ***********
 
 * Closed-shell ground states with singlet and triplet BSE states, or UKS
-  (open-shell) ground states with UKS excitons (``xuN``; QP response only
-  with ``ppm``; no QP-level gradients).
+  (open-shell) ground states with UKS excitons (``xuN``) and QP levels of
+  one spin (QP response only with ``ppm``).
 * Only the xtp DFT package, with an auxiliary basis (RI).
 * No embedding or environment screening (QM/MM), no truncated bases.
 * No off-diagonal QP Hamiltonian in the BSE (``use_Hqp_offdiag``), no

@@ -1122,4 +1122,62 @@ BOOST_AUTO_TEST_CASE(uks_exciton_overlaps_root_following) {
   libint2::finalize();
 }
 
+// Gradients of QP levels of one spin (water cation) with fixed corrections:
+// derivatives of that spin's KS energies, against finite differences of the
+// UKS eigenvalues (alpha HOMO, beta HOMO and LUMO).
+BOOST_AUTO_TEST_CASE(uks_level_gradients_finite_differences) {
+  if (!HasLibint2DerivativeSupport()) {
+    std::cout << "SKIPPING: this libint2 build lacks derivative integrals"
+              << std::endl;
+    return;
+  }
+  libint2::initialize();
+  const std::string functional = "XC_HYB_GGA_XC_PBEH";
+  const Windows w{0, 23, 0, 23};
+  DFTEngine dft;
+  InitializeEngine(dft, functional, Eigen::Vector3d::Zero(), 1, 2);
+  Orbitals orb = RunSCF(WaterPositions(), dft, 1, 2);
+  const double h = 5e-4;  // Angstrom
+  Eigen::Matrix3d d;
+  d << -0.12, 0.35, 0.48,  //
+      0.27, -0.63, 0.09,   //
+      0.54, 0.14, -0.38;
+  d /= d.norm();
+  DFTEngine dp;
+  InitializeEngine(dp, functional, Eigen::Vector3d::Zero(), 1, 2);
+  Orbitals op = RunSCF(WaterPositions() + h * d, dp, 1, 2);
+  DFTEngine dm;
+  InitializeEngine(dm, functional, Eigen::Vector3d::Zero(), 1, 2);
+  Orbitals om = RunSCF(WaterPositions() - h * d, dm, 1, 2);
+  const Index homo_a = orb.getNumberOfAlphaElectrons() - 1;
+  const Index homo_b = orb.getNumberOfBetaElectrons() - 1;
+  const std::vector<std::pair<Index, Index>> targets{
+      {homo_a, 0}, {homo_b, 1}, {homo_b + 1, 1}};
+  for (const auto& [level, spin] : targets) {
+    Orbitals o = orb;
+    DFTEngine::BSEGradientInputUKS in;
+    SolveBSE_UKS(o, w, true, &in);
+    in.X.resize(0);
+    in.qp_level = level;
+    in.qp_spin = spin;
+    in.density_only = false;
+    const DFTEngine::BSEGradientResultUKS res =
+        dft.BSEExcitationRelaxedDensityUKS(orb, in);
+    auto e = [&](const Orbitals& x) {
+      return (spin == 0 ? x.MOs() : x.MOs_beta()).eigenvalues()(level);
+    };
+    const double fd = (e(op) - e(om)) / (2.0 * h) * kAngstromPerBohr;
+    const double analytic = (res.gradient.array() * d.array()).sum();
+    std::cout << "  cation level " << level << " spin " << spin
+              << ": analytic " << analytic << ", finite difference " << fd
+              << std::endl;
+    BOOST_CHECK_SMALL(res.gradient.colwise().sum().cwiseAbs().maxCoeff(),
+                      1e-6);
+    // as CheckLevelGradients: SCF and grid noise of this harness ~5e-6
+    BOOST_CHECK_SMALL(std::abs(analytic - fd),
+                      5e-5 * res.gradient.norm() + 1e-5);
+  }
+  libint2::finalize();
+}
+
 BOOST_AUTO_TEST_SUITE_END()

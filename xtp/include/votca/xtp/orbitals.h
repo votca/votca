@@ -351,6 +351,20 @@ class Orbitals {
     qp_gradients_ = gradients;
     qp_gradient_levels_ = levels;
   }
+  /// UKS: the levels above are alpha levels, these the beta ones (same
+  /// layout); empty for RKS.
+  bool hasQPGradientsBeta() const { return qp_gradients_beta_.rows() > 0; }
+  const Eigen::MatrixXd &getQPGradientsBeta() const {
+    return qp_gradients_beta_;
+  }
+  const std::vector<Index> &getQPGradientLevelsBeta() const {
+    return qp_gradient_levels_beta_;
+  }
+  void setQPGradientsBeta(const Eigen::MatrixXd &gradients,
+                          const std::vector<Index> &levels) {
+    qp_gradients_beta_ = gradients;
+    qp_gradient_levels_beta_ = levels;
+  }
 
   /// Relaxed density matrix (AO, total) of one state, e.g. from dftgwbse
   /// relaxed_density (DFTEngine::RelaxedDensityMatrix): orbital relaxation
@@ -940,6 +954,8 @@ class Orbitals {
   std::string excited_forces_state_ = "";
   Eigen::MatrixXd qp_gradients_;
   std::vector<Index> qp_gradient_levels_;
+  Eigen::MatrixXd qp_gradients_beta_;
+  std::vector<Index> qp_gradient_levels_beta_;
   Eigen::MatrixXd relaxed_density_;
   std::string relaxed_density_state_ = "";
   Eigen::MatrixXd polarizability_;  // 3x3 if set
