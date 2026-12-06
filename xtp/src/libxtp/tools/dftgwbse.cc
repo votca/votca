@@ -481,9 +481,8 @@ void DftGwBse::ComputeQPGradients(Orbitals& orbitals) {
     }
     XTP_LOG(Log::error, log_)
         << TimeStamp() << " Analytic gradients of the QP energies of "
-        << levels.size() << " level(s)" << spin_label << ", "
-        << levels.front() << " to " << levels.back() << " (HOMO is " << homo
-        << ")" << std::flush;
+        << levels.size() << " level(s)" << spin_label << ", " << levels.front()
+        << " to " << levels.back() << " (HOMO is " << homo << ")" << std::flush;
     DFTEngine dft;
     dft.setLogger(&log_);
     dft.Initialize(package_options_);
@@ -509,10 +508,11 @@ void DftGwBse::ComputeQPGradients(Orbitals& orbitals) {
         if (level == levels.front()) {
           XTP_LOG(Log::error, log_)
               << TimeStamp()
-              << (response ? " Including the response of the QP corrections"
-                           : " QP corrections kept fixed "
-                             "(excited_state_forces_qp_response false, or "
-                             "not G0W0/evGW with sigma_integrator ppm)")
+              << (response
+                      ? " Including the response of the QP corrections"
+                      : " QP corrections kept fixed "
+                        "(excited_state_forces_qp_response false, or "
+                        "not G0W0/evGW with sigma_integrator ppm or exact)")
               << std::flush;
         }
         uin.density_only = false;
@@ -543,8 +543,8 @@ void DftGwBse::ComputeQPGradients(Orbitals& orbitals) {
     // stored and new levels, sorted
     std::vector<std::pair<Index, Eigen::MatrixXd>> merged;
     for (std::size_t l = 0; l < stored.size(); ++l) {
-      merged.emplace_back(stored[l], stored_gradients.middleRows(
-                                         Index(l) * natoms, natoms));
+      merged.emplace_back(
+          stored[l], stored_gradients.middleRows(Index(l) * natoms, natoms));
     }
     for (std::size_t l = 0; l < levels.size(); ++l) {
       merged.emplace_back(levels[l], gradients[l]);
@@ -651,7 +651,7 @@ void DftGwBse::ComputeExcitedStateForces(Orbitals& orbitals) {
       XTP_LOG(Log::error, log_)
           << TimeStamp()
           << " QP corrections kept fixed (excited_state_forces_qp_response "
-             "false, or not G0W0/evGW with sigma_integrator ppm)"
+             "false, or not G0W0/evGW with sigma_integrator ppm or exact)"
           << std::flush;
     }
     uin.density_only = false;
@@ -664,9 +664,8 @@ void DftGwBse::ComputeExcitedStateForces(Orbitals& orbitals) {
     qp_response = uin.qp_response;
     qp_selfconsistent = uin.qp_selfconsistent;
   } else {
-    DFTEngine::BSEGradientInput input =
-        DFTEngine::BSEGradientInputFromOrbitals(orbitals, singlet,
-                                                state.StateIdx());
+    DFTEngine::BSEGradientInput input = DFTEngine::BSEGradientInputFromOrbitals(
+        orbitals, singlet, state.StateIdx());
     SetupQPResponse(input, orbitals);
     result = dft.BSEExcitationGradient(orbitals, input);
     qp_response = input.qp_response;

@@ -306,13 +306,13 @@ class DFTEngine {
     Index qp_level = -1;
     Index qp_spin = 0;
     /// Response of the QP corrections of both spins (as BSEGradientInput:
-    /// plasmon-pole model, G0W0 or evGW; the PPM of the spin-summed
-    /// screening, Sigma_x and Sigma_c of each spin with its own MOs)
+    /// plasmon-pole model or the exact Sigma_c, G0W0 or evGW; the screening
+    /// is spin summed, Sigma_x and Sigma_c of each spin with its own MOs)
     bool qp_response = false;
     Index qpmin = 0;
     Index qpmax = -1;
     std::array<Eigen::VectorXd, 2> qp_energies;  // qpmin..qpmax per spin
-    std::string sigma_integrator = "ppm";  // only ppm for UKS
+    std::string sigma_integrator = "ppm";  // ppm or exact
     double sigma_eta = 1e-3;               // gw.eta
     double ppm_imag = 0.5;
     bool qp_selfconsistent = false;  // evGW
@@ -356,7 +356,7 @@ class DFTEngine {
   static BSEGradientInputUKS QPGradientInputUKSFromOrbitals(
       const Orbitals& orb, Index level, Index spin);
   /// Switches on the QP-correction response for gw.mode G0W0/evGW with the
-  /// ppm self-energy; false (input unchanged) otherwise.
+  /// ppm or exact self-energy; false (input unchanged) otherwise.
   static bool ConfigureQPResponseUKS(BSEGradientInputUKS& input,
                                      const Orbitals& orb,
                                      const tools::Property& gwbse,

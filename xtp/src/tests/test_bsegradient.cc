@@ -819,68 +819,72 @@ BOOST_AUTO_TEST_CASE(uks_qp_response_closed_shell_equals_rks) {
   const Eigen::VectorXd erpa =
       eps.segment(w.rpamin, w.rpamax - w.rpamin + 1) +
       ShiftRPA(nmo, homo).segment(w.rpamin, w.rpamax - w.rpamin + 1);
-  for (bool evgw : {false, true}) {
-    for (bool level : {false, true}) {
-      DFTEngine::BSEGradientInput in;
-      in.vmin = w.vmin;
-      in.cmax = w.cmax;
-      in.rpamin = w.rpamin;
-      in.rpamax = w.rpamax;
-      if (level) {
-        in.qp_levels = {homo};
-      } else {
-        in.singlet = true;
-        in.X = X;
-      }
-      in.energies_bse = ebse;
-      in.energies_rpa = erpa;
-      in.qp_response = true;
-      in.qpmin = qpmin;
-      in.qpmax = qpmax;
-      in.qp_energies = ebse.segment(qpmin - w.vmin, qpmax - qpmin + 1);
-      in.sigma_eta = 1e-3;
-      in.qp_selfconsistent = evgw;
-      in.out_of_window_shift = "nearest";
-      in.density_only = true;
-      const DFTEngine::BSEGradientResult rks =
-          dft.BSEExcitationGradient(orb, in);
-      const Eigen::MatrixXd& Prks =
-          level ? rks.qp_relaxed_densities.front() : rks.relaxed_density;
+  for (const std::string integrator : {"ppm", "exact"}) {
+    for (bool evgw : {false, true}) {
+      for (bool level : {false, true}) {
+        DFTEngine::BSEGradientInput in;
+        in.vmin = w.vmin;
+        in.cmax = w.cmax;
+        in.rpamin = w.rpamin;
+        in.rpamax = w.rpamax;
+        if (level) {
+          in.qp_levels = {homo};
+        } else {
+          in.singlet = true;
+          in.X = X;
+        }
+        in.energies_bse = ebse;
+        in.energies_rpa = erpa;
+        in.qp_response = true;
+        in.qpmin = qpmin;
+        in.qpmax = qpmax;
+        in.qp_energies = ebse.segment(qpmin - w.vmin, qpmax - qpmin + 1);
+        in.sigma_eta = 1e-3;
+        in.sigma_integrator = integrator;
+        in.qp_selfconsistent = evgw;
+        in.out_of_window_shift = "nearest";
+        in.density_only = true;
+        const DFTEngine::BSEGradientResult rks =
+            dft.BSEExcitationGradient(orb, in);
+        const Eigen::MatrixXd& Prks =
+            level ? rks.qp_relaxed_densities.front() : rks.relaxed_density;
 
-      DFTEngine::BSEGradientInputUKS uin;
-      uin.vmin = w.vmin;
-      uin.cmax = w.cmax;
-      uin.rpamin = w.rpamin;
-      uin.rpamax = w.rpamax;
-      if (level) {
-        uin.qp_level = homo;
-        uin.qp_spin = 0;
-      } else {
-        const double r = 1.0 / std::sqrt(2.0);
-        uin.X.resize(2 * X.size());
-        uin.X << r * X, r * X;
+        DFTEngine::BSEGradientInputUKS uin;
+        uin.vmin = w.vmin;
+        uin.cmax = w.cmax;
+        uin.rpamin = w.rpamin;
+        uin.rpamax = w.rpamax;
+        if (level) {
+          uin.qp_level = homo;
+          uin.qp_spin = 0;
+        } else {
+          const double r = 1.0 / std::sqrt(2.0);
+          uin.X.resize(2 * X.size());
+          uin.X << r * X, r * X;
+        }
+        uin.energies_bse = {ebse, ebse};
+        uin.energies_rpa = {erpa, erpa};
+        uin.qp_response = true;
+        uin.qpmin = qpmin;
+        uin.qpmax = qpmax;
+        uin.qp_energies = {in.qp_energies, in.qp_energies};
+        uin.sigma_eta = in.sigma_eta;
+        uin.sigma_integrator = integrator;
+        uin.qp_selfconsistent = evgw;
+        uin.out_of_window_shift = "nearest";
+        const DFTEngine::BSEGradientResultUKS uks =
+            dft.BSEExcitationRelaxedDensityUKS(u, uin);
+        // a QP level of one spin: the RKS level density is that of one
+        // electron of either spin
+        const double dev = (uks.relaxed_density - Prks).cwiseAbs().maxCoeff();
+        std::cout << "  QP response " << integrator << " evGW " << evgw
+                  << " level " << level << ": max |P_UKS - P_RKS| " << dev
+                  << ", |P| " << Prks.cwiseAbs().maxCoeff()
+                  << ", QP rebuild RKS " << rks.qp_rebuild_error << " UKS "
+                  << uks.qp_rebuild_error << std::endl;
+        BOOST_CHECK_SMALL(dev, 1e-7);
+        BOOST_CHECK_SMALL(uks.qp_rebuild_error - rks.qp_rebuild_error, 1e-9);
       }
-      uin.energies_bse = {ebse, ebse};
-      uin.energies_rpa = {erpa, erpa};
-      uin.qp_response = true;
-      uin.qpmin = qpmin;
-      uin.qpmax = qpmax;
-      uin.qp_energies = {in.qp_energies, in.qp_energies};
-      uin.sigma_eta = in.sigma_eta;
-      uin.qp_selfconsistent = evgw;
-      uin.out_of_window_shift = "nearest";
-      const DFTEngine::BSEGradientResultUKS uks =
-          dft.BSEExcitationRelaxedDensityUKS(u, uin);
-      // a QP level of one spin: the RKS level density is that of one
-      // electron of either spin
-      const double dev = (uks.relaxed_density - Prks).cwiseAbs().maxCoeff();
-      std::cout << "  QP response evGW " << evgw << " level " << level
-                << ": max |P_UKS - P_RKS| " << dev << ", |P| "
-                << Prks.cwiseAbs().maxCoeff() << ", QP rebuild RKS "
-                << rks.qp_rebuild_error << " UKS " << uks.qp_rebuild_error
-                << std::endl;
-      BOOST_CHECK_SMALL(dev, 1e-7);
-      BOOST_CHECK_SMALL(uks.qp_rebuild_error - rks.qp_rebuild_error, 1e-9);
     }
   }
   libint2::finalize();
@@ -970,8 +974,9 @@ BOOST_AUTO_TEST_CASE(uks_gradient_closed_shell_equals_rks) {
     const Eigen::VectorXd erpa =
         eps.segment(w.rpamin, w.rpamax - w.rpamin + 1) +
         ShiftRPA(nmo, homo).segment(w.rpamin, w.rpamax - w.rpamin + 1);
-    // 0: fixed, 1: G0W0 response, 2: evGW response, 3: G0W0 QP level
-    for (int mode = 0; mode < (tda ? 4 : 1); ++mode) {
+    // 0: fixed, 1: G0W0 response, 2: evGW response, 3: G0W0 QP level,
+    // 4, 5: G0W0 and evGW with the exact self-energy
+    for (int mode = 0; mode < (tda ? 6 : 1); ++mode) {
       const bool level = (mode == 3);
       DFTEngine::BSEGradientInput in;
       in.vmin = w.vmin;
@@ -1011,7 +1016,9 @@ BOOST_AUTO_TEST_CASE(uks_gradient_closed_shell_equals_rks) {
         in.qpmax = uin.qpmax = 12;
         in.qp_energies = ebse.segment(1 - w.vmin, 12);
         uin.qp_energies = {in.qp_energies, in.qp_energies};
-        in.qp_selfconsistent = uin.qp_selfconsistent = (mode == 2);
+        in.qp_selfconsistent = uin.qp_selfconsistent = (mode == 2 || mode == 5);
+        in.sigma_integrator = uin.sigma_integrator =
+            (mode >= 4) ? "exact" : "ppm";
         in.out_of_window_shift = uin.out_of_window_shift = "nearest";
       }
       uin.density_only = false;
@@ -1068,11 +1075,10 @@ BOOST_AUTO_TEST_CASE(uks_gradient_finite_differences) {
     const double fd = (SolveBSE_UKS(op, w, tda) - SolveBSE_UKS(om, w, tda)) /
                       (2.0 * h) * kAngstromPerBohr;
     const double analytic = (res.gradient.array() * d.array()).sum();
-    std::cout << "  cation tda " << tda << ": dOmega/dR.d analytic "
-              << analytic << ", finite difference " << fd << "\n"
+    std::cout << "  cation tda " << tda << ": dOmega/dR.d analytic " << analytic
+              << ", finite difference " << fd << "\n"
               << res.gradient << std::endl;
-    BOOST_CHECK_SMALL(res.gradient.colwise().sum().cwiseAbs().maxCoeff(),
-                      1e-6);
+    BOOST_CHECK_SMALL(res.gradient.colwise().sum().cwiseAbs().maxCoeff(), 1e-6);
     BOOST_CHECK_SMALL(std::abs(analytic - fd) / res.gradient.norm(), 5e-5);
   }
   libint2::finalize();
@@ -1168,11 +1174,9 @@ BOOST_AUTO_TEST_CASE(uks_level_gradients_finite_differences) {
     };
     const double fd = (e(op) - e(om)) / (2.0 * h) * kAngstromPerBohr;
     const double analytic = (res.gradient.array() * d.array()).sum();
-    std::cout << "  cation level " << level << " spin " << spin
-              << ": analytic " << analytic << ", finite difference " << fd
-              << std::endl;
-    BOOST_CHECK_SMALL(res.gradient.colwise().sum().cwiseAbs().maxCoeff(),
-                      1e-6);
+    std::cout << "  cation level " << level << " spin " << spin << ": analytic "
+              << analytic << ", finite difference " << fd << std::endl;
+    BOOST_CHECK_SMALL(res.gradient.colwise().sum().cwiseAbs().maxCoeff(), 1e-6);
     // as CheckLevelGradients: SCF and grid noise of this harness ~5e-6
     BOOST_CHECK_SMALL(std::abs(analytic - fd),
                       5e-5 * res.gradient.norm() + 1e-5);

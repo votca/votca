@@ -168,7 +168,7 @@ is stored in the orb file (``qp_gradients``, one block of
 * For KS-degenerate levels only the gradient of the mean energy is
   defined; each partner gets this gradient (logged).
 * The restrictions of the excited-state forces apply (RI, no embedding,
-  G0W0 or evGW with ``ppm`` or ``exact``, for UKS ``ppm``; otherwise the
+  G0W0 or evGW with ``ppm`` or ``exact``; otherwise the
   gradient of the KS energy with fixed corrections is returned).
 * Open-shell (UKS) runs: each item applies to both spins, with ``homo``
   and ``lumo`` of each spin, unless it starts with ``alpha`` or ``beta``
@@ -265,10 +265,14 @@ response is an unrestricted Z-vector, with the Fock response
 :math:`G_s = J[d_\alpha + d_\beta] - a_x K[d_s] + \sum_t f_\mathrm{xc}^{st} d_t`.
 With ``excited_state_forces_qp_response`` (the default) the QP
 corrections of both spins respond as in the closed-shell case: G0W0 or
-evGW with ``sigma_integrator ppm`` (``exact`` and ``cda`` keep them fixed
-for UKS). One plasmon-pole model belongs to the spin-summed screening
-(:math:`\epsilon(0)` and :math:`\epsilon(i\nu)` with
-:math:`2\Delta/(\Delta^2+\nu^2)` per spin); :math:`\Sigma_x`,
+evGW with ``sigma_integrator ppm`` or ``exact`` (``cda`` keeps them
+fixed, as for closed shells). The screening is spin summed: one
+plasmon-pole model (:math:`\epsilon(0)` and :math:`\epsilon(i\nu)` with
+:math:`2\Delta/(\Delta^2+\nu^2)` per spin), or for ``exact`` one RPA pair
+problem over the stacked alpha and beta transitions,
+:math:`C = \Delta^{1/2}(\Delta + 2 b b^T)\Delta^{1/2}` (factor 1 per spin
+in :math:`\Sigma_c`; the closed-shell code has 2 and :math:`4bb^T`),
+differentiated in the eigenbasis of :math:`C` as there; :math:`\Sigma_x`,
 :math:`\Sigma_c` and :math:`v_\mathrm{xc}` are those of each spin. The
 adjoint couples the spins only through the screening (evGW: one GMRES over
 both spins, with the out-of-window shift of each spin), and the
@@ -316,7 +320,13 @@ finite differences with 5e-4 Å) dΩ/dR·d is 0.0343351 against 0.0343351
 corrections, agrees to :math:`10^{-5}` relative (TDA and full). The QP
 levels of one spin (``qp_gradients``) agree with finite differences of the
 QP energies to :math:`10^{-7}` Ha/Bohr (G0W0: alpha 4, 5, beta 3, 4, 5)
-and :math:`4\times 10^{-7}` (evGW).
+and :math:`4\times 10^{-7}` (evGW). With the exact self-energy (QP
+window 0–8, which leaves out a beta virtual whose QP solution switches
+branch at fields of :math:`10^{-4}` a.u.) the XU1 dipole change is 0.0438846
+against 0.0438846 (G0W0) and 0.0370462 against 0.0370462 (evGW), the
+forces 0.0339523 against 0.0339523 (G0W0) and 0.0354749 against 0.0354749
+(evGW), and the QP-level gradients and ``pqpa4``/``pqpb4`` densities agree
+to :math:`10^{-8}`.
 
 For water (PBE0/def2-SVP, full BSE), the dipole change of the relaxed S1
 density agrees with finite-field derivatives of the S1 energy to
@@ -506,7 +516,7 @@ Limitations
 
 * Closed-shell ground states with singlet and triplet BSE states, or UKS
   (open-shell) ground states with UKS excitons (``xuN``) and QP levels of
-  one spin (QP response only with ``ppm``).
+  one spin.
 * Only the xtp DFT package, with an auxiliary basis (RI).
 * No embedding or environment screening (QM/MM), no truncated bases.
 * No off-diagonal QP Hamiltonian in the BSE (``use_Hqp_offdiag``), no
