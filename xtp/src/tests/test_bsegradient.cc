@@ -1159,7 +1159,9 @@ BOOST_AUTO_TEST_CASE(uks_level_gradients_finite_differences) {
   const Index homo_b = orb.getNumberOfBetaElectrons() - 1;
   const std::vector<std::pair<Index, Index>> targets{
       {homo_a, 0}, {homo_b, 1}, {homo_b + 1, 1}};
-  for (const auto& [level, spin] : targets) {
+  for (const auto& target : targets) {
+    const Index level = target.first;
+    const Index spin = target.second;
     Orbitals o = orb;
     DFTEngine::BSEGradientInputUKS in;
     SolveBSE_UKS(o, w, true, &in);
