@@ -1231,7 +1231,7 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
     return a[0].cwiseProduct(b[0]).sum() + a[1].cwiseProduct(b[1]).sum();
   };
   {
-    std::array<Eigen::MatrixXd, 2> r = Lvo, zr, p, Ap;
+    std::array<Eigen::MatrixXd, 2> r = Lvo, zr, p;
     for (std::size_t s = 0; s < 2; ++s) {
       Z[s] = Lvo[s].cwiseProduct(Dinv[s]);
     }
@@ -1246,7 +1246,7 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
     const double tol = 1e-8 * std::max(lnorm, 1e-30);
     Index it = 0;
     for (; it < 200 && std::sqrt(dot(r, r)) > tol; ++it) {
-      Ap = apply(p);
+      const std::array<Eigen::MatrixXd, 2> Ap = apply(p);
       const double alpha = rz / dot(p, Ap);
       for (std::size_t s = 0; s < 2; ++s) {
         Z[s] += alpha * p[s];
