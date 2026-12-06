@@ -257,12 +257,38 @@ is used per spin: the exchange couples all spin blocks, the direct terms
 stay within a spin block, and the screening is spin summed. The orbital
 response is an unrestricted Z-vector, with the Fock response
 :math:`G_s = J[d_\alpha + d_\beta] - a_x K[d_s] + \sum_t f_\mathrm{xc}^{st} d_t`.
-The QP corrections are kept fixed (no UKS QP response), and there are no
-UKS excited-state forces. Both ``dftgwbse`` (``relaxed_density xu1``) and
-the iterative ``qmmm`` scheme use it. For a closed shell it reproduces the
-RKS singlet and triplet densities (``[X; \pm X]/\sqrt 2``). For the water
-cation (PBE0/def2-SVP, TDA and full BSE) the dipole change agrees with
-finite fields to about :math:`10^{-5}` relative.
+With ``excited_state_forces_qp_response`` (the default) the QP
+corrections of both spins respond as in the closed-shell case: G0W0 or
+evGW with ``sigma_integrator ppm`` (``exact`` and ``cda`` keep them fixed
+for UKS). One plasmon-pole model belongs to the spin-summed screening
+(:math:`\epsilon(0)` and :math:`\epsilon(i\nu)` with
+:math:`2\Delta/(\Delta^2+\nu^2)` per spin); :math:`\Sigma_x`,
+:math:`\Sigma_c` and :math:`v_\mathrm{xc}` are those of each spin. The
+adjoint couples the spins only through the screening (evGW: one GMRES over
+both spins, with the out-of-window shift of each spin), and the
+:math:`v_\mathrm{xc}` expectation values add
+:math:`Q_s \mathrel{+}= 2 V^s_\mathrm{xc} u_s` and
+:math:`L_s \mathrel{+}= 2 \sum_t f_\mathrm{xc}^{st} U_t`. Perturbative QP
+levels of one spin (``pqpaN``, ``pqpbN``) have relaxed densities in the
+same way: the density of the ion with the electron removed from (occupied)
+or added to (empty) that level. There are no UKS excited-state forces.
+Both ``dftgwbse`` (``relaxed_density xu1``, ``pqpa4``, ...) and the
+iterative ``qmmm`` scheme use it. For a closed shell it reproduces the RKS
+singlet and triplet densities (``[X; \pm X]/\sqrt 2``) and the RKS QP-level
+densities, with and without the QP response. For the water cation
+(PBE0/def2-SVP, TDA and full BSE, fixed corrections) the dipole change
+agrees with finite fields to about :math:`10^{-5}` relative. With the QP
+response (PBE0/def2-SVP, full BSE, field along z) it is 0.042084 against
+0.042083 by finite fields for XU1 with G0W0 (0.01986 with the corrections
+kept fixed) and 0.0358616 against 0.0358613 with evGW; the QP levels
+``pqpa4``, ``pqpa5``, ``pqpb3`` and ``pqpb4`` agree to :math:`10^{-6}`.
+
+The QP response makes the density as sensitive as the QP energies: where a
+level in the QP window has two QP solutions of comparable weight (high
+virtuals of small ions in small basis sets), the energy is not smooth and
+the iterative QM/MM loop can oscillate. CH4\ :sup:`+` (PBE, 3-21G, G0W0,
+default windows) is such a case; evGW in a QP window without those levels
+converges in four iterations.
 
 For water (PBE0/def2-SVP, full BSE), the dipole change of the relaxed S1
 density agrees with finite-field derivatives of the S1 energy to

@@ -18,8 +18,19 @@
 			</dftpackage>
 			<gwbse>
 				<gw>
-					<mode>G0W0</mode>
+					<mode>evGW</mode>
+					<out_of_window_shift>nearest</out_of_window_shift>
 				</gw>
+				<!-- evGW in a QP window without the highest virtuals: there,
+				     levels of CH4+/3-21G have several QP solutions of comparable
+				     weight, evGW does not converge, and with G0W0 the
+				     QP-response density makes the loop oscillate -->
+				<ranges>explicit</ranges>
+				<rpamax>16</rpamax>
+				<qpmin>0</qpmin>
+				<qpmax>9</qpmax>
+				<bsemin>0</bsemin>
+				<bsemax>9</bsemax>
 			</gwbse>
 			<statetracker>
 				<oscillatorstrength>0.0001</oscillatorstrength>

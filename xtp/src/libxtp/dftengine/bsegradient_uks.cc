@@ -18,8 +18,12 @@
  */
 
 // Relaxed difference density of a UKS BSE excitation energy (TDA or full)
-// with static RPA screening and fixed QP corrections: the open-shell version
-// of the Lagrangian in bsegradient.cc, without the nuclear gradient.
+// with static RPA screening, or of the QP energy of one level of one spin:
+// the open-shell version of the Lagrangian in bsegradient.cc, without the
+// nuclear gradient. The QP corrections are fixed or (qp_response) respond
+// as in bsegradient.cc (plasmon-pole model, G0W0 or evGW), per spin with the
+// one PPM of the spin-summed screening; the v_xc expectation values add
+// Q_s += 2 Vxc_s u_s and L_s += 2 Gu_s with Gu_t = sum_s f_xc^{ts} U_s.
 //
 // Notation as in bsegradient.cc, with a spin label s on everything that
 // belongs to one channel: MOs C_s, KS energies eps_s, B^{sP}_pq. The BSE
@@ -62,12 +66,15 @@
 #include "votca/xtp/dftengine.h"
 #include "votca/xtp/eigen.h"
 #include "votca/xtp/orbitals.h"
+#include "votca/xtp/out_of_window_shift.h"
 #include "votca/xtp/riderivatives.h"
 #include "votca/xtp/screening_kernels.h"
 
 // Standard includes
 #include <array>
 #include <cmath>
+#include <string>
+#include <vector>
 
 namespace votca {
 namespace xtp {
@@ -140,24 +147,48 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
     q.eP = Eigen::VectorXd::Zero(nw);
     q.eP.segment(k0, in.rpamax - in.rpamin + 1) = in.energies_rpa[s];
   }
-  const bool full = in.Y.size() > 0;
-  if (in.X.size() != offset || (full && in.Y.size() != offset)) {
+  const bool has_bse = in.qp_level < 0;
+  const bool full = has_bse && in.Y.size() > 0;
+  double norm = 1.0;
+  if (has_bse) {
+    if (in.X.size() != offset || (full && in.Y.size() != offset)) {
+      throw std::runtime_error(
+          "BSEExcitationRelaxedDensityUKS: amplitudes do not match the alpha "
+          "and beta BSE windows");
+    }
+    norm = 0.0;
+    for (Spin& q : sp) {
+      q.X = Eigen::Map<const Eigen::MatrixXd>(in.X.data() + q.offset, q.ct,
+                                              q.vt)
+                .transpose();
+      q.Y = full ? Eigen::MatrixXd(Eigen::Map<const Eigen::MatrixXd>(
+                                       in.Y.data() + q.offset, q.ct, q.vt)
+                                       .transpose())
+                 : Eigen::MatrixXd::Zero(q.vt, q.ct);
+      norm += q.X.squaredNorm() - q.Y.squaredNorm();
+    }
+    if (norm <= 0.0) {
+      throw std::runtime_error(
+          "BSEExcitationRelaxedDensityUKS: X X - Y Y <= 0");
+    }
+  } else if (in.qp_spin < 0 || in.qp_spin > 1 || in.qp_level < in.vmin ||
+             in.qp_level > in.cmax) {
     throw std::runtime_error(
-        "BSEExcitationRelaxedDensityUKS: amplitudes do not match the alpha "
-        "and beta BSE windows");
+        "BSEExcitationRelaxedDensityUKS: QP level or spin out of range");
   }
-  double norm = 0.0;
-  for (Spin& q : sp) {
-    q.X = Eigen::Map<const Eigen::MatrixXd>(in.X.data() + q.offset, q.ct, q.vt)
-              .transpose();
-    q.Y = full ? Eigen::MatrixXd(Eigen::Map<const Eigen::MatrixXd>(
-                                     in.Y.data() + q.offset, q.ct, q.vt)
-                                     .transpose())
-               : Eigen::MatrixXd::Zero(q.vt, q.ct);
-    norm += q.X.squaredNorm() - q.Y.squaredNorm();
-  }
-  if (norm <= 0.0) {
-    throw std::runtime_error("BSEExcitationRelaxedDensityUKS: X X - Y Y <= 0");
+  if (in.qp_response) {
+    if (in.sigma_integrator != "ppm") {
+      throw std::runtime_error(
+          "BSEExcitationRelaxedDensityUKS: QP response only for the ppm "
+          "self-energy");
+    }
+    if (in.qpmin < in.rpamin || in.qpmax > in.rpamax || in.qpmin > in.qpmax ||
+        in.qp_energies[0].size() != in.qpmax - in.qpmin + 1 ||
+        in.qp_energies[1].size() != in.qpmax - in.qpmin + 1) {
+      throw std::runtime_error(
+          "BSEExcitationRelaxedDensityUKS: QP window must lie in the RPA "
+          "window");
+    }
   }
 
   // ---- B^{sP}_pq over the window, L = V^-1/2
@@ -195,42 +226,14 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
   auto g = [&](std::size_t s, Index P) {
     return Eigen::Map<Eigen::MatrixXd>(gmat[s].col(P).data(), nw, nw);
   };
+  // weights of dOmega on the energies: wA on those of the BSE Hamiltonian
+  // (or on the target QP level), w on those of the RPA screening
   std::array<Eigen::VectorXd, 2> w{Eigen::VectorXd::Zero(nw),
                                    Eigen::VectorXd::Zero(nw)};
+  std::array<Eigen::VectorXd, 2> wA{Eigen::VectorXd::Zero(nw),
+                                    Eigen::VectorXd::Zero(nw)};
 
-  // QP part: weights on the BSE energies (fixed corrections: on eps)
-  double omega_qp = 0.0;
-  for (std::size_t s = 0; s < 2; ++s) {
-    const Spin& q = sp[s];
-    for (Index v = 0; v < q.vt; ++v) {
-      for (Index c = 0; c < q.ct; ++c) {
-        const double x2 = q.X(v, c) * q.X(v, c) + q.Y(v, c) * q.Y(v, c);
-        omega_qp += x2 * (q.eA(q.c0 + c) - q.eA(v0 + v));
-        w[s](q.c0 + c) += x2;
-        w[s](v0 + v) -= x2;
-      }
-    }
-  }
-
-  // exchange, all spin blocks: |x|^2, x from X + Y
-  Eigen::VectorXd x = Eigen::VectorXd::Zero(naux);
-  for (std::size_t s = 0; s < 2; ++s) {
-    const Spin& q = sp[s];
-    const Eigen::MatrixXd XpY = q.X + q.Y;
-    for (Index P = 0; P < naux; ++P) {
-      x(P) += XpY.cwiseProduct(B(s, P).block(v0, q.c0, q.vt, q.ct)).sum();
-    }
-  }
-  const double omega_x = x.squaredNorm();
-  for (std::size_t s = 0; s < 2; ++s) {
-    const Spin& q = sp[s];
-    const Eigen::MatrixXd XpY = q.X + q.Y;
-    for (Index P = 0; P < naux; ++P) {
-      g(s, P).block(v0, q.c0, q.vt, q.ct) += 2.0 * x(P) * XpY;
-    }
-  }
-
-  // static RPA screening, spin summed
+  // static RPA screening, spin summed (the BSE kernel and the PPM)
   const double eta2 = in.eta * in.eta;
   std::array<Eigen::MatrixXd, 2> Bkd;
   std::array<Eigen::VectorXd, 2> f, fprime;
@@ -256,92 +259,154 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
     }
     epsilon.noalias() += Bkd[s].transpose() * f[s].asDiagonal() * Bkd[s];
   }
-  Eigen::MatrixXd M;
-  {
-    SymmetricEigenSystem es = SymmetricEigen(epsilon);
-    for (Index i = 0; i < es.values.size(); ++i) {
-      es.values(i) = (es.values(i) > 1e-8) ? 1.0 / es.values(i) : 0.0;
-    }
-    M = es.vectors * es.values.asDiagonal() * es.vectors.transpose();
-  }
 
-  // direct terms within each spin block
-  Eigen::MatrixXd GammaW = Eigen::MatrixXd::Zero(naux, naux);
-  for (std::size_t s = 0; s < 2; ++s) {
-    const Spin& q = sp[s];
-    if (q.vt * q.ct == 0) {
-      continue;
-    }
-    const Index vt = q.vt, ct = q.ct, c0 = q.c0;
-    Eigen::MatrixXd Bvv(vt * vt, naux), Ymat(vt * vt, naux),
-        Zmat(ct * ct, naux);
-    for (Index P = 0; P < naux; ++P) {
-      const auto b = B(s, P);
-      const Eigen::MatrixXd bvv = b.block(v0, v0, vt, vt);
-      const Eigen::MatrixXd bcc = b.block(c0, c0, ct, ct);
-      Eigen::MatrixXd Yq = q.X * bcc * q.X.transpose();
-      Eigen::MatrixXd Zc = q.X.transpose() * bvv * q.X;
-      if (full) {
-        Yq += q.Y * bcc * q.Y.transpose();
-        Zc += q.Y.transpose() * bvv * q.Y;
-      }
-      Bvv.col(P) = Eigen::Map<const Eigen::VectorXd>(bvv.data(), vt * vt);
-      Ymat.col(P) = Eigen::Map<const Eigen::VectorXd>(Yq.data(), vt * vt);
-      Zmat.col(P) = Eigen::Map<const Eigen::VectorXd>(Zc.data(), ct * ct);
-    }
-    GammaW.noalias() += Bvv.transpose() * Ymat;
-    {
-      const Eigen::MatrixXd MY = Ymat * M;
-      const Eigen::MatrixXd MZ = Zmat * M;
-      for (Index P = 0; P < naux; ++P) {
-        g(s, P).block(v0, v0, vt, vt) -=
-            Eigen::Map<const Eigen::MatrixXd>(MY.col(P).data(), vt, vt);
-        g(s, P).block(c0, c0, ct, ct) -=
-            Eigen::Map<const Eigen::MatrixXd>(MZ.col(P).data(), ct, ct);
-      }
-    }
-    if (full) {
-      Eigen::MatrixXd Bvc(vt * ct, naux), Tmat(vt * ct, naux),
-          Tpmat(vt * ct, naux);
-      for (Index P = 0; P < naux; ++P) {
-        const Eigen::MatrixXd bvc = B(s, P).block(v0, c0, vt, ct);
-        const Eigen::MatrixXd T = q.X * bvc.transpose() * q.Y;
-        const Eigen::MatrixXd Tp = q.Y * bvc.transpose() * q.X;
-        Bvc.col(P) = Eigen::Map<const Eigen::VectorXd>(bvc.data(), vt * ct);
-        Tmat.col(P) = Eigen::Map<const Eigen::VectorXd>(T.data(), vt * ct);
-        Tpmat.col(P) = Eigen::Map<const Eigen::VectorXd>(Tp.data(), vt * ct);
-      }
-      GammaW.noalias() += 2.0 * Bvc.transpose() * Tmat;
-      const Eigen::MatrixXd MT = (Tmat + Tpmat) * M;
-      for (Index P = 0; P < naux; ++P) {
-        g(s, P).block(v0, c0, vt, ct) -=
-            2.0 * Eigen::Map<const Eigen::MatrixXd>(MT.col(P).data(), vt, ct);
-      }
-    }
-  }
-  const double omega_d = -(M.cwiseProduct(GammaW)).sum();
-  GammaW = 0.5 * (GammaW + GammaW.transpose()).eval();
-  {
-    // screening response: dOmega = Tr(Gbar d eps), Gbar = M GammaW M
-    const Eigen::MatrixXd Gbar = M * GammaW * M;
+  double omega_qp = 0.0;
+  double omega_x = 0.0;
+  double omega_d = 0.0;
+  if (has_bse) {
+    // QP part: weights on the BSE energies
     for (std::size_t s = 0; s < 2; ++s) {
       const Spin& q = sp[s];
-      const Eigen::MatrixXd GB = Bkd[s] * Gbar;
+      for (Index v = 0; v < q.vt; ++v) {
+        for (Index c = 0; c < q.ct; ++c) {
+          const double x2 = q.X(v, c) * q.X(v, c) + q.Y(v, c) * q.Y(v, c);
+          omega_qp += x2 * (q.eA(q.c0 + c) - q.eA(v0 + v));
+          wA[s](q.c0 + c) += x2;
+          wA[s](v0 + v) -= x2;
+        }
+      }
+    }
+
+    // exchange, all spin blocks: |x|^2, x from X + Y
+    Eigen::VectorXd x = Eigen::VectorXd::Zero(naux);
+    for (std::size_t s = 0; s < 2; ++s) {
+      const Spin& q = sp[s];
+      const Eigen::MatrixXd XpY = q.X + q.Y;
       for (Index P = 0; P < naux; ++P) {
+        x(P) += XpY.cwiseProduct(B(s, P).block(v0, q.c0, q.vt, q.ct)).sum();
+      }
+    }
+    omega_x = x.squaredNorm();
+    for (std::size_t s = 0; s < 2; ++s) {
+      const Spin& q = sp[s];
+      const Eigen::MatrixXd XpY = q.X + q.Y;
+      for (Index P = 0; P < naux; ++P) {
+        g(s, P).block(v0, q.c0, q.vt, q.ct) += 2.0 * x(P) * XpY;
+      }
+    }
+
+    Eigen::MatrixXd M;
+    {
+      SymmetricEigenSystem es = SymmetricEigen(epsilon);
+      for (Index i = 0; i < es.values.size(); ++i) {
+        es.values(i) = (es.values(i) > 1e-8) ? 1.0 / es.values(i) : 0.0;
+      }
+      M = es.vectors * es.values.asDiagonal() * es.vectors.transpose();
+    }
+
+    // direct terms within each spin block
+    Eigen::MatrixXd GammaW = Eigen::MatrixXd::Zero(naux, naux);
+    for (std::size_t s = 0; s < 2; ++s) {
+      const Spin& q = sp[s];
+      if (q.vt * q.ct == 0) {
+        continue;
+      }
+      const Index vt = q.vt, ct = q.ct, c0 = q.c0;
+      Eigen::MatrixXd Bvv(vt * vt, naux), Ymat(vt * vt, naux),
+          Zmat(ct * ct, naux);
+      for (Index P = 0; P < naux; ++P) {
+        const auto b = B(s, P);
+        const Eigen::MatrixXd bvv = b.block(v0, v0, vt, vt);
+        const Eigen::MatrixXd bcc = b.block(c0, c0, ct, ct);
+        Eigen::MatrixXd Yq = q.X * bcc * q.X.transpose();
+        Eigen::MatrixXd Zc = q.X.transpose() * bvv * q.X;
+        if (full) {
+          Yq += q.Y * bcc * q.Y.transpose();
+          Zc += q.Y.transpose() * bvv * q.Y;
+        }
+        Bvv.col(P) = Eigen::Map<const Eigen::VectorXd>(bvv.data(), vt * vt);
+        Ymat.col(P) = Eigen::Map<const Eigen::VectorXd>(Yq.data(), vt * vt);
+        Zmat.col(P) = Eigen::Map<const Eigen::VectorXd>(Zc.data(), ct * ct);
+      }
+      GammaW.noalias() += Bvv.transpose() * Ymat;
+      {
+        const Eigen::MatrixXd MY = Ymat * M;
+        const Eigen::MatrixXd MZ = Zmat * M;
+        for (Index P = 0; P < naux; ++P) {
+          g(s, P).block(v0, v0, vt, vt) -=
+              Eigen::Map<const Eigen::MatrixXd>(MY.col(P).data(), vt, vt);
+          g(s, P).block(c0, c0, ct, ct) -=
+              Eigen::Map<const Eigen::MatrixXd>(MZ.col(P).data(), ct, ct);
+        }
+      }
+      if (full) {
+        Eigen::MatrixXd Bvc(vt * ct, naux), Tmat(vt * ct, naux),
+            Tpmat(vt * ct, naux);
+        for (Index P = 0; P < naux; ++P) {
+          const Eigen::MatrixXd bvc = B(s, P).block(v0, c0, vt, ct);
+          const Eigen::MatrixXd T = q.X * bvc.transpose() * q.Y;
+          const Eigen::MatrixXd Tp = q.Y * bvc.transpose() * q.X;
+          Bvc.col(P) = Eigen::Map<const Eigen::VectorXd>(bvc.data(), vt * ct);
+          Tmat.col(P) = Eigen::Map<const Eigen::VectorXd>(T.data(), vt * ct);
+          Tpmat.col(P) = Eigen::Map<const Eigen::VectorXd>(Tp.data(), vt * ct);
+        }
+        GammaW.noalias() += 2.0 * Bvc.transpose() * Tmat;
+        const Eigen::MatrixXd MT = (Tmat + Tpmat) * M;
+        for (Index P = 0; P < naux; ++P) {
+          g(s, P).block(v0, c0, vt, ct) -=
+              2.0 *
+              Eigen::Map<const Eigen::MatrixXd>(MT.col(P).data(), vt, ct);
+        }
+      }
+    }
+    omega_d = -(M.cwiseProduct(GammaW)).sum();
+    GammaW = 0.5 * (GammaW + GammaW.transpose()).eval();
+    {
+      // screening response: dOmega = Tr(Gbar d eps), Gbar = M GammaW M
+      const Eigen::MatrixXd Gbar = M * GammaW * M;
+      for (std::size_t s = 0; s < 2; ++s) {
+        const Spin& q = sp[s];
+        const Eigen::MatrixXd GB = Bkd[s] * Gbar;
+        for (Index P = 0; P < naux; ++P) {
+          for (Index d = 0; d < q.nd; ++d) {
+            g(s, P).block(k0, q.c0 + d, q.nk, 1) +=
+                2.0 * f[s].segment(q.nk * d, q.nk)
+                          .cwiseProduct(GB.col(P).segment(q.nk * d, q.nk));
+          }
+        }
+        const Eigen::VectorXd bGb = Bkd[s].cwiseProduct(GB).rowwise().sum();
         for (Index d = 0; d < q.nd; ++d) {
-          g(s, P).block(k0, q.c0 + d, q.nk, 1) +=
-              2.0 * f[s].segment(q.nk * d, q.nk)
-                        .cwiseProduct(GB.col(P).segment(q.nk * d, q.nk));
+          for (Index k = 0; k < q.nk; ++k) {
+            const double t = fprime[s](k + q.nk * d) * bGb(k + q.nk * d);
+            w[s](q.c0 + d) += t;
+            w[s](k0 + k) -= t;
+          }
         }
       }
-      const Eigen::VectorXd bGb = Bkd[s].cwiseProduct(GB).rowwise().sum();
-      for (Index d = 0; d < q.nd; ++d) {
-        for (Index k = 0; k < q.nk; ++k) {
-          const double t = fprime[s](k + q.nk * d) * bGb(k + q.nk * d);
-          w[s](q.c0 + d) += t;
-          w[s](k0 + k) -= t;
-        }
+    }
+  } else {
+    // one QP level of one spin (KS-degenerate partners share the weight)
+    const std::size_t s = std::size_t(in.qp_spin);
+    const Spin& q = sp[s];
+    const Index level = in.qp_level;
+    const Index first = (level <= q.homo) ? in.vmin : q.homo + 1;
+    const Index last = (level <= q.homo) ? q.homo : in.cmax;
+    std::vector<Index> partners;
+    for (Index j = first; j <= last; ++j) {
+      if (std::abs(q.eps(j) - q.eps(level)) < 1e-6) {
+        partners.push_back(j);
       }
+    }
+    for (Index j : partners) {
+      wA[s](j - lo) = 1.0 / double(partners.size());
+      omega_qp += q.eA(j - lo) / double(partners.size());
+    }
+    if (partners.size() > 1) {
+      XTP_LOG(Log::error, *pLog_)
+          << TimeStamp() << " QP level " << level << " is one of "
+          << partners.size()
+          << " degenerate KS levels: density of their mean energy"
+          << std::flush;
     }
   }
   BSEGradientResultUKS result;
@@ -349,6 +414,434 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
   for (std::size_t s = 0; s < 2; ++s) {
     gmat[s] /= norm;
     w[s] /= norm;
+    wA[s] /= norm;
+  }
+
+  // u_s,p: coefficients of sum_p u_p <p|v_xc^s|p> in the energy
+  std::array<Eigen::VectorXd, 2> u{Eigen::VectorXd::Zero(nmo),
+                                   Eigen::VectorXd::Zero(nmo)};
+  std::array<Eigen::MatrixXd, 2> Vxc_mo;
+  if (!in.qp_response) {
+    // all energies are KS energies plus fixed shifts
+    for (std::size_t s = 0; s < 2; ++s) {
+      w[s] += wA[s];
+    }
+  } else {
+    // ---- response of the QP corrections of both spins, plasmon-pole
+    // model (Sigma_PPM_UKS with the shared PPM of the spin-summed
+    // screening). As in bsegradient.cc, per spin s:
+    //   E_sp = eps_sp + (1 - a_x) Sigma^s_x,p - v^s_xc,pp + Sigma^s_c,p(E_sp)
+    //   Sigma^s_c,p(w) = sum_i a_i sum_n (Bt^{s,i}_pn)^2 h(w - R_sn +- Om_i)
+    // with Bt^s = B^s Phi, one set (Phi, lambda, Om, a) from
+    // eps(0) = 1 + sum_s sum_kd f b b^T and eps(i nu) with the per-spin
+    // 2 Delta / (Delta^2 + nu^2). The adjoint couples the spins only through
+    // the screening (evGW: the RPA energies of both spins).
+    const Index q0 = in.qpmin - lo;
+    const Index nq = in.qpmax - in.qpmin + 1;
+    const Index r0 = k0;
+    const Index nr = in.rpamax - in.rpamin + 1;
+    const Index qr = in.qpmin - in.rpamin;  // QP level p is RPA level qr + p
+    const double nu2 = in.ppm_imag * in.ppm_imag;
+    const double seta2 = in.sigma_eta * in.sigma_eta;
+    const double ax = ScaHFX_;
+
+    const SymmetricEigenSystem es0 = SymmetricEigen(epsilon);
+    const Eigen::MatrixXd& Phi = es0.vectors;
+    const Eigen::VectorXd& lam = es0.values;
+    std::array<Eigen::VectorXd, 2> fi, fiprime;
+    Eigen::MatrixXd epsi = Eigen::MatrixXd::Identity(naux, naux);
+    for (std::size_t s = 0; s < 2; ++s) {
+      const Spin& q = sp[s];
+      fi[s].resize(q.nk * q.nd);
+      fiprime[s].resize(q.nk * q.nd);
+      for (Index d = 0; d < q.nd; ++d) {
+        for (Index k = 0; k < q.nk; ++k) {
+          const double Delta = q.eP(q.c0 + d) - q.eP(k0 + k);
+          const double den = Delta * Delta + nu2;
+          fi[s](k + q.nk * d) = 2.0 * Delta / den;
+          fiprime[s](k + q.nk * d) = 2.0 * (nu2 - Delta * Delta) / (den * den);
+        }
+      }
+      epsi.noalias() += Bkd[s].transpose() * fi[s].asDiagonal() * Bkd[s];
+    }
+    const Eigen::MatrixXd EiPhi = InverseSPD(epsi) * Phi;
+    Eigen::VectorXd wppm = Eigen::VectorXd::Zero(naux);
+    Eigen::VectorXd Om = Eigen::VectorXd::Zero(naux);
+    Eigen::VectorXd a = Eigen::VectorXd::Zero(naux);
+    Eigen::VectorXd nom = Eigen::VectorXd::Zero(naux);
+    Eigen::VectorXd sgn = Eigen::VectorXd::Ones(naux);
+    for (Index i = 0; i < naux; ++i) {
+      const double wi = 1.0 - 1.0 / lam(i);
+      if (wi < 1e-5) {
+        continue;  // mode dropped, as in PPM_construct_parameters
+      }
+      wppm(i) = wi;
+      nom(i) = Phi.col(i).dot(EiPhi.col(i)) - 1.0;
+      const double frac = -nom(i) / (nom(i) + wi) * nu2;
+      sgn(i) = (frac < 0.0) ? -1.0 : 1.0;
+      Om(i) = std::sqrt(std::abs(frac));
+      a(i) = 0.5 * wi * Om(i);
+    }
+
+    {
+      const Vxc_Potential<Vxc_Grid>::SpinResult vr =
+          vxc.IntegrateVXCSpin(sp[0].P0, sp[1].P0);
+      Vxc_mo[0] = sp[0].C.transpose() * vr.vxc_alpha * sp[0].C;
+      Vxc_mo[1] = sp[1].C.transpose() * vr.vxc_beta * sp[1].C;
+    }
+    std::array<Eigen::VectorXd, 2> epole, s_n;
+    for (std::size_t s = 0; s < 2; ++s) {
+      epole[s] = sp[s].eP.segment(r0, nr);
+      s_n[s] = -Eigen::VectorXd::Ones(nr);
+      s_n[s].head(sp[s].nk).setOnes();
+    }
+    auto gatherB = [&](std::size_t s, Index p) {
+      Eigen::MatrixXd Bp(nr, naux);
+      for (Index n = 0; n < nr; ++n) {
+        Bp.row(n) = Bmat[s].row((q0 + p) + nw * (r0 + n));
+      }
+      return Bp;
+    };
+    auto poleFactors = [&](std::size_t s, Index p, Eigen::ArrayXXd& H,
+                           Eigen::ArrayXXd& Hp) {
+      const double omega_p = in.qp_energies[s](p);
+      H.resize(nr, naux);
+      Hp.resize(nr, naux);
+      for (Index i = 0; i < naux; ++i) {
+        for (Index n = 0; n < nr; ++n) {
+          const double t = omega_p - epole[s](n) + s_n[s](n) * Om(i);
+          const double den = t * t + seta2;
+          H(n, i) = t / den;
+          Hp(n, i) = (seta2 - t * t) / (den * den);
+        }
+      }
+    };
+    std::array<std::vector<Eigen::MatrixXd>, 2> Bts;
+    std::array<Eigen::VectorXd, 2> dsigma;
+    std::array<Eigen::MatrixXd, 2> poles;
+    for (std::size_t s = 0; s < 2; ++s) {
+      Bts[s].resize(std::size_t(nq));
+      dsigma[s].resize(nq);
+      poles[s].resize(nr, nq);
+      for (Index p = 0; p < nq; ++p) {
+        const Index pabs = in.qpmin + p;
+        const Eigen::MatrixXd Bp = gatherB(s, p);
+        Bts[s][std::size_t(p)] = Bp * Phi;
+        Eigen::ArrayXXd H, Hp;
+        poleFactors(s, p, H, Hp);
+        const Eigen::ArrayXXd aBt2 =
+            Bts[s][std::size_t(p)].array().square().rowwise() *
+            a.transpose().array();
+        const double sigma_c = (aBt2 * H).sum();
+        dsigma[s](p) = (aBt2 * Hp).sum();
+        poles[s].col(p) = -(aBt2 * Hp).rowwise().sum().matrix();
+        const double sigma_x =
+            -(1.0 - ax) * Bp.topRows(sp[s].nk).squaredNorm();
+        const double e_rebuilt = sp[s].eps(pabs) + sigma_x -
+                                 Vxc_mo[s](pabs, pabs) + sigma_c;
+        result.qp_rebuild_error =
+            std::max(result.qp_rebuild_error,
+                     std::abs(e_rebuilt - in.qp_energies[s](p)));
+      }
+    }
+
+    // reverse pass of sum_sp v_sp sigma_sp(omega_sp; R) at fixed omega:
+    // returns d/dR per spin (RPA window); with accumulate also adds the
+    // derivatives with respect to B (g), eps_sp and v_xc (u)
+    using SpinVec = std::array<Eigen::VectorXd, 2>;
+    auto reverse = [&](const SpinVec& vq, bool accumulate) {
+      SpinVec rho{Eigen::VectorXd::Zero(nr), Eigen::VectorXd::Zero(nr)};
+      Eigen::VectorXd gOm = Eigen::VectorXd::Zero(naux);
+      Eigen::VectorXd gw = Eigen::VectorXd::Zero(naux);
+      Eigen::MatrixXd GPhi = Eigen::MatrixXd::Zero(naux, naux);
+      for (std::size_t s = 0; s < 2; ++s) {
+        const Index nk_s = sp[s].nk;
+        for (Index p = 0; p < nq; ++p) {
+          const double v = vq[s](p);
+          if (v == 0.0) {
+            continue;
+          }
+          const Eigen::MatrixXd Bp = gatherB(s, p);
+          const Eigen::MatrixXd& Bt = Bts[s][std::size_t(p)];
+          Eigen::ArrayXXd H, Hp;
+          poleFactors(s, p, H, Hp);
+          const Eigen::ArrayXXd Bt2 = Bt.array().square();
+          const Eigen::ArrayXXd BtH = Bt.array() * H;
+          const Eigen::MatrixXd GBt =
+              (2.0 * v) * (BtH.rowwise() * a.transpose().array()).matrix();
+          if (accumulate) {
+            w[s](q0 + p) += v;        // eps_p
+            u[s](in.qpmin + p) -= v;  // -v_xc
+            const Eigen::MatrixXd gBp = GBt * Phi.transpose();
+            for (Index n = 0; n < nr; ++n) {
+              for (Index P = 0; P < naux; ++P) {
+                double gpn = gBp(n, P);
+                if (n < nk_s) {  // Sigma_x: -(1 - a_x) sum_{i occ} (B_pi)^2
+                  gpn += -2.0 * (1.0 - ax) * v * Bp(n, P);
+                }
+                g(s, P)(q0 + p, r0 + n) += gpn;
+              }
+            }
+          }
+          GPhi.noalias() += Bp.transpose() * GBt;
+          rho[s] += v * poles[s].col(p);
+          for (Index i = 0; i < naux; ++i) {
+            if (wppm(i) == 0.0) {
+              continue;
+            }
+            double sH = 0.0;
+            double sHp = 0.0;
+            for (Index n = 0; n < nr; ++n) {
+              sH += Bt2(n, i) * H(n, i);
+              sHp += Bt2(n, i) * s_n[s](n) * Hp(n, i);
+            }
+            gOm(i) += v * (0.5 * wppm(i) * sH + a(i) * sHp);
+            gw(i) += v * 0.5 * Om(i) * sH;
+          }
+        }
+      }
+      // PPM parameters -> eps(0), eps(i nu)
+      Eigen::VectorXd gy = Eigen::VectorXd::Zero(naux);
+      Eigen::VectorXd glam = Eigen::VectorXd::Zero(naux);
+      for (Index i = 0; i < naux; ++i) {
+        if (wppm(i) == 0.0) {
+          continue;
+        }
+        const double d2 = (nom(i) + wppm(i)) * (nom(i) + wppm(i));
+        const double dOm_dfrac = sgn(i) / (2.0 * Om(i));
+        gy(i) = gOm(i) * dOm_dfrac * (-nu2 * wppm(i) / d2);
+        const double gwi = gw(i) + gOm(i) * dOm_dfrac * (nu2 * nom(i) / d2);
+        glam(i) = gwi / (lam(i) * lam(i));
+        GPhi.col(i) += 2.0 * gy(i) * EiPhi.col(i);
+      }
+      const Eigen::MatrixXd Gepsi =
+          -(EiPhi * gy.asDiagonal() * EiPhi.transpose());
+      Eigen::MatrixXd Mx = Phi.transpose() * GPhi;
+      for (Index j = 0; j < naux; ++j) {
+        for (Index i = 0; i < naux; ++i) {
+          if (i == j) {
+            Mx(i, i) = glam(i);
+            continue;
+          }
+          const double dl = lam(j) - lam(i);
+          Mx(i, j) = (std::abs(dl) > 1e-12) ? Mx(i, j) / dl : 0.0;
+        }
+      }
+      Eigen::MatrixXd Geps0 = Phi * Mx * Phi.transpose();
+      Geps0 = (0.5 * (Geps0 + Geps0.transpose())).eval();
+      // eps = 1 + sum_s sum_kd f_s(Delta_kd) b b^T at both frequencies
+      for (std::size_t s = 0; s < 2; ++s) {
+        const Spin& q = sp[s];
+        const Eigen::MatrixXd GB0 = Bkd[s] * Geps0;
+        const Eigen::MatrixXd GBi = Bkd[s] * Gepsi;
+        if (accumulate) {
+          for (Index P = 0; P < naux; ++P) {
+            for (Index d = 0; d < q.nd; ++d) {
+              g(s, P).block(k0, q.c0 + d, q.nk, 1) +=
+                  2.0 *
+                  (f[s].segment(q.nk * d, q.nk)
+                       .cwiseProduct(GB0.col(P).segment(q.nk * d, q.nk)) +
+                   fi[s].segment(q.nk * d, q.nk)
+                       .cwiseProduct(GBi.col(P).segment(q.nk * d, q.nk)));
+            }
+          }
+        }
+        const Eigen::VectorXd bGb0 = Bkd[s].cwiseProduct(GB0).rowwise().sum();
+        const Eigen::VectorXd bGbi = Bkd[s].cwiseProduct(GBi).rowwise().sum();
+        for (Index d = 0; d < q.nd; ++d) {
+          for (Index k = 0; k < q.nk; ++k) {
+            const Index kd = k + q.nk * d;
+            const double t =
+                fprime[s](kd) * bGb0(kd) + fiprime[s](kd) * bGbi(kd);
+            rho[s](q.nk + d) += t;
+            rho[s](k) -= t;
+          }
+        }
+      }
+      return rho;
+    };
+
+    // weights of dOmega: wE on the QP energies, wR on the RPA energies
+    // (screening of the BSE; BSE levels outside the QP window use R)
+    SpinVec wR, wE;
+    for (std::size_t s = 0; s < 2; ++s) {
+      wR[s] = w[s].segment(r0, nr);
+      w[s].setZero();
+      wE[s] = wA[s].segment(q0, nq);
+      for (Index j = 0; j < nw; ++j) {
+        if (j >= q0 && j < q0 + nq) {
+          continue;
+        }
+        if (j < r0 || j >= r0 + nr) {
+          if (wA[s](j) != 0.0) {
+            throw std::runtime_error(
+                "BSEExcitationRelaxedDensityUKS: BSE level outside the RPA "
+                "window");
+          }
+          continue;
+        }
+        wR[s](j - r0) += wA[s](j);
+      }
+    }
+
+    if (!in.qp_selfconsistent) {
+      // G0W0: R = eps + fixed shifts, v_sp = Z_sp wE_sp
+      SpinVec v;
+      for (std::size_t s = 0; s < 2; ++s) {
+        v[s] = wE[s].cwiseQuotient((1.0 - dsigma[s].array()).matrix());
+      }
+      const SpinVec rho = reverse(v, true);
+      for (std::size_t s = 0; s < 2; ++s) {
+        w[s].segment(r0, nr) += wR[s] + rho[s];
+      }
+    } else {
+      // evGW: RPA energies of spin s from its corrections c_s = E_s - eps_s
+      // (OutOfWindowShift per spin, as RPA_UKS::ShiftUncorrectedEnergies)
+      OutOfWindowShift shift;
+      shift.mode = OutOfWindowShift::Parse(in.out_of_window_shift);
+      shift.fit_fraction = in.out_of_window_fit_fraction;
+      auto rpa_energies_eps = [&](std::size_t s, const Eigen::VectorXd& c,
+                                  const Eigen::VectorXd& e) {
+        Eigen::VectorXd R = e.segment(in.rpamin, nr);
+        R.segment(qr, nq) += c;
+        shift.Apply(R, e, in.rpamin, in.rpamax, sp[s].homo, in.qpmin,
+                    in.qpmax);
+        return R;
+      };
+      std::array<Eigen::MatrixXd, 2> Js;  // dR_s/dc_s
+      for (std::size_t s = 0; s < 2; ++s) {
+        const Eigen::VectorXd& e = sp[s].eps;
+        const Eigen::VectorXd c_ref =
+            in.qp_energies[s] - e.segment(in.qpmin, nq);
+        const Eigen::VectorXd R_ref = rpa_energies_eps(s, c_ref, e);
+        result.rpa_rebuild_error =
+            std::max(result.rpa_rebuild_error,
+                     (R_ref - in.energies_rpa[s]).cwiseAbs().maxCoeff());
+        Js[s] = Eigen::MatrixXd::Zero(nr, nq);
+        const double dc = 1e-7;
+        for (Index q = 0; q < nq; ++q) {
+          Eigen::VectorXd cp = c_ref;
+          cp(q) += dc;
+          Eigen::VectorXd cm = c_ref;
+          cm(q) -= dc;
+          Js[s].col(q) = (rpa_energies_eps(s, cp, e) -
+                          rpa_energies_eps(s, cm, e)) /
+                         (2.0 * dc);
+        }
+        Js[s].middleRows(qr, nq).setZero();  // inside the window R = E
+      }
+      // stacked [alpha; beta] adjoint, as in bsegradient.cc
+      Eigen::VectorXd Wbar(2 * nq);
+      Eigen::VectorXd diag1(2 * nq);
+      Eigen::MatrixXd Mpre = Eigen::MatrixXd::Zero(2 * nq, 2 * nq);
+      for (std::size_t s = 0; s < 2; ++s) {
+        Wbar.segment(Index(s) * nq, nq) =
+            wE[s] + wR[s].segment(qr, nq) + Js[s].transpose() * wR[s];
+        diag1.segment(Index(s) * nq, nq) = (1.0 - dsigma[s].array()).matrix();
+        Mpre.block(Index(s) * nq, Index(s) * nq, nq, nq) =
+            -poles[s].middleRows(qr, nq) - Js[s].transpose() * poles[s];
+      }
+      Mpre.diagonal() += diag1;
+      auto split = [&](const Eigen::VectorXd& x) {
+        return SpinVec{x.head(nq), x.tail(nq)};
+      };
+      auto apply = [&](const Eigen::VectorXd& vin) {
+        const SpinVec rho = reverse(split(vin), false);
+        Eigen::VectorXd out = vin.cwiseProduct(diag1);
+        for (std::size_t s = 0; s < 2; ++s) {
+          out.segment(Index(s) * nq, nq) -=
+              rho[s].segment(qr, nq) + Js[s].transpose() * rho[s];
+        }
+        return out;
+      };
+      const Eigen::PartialPivLU<Eigen::MatrixXd> luM(Mpre);
+      const Index n2 = 2 * nq;
+      const double bnorm = Wbar.norm();
+      const double tol = 1e-11 * std::max(1.0, bnorm);
+      Eigen::VectorXd v = Eigen::VectorXd::Zero(n2);
+      Index iterations = 0;
+      bool converged = (bnorm == 0.0);
+      if (!converged) {
+        const Index max_krylov = std::min<Index>(n2, 60);
+        Eigen::MatrixXd Vk(n2, max_krylov + 1);
+        Eigen::MatrixXd Hk = Eigen::MatrixXd::Zero(max_krylov + 1, max_krylov);
+        Vk.col(0) = Wbar / bnorm;
+        for (Index j = 0; j < max_krylov; ++j) {
+          Eigen::VectorXd z = apply(luM.solve(Vk.col(j)));
+          for (Index pass = 0; pass < 2; ++pass) {
+            for (Index i = 0; i <= j; ++i) {
+              const double hij = Vk.col(i).dot(z);
+              Hk(i, j) += hij;
+              z -= hij * Vk.col(i);
+            }
+          }
+          Hk(j + 1, j) = z.norm();
+          iterations = j + 1;
+          Eigen::VectorXd rhs = Eigen::VectorXd::Zero(j + 2);
+          rhs(0) = bnorm;
+          const Eigen::MatrixXd Hj = Hk.topLeftCorner(j + 2, j + 1);
+          const Eigen::VectorXd y = Hj.colPivHouseholderQr().solve(rhs);
+          const double res = (rhs - Hj * y).norm();
+          if (res < tol || Hk(j + 1, j) < 1e-14 * bnorm) {
+            v = luM.solve(Vk.leftCols(j + 1) * y);
+            converged = true;
+            break;
+          }
+          Vk.col(j + 1) = z / Hk(j + 1, j);
+        }
+      }
+      if (converged &&
+          (apply(v) - Wbar).norm() > 1e-8 * std::max(1.0, bnorm)) {
+        converged = false;
+      }
+      if (converged) {
+        XTP_LOG(Log::error, *pLog_)
+            << TimeStamp() << " UKS evGW adjoint: GMRES converged in "
+            << iterations << " iterations" << std::flush;
+      } else {
+        XTP_LOG(Log::error, *pLog_)
+            << TimeStamp() << " UKS evGW adjoint: GMRES did not converge in "
+            << iterations << " iterations, building the matrix" << std::flush;
+        Eigen::MatrixXd A(n2, n2);
+        for (Index q = 0; q < n2; ++q) {
+          Eigen::VectorXd e = Eigen::VectorXd::Zero(n2);
+          e(q) = 1.0;
+          A.col(q) = apply(e);
+        }
+        const Eigen::PartialPivLU<Eigen::MatrixXd> lu(A);
+        v = lu.solve(Wbar);
+        if ((A * v - Wbar).cwiseAbs().maxCoeff() >
+            1e-8 * std::max(1.0, Wbar.cwiseAbs().maxCoeff())) {
+          throw std::runtime_error(
+              "BSEExcitationRelaxedDensityUKS: the evGW adjoint equation is "
+              "singular");
+        }
+      }
+      const SpinVec rho = reverse(split(v), true);
+      // explicit eps dependence of the out-of-window R at fixed E
+      for (std::size_t s = 0; s < 2; ++s) {
+        Eigen::VectorXd wRo = wR[s] + rho[s];
+        wRo.segment(qr, nq).setZero();
+        Eigen::MatrixXd K = Eigen::MatrixXd::Zero(nr, nr);
+        const double de = 1e-7;
+        for (Index k = 0; k < nr; ++k) {
+          Eigen::VectorXd ep = sp[s].eps;
+          ep(in.rpamin + k) += de;
+          Eigen::VectorXd em = sp[s].eps;
+          em(in.rpamin + k) -= de;
+          const Eigen::VectorXd cp =
+              in.qp_energies[s] - ep.segment(in.qpmin, nq);
+          const Eigen::VectorXd cm =
+              in.qp_energies[s] - em.segment(in.qpmin, nq);
+          K.col(k) =
+              (rpa_energies_eps(s, cp, ep) - rpa_energies_eps(s, cm, em)) /
+              (2.0 * de);
+        }
+        w[s].segment(r0, nr) += K.transpose() * wRo;
+      }
+    }
+  }
+  for (std::size_t s = 0; s < 2; ++s) {
     Bmat[s].resize(0, 0);
     gmat[s] = (gmat[s] * Lmet).eval();  // column R: sum_P L_RP g^P
   }
@@ -374,6 +867,23 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
     for (std::size_t s = 0; s < 2; ++s) {
       Q[s].middleCols(lo, nw) = Qw[s];
       gmat[s].resize(0, 0);
+    }
+  }
+  // v_xc expectation values (QP response): orbital part 2 u_p Vxc_rp, and
+  // the XC-kernel response Gu_t = sum_s f_xc^{ts} U_s, U_s = C diag(u) C^T
+  const bool has_u = u[0].cwiseAbs().maxCoeff() > 0.0 ||
+                     u[1].cwiseAbs().maxCoeff() > 0.0;
+  std::array<Eigen::MatrixXd, 2> Gu;
+  if (has_u) {
+    std::array<Eigen::MatrixXd, 2> Uao;
+    for (std::size_t s = 0; s < 2; ++s) {
+      Q[s] += 2.0 * Vxc_mo[s] * u[s].asDiagonal();
+      Uao[s] = sp[s].C * u[s].asDiagonal() * sp[s].C.transpose();
+    }
+    const std::vector<std::array<Eigen::MatrixXd, 2>> G =
+        vxc.IntegrateFXCSpin(sp[0].P0, sp[1].P0, {Uao});
+    for (std::size_t s = 0; s < 2; ++s) {
+      Gu[s] = sp[s].C.transpose() * G[0][s] * sp[s].C;
     }
   }
 
@@ -434,6 +944,9 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
       Lvo[s] = Q[s].block(no, 0, nv, no) -
                Q[s].block(0, no, no, nv).transpose() +
                2.0 * GD[s].block(no, 0, nv, no);
+      if (has_u) {
+        Lvo[s] += 2.0 * Gu[s].block(no, 0, nv, no);
+      }
       Dinv[s].resize(nv, no);
       for (Index a = 0; a < nv; ++a) {
         for (Index i = 0; i < no; ++i) {
@@ -511,9 +1024,20 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
     result.relaxed_density += result.relaxed_density_spin[s];
   }
   XTP_LOG(Log::error, *pLog_)
-      << TimeStamp() << " UKS relaxed density: Omega rebuilt " << result.omega
+      << TimeStamp() << " UKS relaxed density: "
+      << (has_bse ? "Omega" : "QP energy") << " rebuilt " << result.omega
       << " Ha, Z-vector in " << result.zvector_iterations << " iterations"
       << std::flush;
+  if (in.qp_response) {
+    XTP_LOG(Log::error, *pLog_)
+        << TimeStamp() << " UKS QP response: max deviation of the rebuilt QP "
+        << "energies " << result.qp_rebuild_error << " Ha" << std::flush;
+    if (in.qp_selfconsistent) {
+      XTP_LOG(Log::error, *pLog_)
+          << TimeStamp() << " UKS QP response: max deviation of the rebuilt "
+          << "RPA energies " << result.rpa_rebuild_error << " Ha" << std::flush;
+    }
+  }
   return result;
 }
 
@@ -569,6 +1093,95 @@ DFTEngine::BSEGradientInputUKS DFTEngine::BSEGradientInputUKSFromOrbitals(
     }
   }
   return in;
+}
+
+DFTEngine::BSEGradientInputUKS DFTEngine::QPGradientInputUKSFromOrbitals(
+    const Orbitals& orb, Index level, Index spin) {
+  if (!orb.hasBetaMOs()) {
+    throw std::runtime_error("UKS QP relaxed density: needs a UKS GW run");
+  }
+  if (orb.isQSGW()) {
+    throw std::runtime_error("UKS QP relaxed density: QSGW is not supported");
+  }
+  BSEGradientInputUKS in;
+  in.rpamin = orb.getRPAmin();
+  in.rpamax = orb.getRPAmax();
+  // no BSE: the window is that of the screening
+  in.vmin = in.rpamin;
+  in.cmax = in.rpamax;
+  const Index qpmin = orb.getGWAmin();
+  const Index qpmax = orb.getGWAmax();
+  if (level < qpmin || level > qpmax) {
+    throw std::runtime_error("UKS QP relaxed density: level " +
+                             std::to_string(level) +
+                             " is outside the QP window " +
+                             std::to_string(qpmin) + ":" +
+                             std::to_string(qpmax));
+  }
+  for (std::size_t s = 0; s < 2; ++s) {
+    const Eigen::VectorXd& rpa =
+        (s == 0) ? orb.RPAInputEnergiesAlpha() : orb.RPAInputEnergiesBeta();
+    const Eigen::MatrixXd& qp =
+        (s == 0) ? orb.QPpertEnergiesAlpha() : orb.QPpertEnergiesBeta();
+    if (rpa.size() != in.rpamax - in.rpamin + 1) {
+      throw std::runtime_error(
+          "UKS QP relaxed density: no RPA input energies in orb");
+    }
+    if (qp.rows() != qpmax - qpmin + 1 || qp.cols() < 1) {
+      throw std::runtime_error("UKS QP relaxed density: no QP energies in orb");
+    }
+    in.energies_rpa[s] = rpa;
+    in.energies_bse[s] = rpa;
+    in.energies_bse[s].segment(qpmin - in.rpamin, qp.rows()) = qp.col(0);
+  }
+  in.qp_level = level;
+  in.qp_spin = spin;
+  return in;
+}
+
+bool DFTEngine::ConfigureQPResponseUKS(BSEGradientInputUKS& input,
+                                       const Orbitals& orb,
+                                       const tools::Property& gwbse,
+                                       Logger* log) {
+  const std::string mode = gwbse.get("gw.mode").as<std::string>();
+  const std::string integrator =
+      gwbse.get("gw.sigma_integrator").as<std::string>();
+  if (!(mode == "G0W0" || mode == "evGW") || integrator != "ppm") {
+    return false;
+  }
+  input.qp_response = true;
+  input.sigma_integrator = integrator;
+  input.qp_selfconsistent = (mode == "evGW");
+  if (input.qp_selfconsistent) {
+    input.out_of_window_shift =
+        gwbse.get("gw.out_of_window_shift").as<std::string>();
+    input.out_of_window_fit_fraction =
+        gwbse.get("gw.out_of_window_fit_fraction").as<double>();
+    if (log != nullptr && input.out_of_window_shift == "max" &&
+        (orb.getGWAmax() < orb.getRPAmax() ||
+         orb.getGWAmin() > orb.getRPAmin())) {
+      XTP_LOG(Log::error, *log)
+          << TimeStamp()
+          << " WARNING: evGW with gw.out_of_window_shift max: the energy "
+             "is not differentiable where the level with the largest "
+             "correction changes"
+          << std::flush;
+    }
+  }
+  input.qpmin = orb.getGWAmin();
+  input.qpmax = orb.getGWAmax();
+  const Index nq = input.qpmax - input.qpmin + 1;
+  for (std::size_t s = 0; s < 2; ++s) {
+    const Eigen::MatrixXd& qp =
+        (s == 0) ? orb.QPpertEnergiesAlpha() : orb.QPpertEnergiesBeta();
+    if (qp.rows() != nq || qp.cols() < 1) {
+      throw std::runtime_error(
+          "UKS QP-correction response: no QP energies in orb");
+    }
+    input.qp_energies[s] = qp.col(0);
+  }
+  input.sigma_eta = gwbse.get("gw.eta").as<double>();
+  return true;
 }
 
 }  // namespace xtp

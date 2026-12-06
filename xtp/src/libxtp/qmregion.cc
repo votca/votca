@@ -209,20 +209,19 @@ void QMRegion::Initialize(const tools::Property& prop) {
         << initstate_.ToString() << " (relaxed_density "
         << relaxed_density_mode_ << ")" << std::flush;
   }
-  if (initstate_.Type().isSpinQPState() && !screening_) {
+  // An exciton or a perturbative QP level of an open-shell reference in the
+  // state-specific loop only with its relaxed density (UKS Z-vector); the
+  // unrelaxed one is not offered there. With environment_screening the loop
+  // sees the ground state.
+  const QMStateType itype = initstate_.Type();
+  const bool open_shell_state =
+      itype == QMStateType::ExcitonUKS || itype.isSpinQPState();
+  if (open_shell_state && !screening_ && !relaxed_density_) {
     throw std::runtime_error(
         "State " + initstate_.ToString() +
-        " (QP level of an open-shell reference) needs environment_screening.");
-  }
-  // An exciton of an open-shell reference in the state-specific loop only
-  // with its relaxed density (UKS Z-vector); the unrelaxed one is not
-  // offered there. With environment_screening the loop sees the ground state.
-  if (initstate_.Type() == QMStateType::ExcitonUKS && !screening_ &&
-      !relaxed_density_) {
-    throw std::runtime_error(
-        "State " + initstate_.ToString() +
-        " (exciton of an open-shell reference) in the state-specific QM/MM "
-        "loop needs its relaxed density (relaxed_density auto or true"
+        " (exciton or QP level of an open-shell reference) in the "
+        "state-specific QM/MM loop needs its relaxed density (relaxed_density "
+        "auto or true, pqpaN/pqpbN only"
         "; not available here: " +
         (relaxed_density_mode_ == "false" ? std::string("relaxed_density false")
                                           : RelaxedDensityUnavailable()) +
@@ -236,9 +235,11 @@ void QMRegion::Initialize(const tools::Property& prop) {
 std::string QMRegion::RelaxedDensityUnavailable() const {
   const QMStateType type = initstate_.Type();
   if (type != QMStateType::Singlet && type != QMStateType::Triplet &&
-      type != QMStateType::PQPstate && type != QMStateType::ExcitonUKS) {
+      type != QMStateType::PQPstate && type != QMStateType::ExcitonUKS &&
+      type != QMStateType::PQPstateAlpha &&
+      type != QMStateType::PQPstateBeta) {
     return "only for BSE excitons (singlets, triplets, UKS excitons) and "
-           "perturbative QP levels, not " +
+           "perturbative QP levels (pqpN, pqpaN, pqpbN), not " +
            type.ToLongString();
   }
   if (do_dft_in_dft_) {
@@ -851,8 +852,10 @@ void QMRegion::Evaluate(std::vector<std::unique_ptr<Region> >& regions) {
 }
 
 Eigen::MatrixXd QMRegion::StateDensity(const QMState& state) const {
-  const bool relaxable =
-      state.Type().isExciton() || state.Type() == QMStateType::PQPstate;
+  const bool relaxable = state.Type().isExciton() ||
+                         state.Type() == QMStateType::PQPstate ||
+                         state.Type() == QMStateType::PQPstateAlpha ||
+                         state.Type() == QMStateType::PQPstateBeta;
   if (!relaxed_density_ || !relaxable) {
     return orb_.DensityMatrixFull(state);
   }

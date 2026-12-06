@@ -179,6 +179,24 @@ Eigen::MatrixXd Orbitals::DensityMatrixFull(const QMState& state) const {
     } else {
       result += DMATKS;
     }
+  } else if (state.Type() == QMStateType::PQPstateAlpha ||
+             state.Type() == QMStateType::PQPstateBeta) {
+    // a perturbative QP level of one spin of an open-shell reference: the
+    // KS orbital of that spin removed (occupied) or added (empty)
+    const bool beta = state.Type() == QMStateType::PQPstateBeta;
+    if (!hasUnrestrictedOrbitals()) {
+      throw std::runtime_error("QMStateType:" + state.Type().ToLongString() +
+                               " requires an openshell calculation");
+    }
+    const Index homo = beta ? getHomoBeta() : getHomoAlpha();
+    const Eigen::VectorXd c = (beta ? MOs_beta() : MOs())
+                                  .eigenvectors()
+                                  .col(state.StateIdx());
+    if (state.StateIdx() <= homo) {
+      result -= c * c.transpose();
+    } else {
+      result += c * c.transpose();
+    }
   } else if (state.Type() == QMStateType::Hole ||
              state.Type() == QMStateType::Electron) {
     if (!this->hasUnrestrictedOrbitals()) {

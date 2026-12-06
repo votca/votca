@@ -371,12 +371,14 @@ The state of the QM region must be a GW-BSE state:
   QM/MM loop converges this ion's ground state, and UKS GW-BSE runs on
   top of it. Without ``environment_screening``, ``xuN`` runs in the
   state-specific loop only with its relaxed density (``relaxed_density``
-  ``auto`` or ``true``; UKS Z-vector with fixed QP corrections, see
-  :doc:`excited_state_gradients`); the unrelaxed UKS density is not
-  offered there, or
+  ``auto`` or ``true``; UKS Z-vector and the response of the ppm QP
+  corrections, see :doc:`excited_state_gradients`); the unrelaxed UKS
+  density is not offered there, or
 * a QP level of one spin of such an ion (``pqpaN``, ``pqpbN``, ``dqpaN``,
   ``dqpbN``; ``N`` the absolute MO index of that spin's level), with
-  ``environment_screening`` only. ``pqpa4`` of a doublet cation with five
+  ``environment_screening``, or, for ``pqpaN`` and ``pqpbN``, in the
+  state-specific loop with the relaxed density of the ion state as for
+  ``xuN``. ``pqpa4`` of a doublet cation with five
   alpha electrons is its alpha HOMO: removing that electron costs the
   ionization energy of the ion; ``pqpb4`` its beta LUMO: adding one gains
   its electron affinity. The region charge follows the state.

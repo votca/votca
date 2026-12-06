@@ -790,6 +790,102 @@ BOOST_AUTO_TEST_CASE(uks_relaxed_density_closed_shell_equals_rks) {
   libint2::finalize();
 }
 
+// QP-correction response (ppm, G0W0 and evGW) for a closed shell: the UKS
+// Lagrangian with C_a = C_b equals the RKS one, for an exciton and for a QP
+// level (the derivative of the QP energies taken as given; the QP equation
+// need not hold for the comparison)
+BOOST_AUTO_TEST_CASE(uks_qp_response_closed_shell_equals_rks) {
+  libint2::initialize();
+  const std::string functional = "XC_HYB_GGA_XC_PBEH";
+  const Windows w{0, 23, 0, 23};
+  DFTEngine dft;
+  InitializeEngine(dft, functional);
+  Orbitals orb = RunSCF(WaterPositions(), dft);
+  const Eigen::VectorXd& eps = orb.MOs().eigenvalues();
+  const Index nmo = eps.size();
+  const Index homo = orb.getHomo();
+  const Index qpmin = 1;
+  const Index qpmax = 12;
+  Orbitals u = orb;
+  u.MOs_beta() = u.MOs();
+  u.setNumberOfAlphaElectrons(homo + 1);
+  u.setNumberOfBetaElectrons(homo + 1);
+  Orbitals o = orb;
+  Eigen::VectorXd X, Y;
+  SolveBSE(o, w, true, true, &X, &Y);
+  const Eigen::VectorXd ebse =
+      eps.segment(w.vmin, w.cmax - w.vmin + 1) +
+      ShiftBSE(nmo, homo).segment(w.vmin, w.cmax - w.vmin + 1);
+  const Eigen::VectorXd erpa =
+      eps.segment(w.rpamin, w.rpamax - w.rpamin + 1) +
+      ShiftRPA(nmo, homo).segment(w.rpamin, w.rpamax - w.rpamin + 1);
+  for (bool evgw : {false, true}) {
+    for (bool level : {false, true}) {
+      DFTEngine::BSEGradientInput in;
+      in.vmin = w.vmin;
+      in.cmax = w.cmax;
+      in.rpamin = w.rpamin;
+      in.rpamax = w.rpamax;
+      if (level) {
+        in.qp_levels = {homo};
+      } else {
+        in.singlet = true;
+        in.X = X;
+      }
+      in.energies_bse = ebse;
+      in.energies_rpa = erpa;
+      in.qp_response = true;
+      in.qpmin = qpmin;
+      in.qpmax = qpmax;
+      in.qp_energies = ebse.segment(qpmin - w.vmin, qpmax - qpmin + 1);
+      in.sigma_eta = 1e-3;
+      in.qp_selfconsistent = evgw;
+      in.out_of_window_shift = "nearest";
+      in.density_only = true;
+      const DFTEngine::BSEGradientResult rks =
+          dft.BSEExcitationGradient(orb, in);
+      const Eigen::MatrixXd& Prks =
+          level ? rks.qp_relaxed_densities.front() : rks.relaxed_density;
+
+      DFTEngine::BSEGradientInputUKS uin;
+      uin.vmin = w.vmin;
+      uin.cmax = w.cmax;
+      uin.rpamin = w.rpamin;
+      uin.rpamax = w.rpamax;
+      if (level) {
+        uin.qp_level = homo;
+        uin.qp_spin = 0;
+      } else {
+        const double r = 1.0 / std::sqrt(2.0);
+        uin.X.resize(2 * X.size());
+        uin.X << r * X, r * X;
+      }
+      uin.energies_bse = {ebse, ebse};
+      uin.energies_rpa = {erpa, erpa};
+      uin.qp_response = true;
+      uin.qpmin = qpmin;
+      uin.qpmax = qpmax;
+      uin.qp_energies = {in.qp_energies, in.qp_energies};
+      uin.sigma_eta = in.sigma_eta;
+      uin.qp_selfconsistent = evgw;
+      uin.out_of_window_shift = "nearest";
+      const DFTEngine::BSEGradientResultUKS uks =
+          dft.BSEExcitationRelaxedDensityUKS(u, uin);
+      // a QP level of one spin: the RKS level density is that of one
+      // electron of either spin
+      const double dev = (uks.relaxed_density - Prks).cwiseAbs().maxCoeff();
+      std::cout << "  QP response evGW " << evgw << " level " << level
+                << ": max |P_UKS - P_RKS| " << dev << ", |P| "
+                << Prks.cwiseAbs().maxCoeff() << ", QP rebuild RKS "
+                << rks.qp_rebuild_error << " UKS " << uks.qp_rebuild_error
+                << std::endl;
+      BOOST_CHECK_SMALL(dev, 1e-7);
+      BOOST_CHECK_SMALL(uks.qp_rebuild_error - rks.qp_rebuild_error, 1e-9);
+    }
+  }
+  libint2::finalize();
+}
+
 // Open shell (water cation, doublet): dOmega/dF_k = -Tr(r_k P) of the
 // lowest UKS exciton against finite fields, TDA and full BSE.
 BOOST_AUTO_TEST_CASE(uks_relaxed_density_finite_field) {
