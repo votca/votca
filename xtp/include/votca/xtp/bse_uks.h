@@ -84,8 +84,9 @@ class BSE_UKS {
   /// InverseDielectric), or W_tot on the bare environment route.
   SymmetricEigenSystem ScreenedInteraction(const Eigen::MatrixXd& epsilon,
                                            Index* n_negative = nullptr) const;
-  /// First-order <K_reac> of each exciton, d^T R d with the transition
-  /// density d = sum over both spins of sum_vc (X+Y)_vc M_vc. Needs R.
+  /// First-order expectation value of K_reac for each exciton, d^T R d with
+  /// the transition density d = sum over both spins of sum_vc (X+Y)_vc M_vc.
+  /// Needs R.
   Eigen::VectorXd ReactionFieldExchange(const tools::EigenSystem& es,
                                         bool tda) const;
 

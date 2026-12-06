@@ -63,7 +63,7 @@ class ExcitonTransitionDipoles {
 
   /// table of the unrelaxed dipole changes and of all transitions i < j
   void Print(Logger& log) const;
-  /// adds <exciton_dipoles> with <state> and <transition> entries
+  /// adds an exciton_dipoles element with state and transition entries
   void AddToProperty(tools::Property& parent) const;
 
  private:
