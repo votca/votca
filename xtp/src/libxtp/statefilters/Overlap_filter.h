@@ -55,6 +55,8 @@ class Overlap_filter : public StateFilter_base {
   Eigen::VectorXd CalculateOverlap(const Orbitals& orb, QMStateType type) const;
   Eigen::MatrixXd CalcAOCoeffs(const Orbitals& orb, QMStateType type) const;
 
+  Eigen::MatrixXd CalcExcitonUKSAORepresentation(const Orbitals& orb) const;
+  Index Offset(const Orbitals& orb, QMStateType type) const;
   Eigen::MatrixXd CalcExcitonAORepresentation(const Orbitals& orb,
                                               QMStateType type) const;
   double threshold_ = 0.0;

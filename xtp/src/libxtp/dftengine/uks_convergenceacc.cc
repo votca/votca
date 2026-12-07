@@ -19,6 +19,12 @@
 
 // Local VOTCA includes
 #include "votca/xtp/uks_convergenceacc.h"
+#include "votca/xtp/screening_kernels.h"
+#include "votca/xtp/trah.h"
+
+#include <algorithm>
+
+#include <tuple>
 
 namespace votca {
 namespace xtp {
@@ -33,36 +39,347 @@ void UKSConvergenceAcc::Configure(const options& opt_alpha,
 
   // one shared DIIS/ADIIS history length
   diis_.setHistLength(opt_alpha_.histlength);
+  trah_options_.max_iterations = opt_alpha_.davidson_max_iter;
   // adiis_.setHistLength(opt_alpha_.histlength);
 }
 
 void UKSConvergenceAcc::setLogger(Logger* log) { log_ = log; }
 
 void UKSConvergenceAcc::setOverlap(AOOverlap& S, double etol) {
+  // As ConvergenceAcc::setOverlap: removed directions are kept out of the
+  // occupied and low virtual space via removed_projector_.
   S_ = &S;
-  Sminusahalf = S.Pseudo_InvSqrt(etol);
+  const SymmetricEigenSystem es = SymmetricEigen(S.Matrix());
+  const Eigen::VectorXd& s_eig = es.values;
+  Eigen::VectorXd inv_sqrt = Eigen::VectorXd::Zero(s_eig.size());
+  Index removed = 0;
+  for (Index i = 0; i < s_eig.size(); ++i) {
+    if (s_eig(i) < etol) {
+      ++removed;
+    } else {
+      inv_sqrt(i) = 1.0 / std::sqrt(s_eig(i));
+    }
+  }
+  Sminusahalf = es.vectors * inv_sqrt.asDiagonal() * es.vectors.transpose();
+  removed_projector_.resize(0, 0);
+  if (removed > 0) {
+    const Eigen::MatrixXd U = es.vectors.leftCols(removed);
+    removed_projector_ = U * U.transpose();
+  }
   XTP_LOG(Log::error, *log_)
-      << TimeStamp() << " Smallest value of AOOverlap matrix is "
-      << S_->SmallestEigenValue() << std::flush;
+      << TimeStamp() << " Smallest value of AOOverlap matrix is " << s_eig(0)
+      << std::flush;
   XTP_LOG(Log::error, *log_)
-      << TimeStamp() << " Removed " << S_->Removedfunctions()
-      << " basisfunction from inverse overlap matrix" << std::flush;
+      << TimeStamp() << " Removed " << removed
+      << " basisfunction from inverse overlap matrix (threshold " << etol << ")"
+      << std::flush;
+  if (removed == 0 && s_eig(0) < 1e3 * etol) {
+    XTP_LOG(Log::error, *log_)
+        << TimeStamp()
+        << " WARNING: the overlap matrix is nearly singular; if the SCF is "
+           "unstable, raise xtpdft.overlap_tolerance above "
+        << s_eig(0) << "." << std::flush;
+  }
 }
 
 tools::EigenSystem UKSConvergenceAcc::SolveFockmatrix(
     const Eigen::MatrixXd& H) const {
   Eigen::MatrixXd H_ortho = Sminusahalf.transpose() * H * Sminusahalf;
-  Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(H_ortho);
-
-  if (es.info() != Eigen::ComputationInfo::Success) {
-    throw std::runtime_error("Matrix Diagonalisation failed. DiagInfo" +
-                             std::to_string(es.info()));
+  if (removed_projector_.size() > 0) {
+    H_ortho += kRemovedShift * removed_projector_;
+  }
+  const SymmetricEigenSystem es = SymmetricEigen(H_ortho);
+  if (!es.values.allFinite()) {
+    throw std::runtime_error("Matrix Diagonalisation failed");
   }
 
   tools::EigenSystem result;
-  result.eigenvalues() = es.eigenvalues();
-  result.eigenvectors() = Sminusahalf * es.eigenvectors();
+  result.eigenvalues() = es.values;
+  result.eigenvectors() = Sminusahalf * es.vectors;
   return result;
+}
+
+Eigen::MatrixXd UKSConvergenceAcc::UnflattenRotation(
+    const Eigen::VectorXd& v_ov, Index nao, Index nocclevels) const {
+  Index nvirt = nao - nocclevels;
+  Eigen::MatrixXd kappa = Eigen::MatrixXd::Zero(nao, nao);
+  for (Index i = 0; i < nocclevels; ++i) {
+    for (Index a = 0; a < nvirt; ++a) {
+      double val = v_ov(i * nvirt + a);
+      kappa(i, nocclevels + a) = val;
+      kappa(nocclevels + a, i) = -val;
+    }
+  }
+  return kappa;
+}
+
+std::pair<Eigen::MatrixXd, Eigen::MatrixXd>
+    UKSConvergenceAcc::UnflattenCoupledRotation(const Eigen::VectorXd& v,
+                                                Index nao_alpha,
+                                                Index nocclevels_alpha,
+                                                Index nao_beta,
+                                                Index nocclevels_beta) const {
+  Index n_ov_alpha = nocclevels_alpha * (nao_alpha - nocclevels_alpha);
+  Eigen::VectorXd v_alpha = v.head(n_ov_alpha);
+  Eigen::VectorXd v_beta = v.tail(v.size() - n_ov_alpha);
+  Eigen::MatrixXd kappa_alpha =
+      UnflattenRotation(v_alpha, nao_alpha, nocclevels_alpha);
+  Eigen::MatrixXd kappa_beta =
+      UnflattenRotation(v_beta, nao_beta, nocclevels_beta);
+  return {kappa_alpha, kappa_beta};
+}
+
+Eigen::VectorXd UKSConvergenceAcc::BuildCoupledSigmaVector(
+    const Eigen::VectorXd& v, const Eigen::MatrixXd& C_alpha,
+    Index nocclevels_alpha, const Eigen::MatrixXd& C_beta,
+    Index nocclevels_beta, const CoupledFockBuilder& coupled_fock_builder,
+    double finite_diff_step) const {
+  Index nao_alpha = C_alpha.rows();
+  Index nvirt_alpha = nao_alpha - nocclevels_alpha;
+  Index nao_beta = C_beta.rows();
+  Index nvirt_beta = nao_beta - nocclevels_beta;
+  Index n_ov_alpha = nocclevels_alpha * nvirt_alpha;
+  Index n_ov_beta = nocclevels_beta * nvirt_beta;
+
+  auto [kappa_alpha_trial, kappa_beta_trial] = UnflattenCoupledRotation(
+      v, nao_alpha, nocclevels_alpha, nao_beta, nocclevels_beta);
+  kappa_alpha_trial *= finite_diff_step;
+  kappa_beta_trial *= finite_diff_step;
+
+  // Linearized exponential + Lowdin reorthonormalization as in
+  // BuildSigmaVector, but both spins are rotated together and both Fock
+  // matrices built in one coupled_fock_builder call, which gives the
+  // alpha-beta coupling (shared Coulomb, cross-spin XC kernel).
+  auto EvaluateBothGradientsAt = [&](const Eigen::MatrixXd& kappa_alpha,
+                                     const Eigen::MatrixXd& kappa_beta)
+      -> std::pair<Eigen::MatrixXd, Eigen::MatrixXd> {
+    Eigen::MatrixXd C_alpha_rot =
+        C_alpha *
+        (Eigen::MatrixXd::Identity(nao_alpha, nao_alpha) + kappa_alpha);
+    Eigen::MatrixXd nonortho_alpha =
+        C_alpha_rot.transpose() * S_->Matrix() * C_alpha_rot;
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es_alpha(nonortho_alpha);
+    C_alpha_rot = C_alpha_rot * es_alpha.operatorInverseSqrt();
+
+    Eigen::MatrixXd C_beta_rot =
+        C_beta * (Eigen::MatrixXd::Identity(nao_beta, nao_beta) + kappa_beta);
+    Eigen::MatrixXd nonortho_beta =
+        C_beta_rot.transpose() * S_->Matrix() * C_beta_rot;
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es_beta(nonortho_beta);
+    C_beta_rot = C_beta_rot * es_beta.operatorInverseSqrt();
+
+    Eigen::MatrixXd C_alpha_occ_rot = C_alpha_rot.leftCols(nocclevels_alpha);
+    Eigen::MatrixXd D_alpha_rot = C_alpha_occ_rot * C_alpha_occ_rot.transpose();
+    Eigen::MatrixXd C_beta_occ_rot = C_beta_rot.leftCols(nocclevels_beta);
+    Eigen::MatrixXd D_beta_rot = C_beta_occ_rot * C_beta_occ_rot.transpose();
+
+    SpinFock H_rot = coupled_fock_builder(D_alpha_rot, D_beta_rot);
+    Eigen::MatrixXd F_MO_alpha_rot =
+        C_alpha_rot.transpose() * H_rot.alpha * C_alpha_rot;
+    Eigen::MatrixXd F_MO_beta_rot =
+        C_beta_rot.transpose() * H_rot.beta * C_beta_rot;
+    return {F_MO_alpha_rot, F_MO_beta_rot};
+  };
+
+  auto [F_MO_alpha_plus, F_MO_beta_plus] =
+      EvaluateBothGradientsAt(kappa_alpha_trial, kappa_beta_trial);
+  auto [F_MO_alpha_minus, F_MO_beta_minus] =
+      EvaluateBothGradientsAt(-kappa_alpha_trial, -kappa_beta_trial);
+
+  // The energy gradient is dE/dkappa_ia = -2 F_ia (see
+  // EnergyGradientScale), so the Hessian-vector product is -2 times the
+  // central difference of F_ia along v.
+  const double scale = EnergyGradientScale / (2.0 * finite_diff_step);
+  Eigen::VectorXd sigma(n_ov_alpha + n_ov_beta);
+  for (Index i = 0; i < nocclevels_alpha; ++i) {
+    for (Index a = 0; a < nvirt_alpha; ++a) {
+      double g_plus_ia = F_MO_alpha_plus(i, nocclevels_alpha + a);
+      double g_minus_ia = F_MO_alpha_minus(i, nocclevels_alpha + a);
+      sigma(i * nvirt_alpha + a) = scale * (g_plus_ia - g_minus_ia);
+    }
+  }
+  for (Index i = 0; i < nocclevels_beta; ++i) {
+    for (Index a = 0; a < nvirt_beta; ++a) {
+      double g_plus_ia = F_MO_beta_plus(i, nocclevels_beta + a);
+      double g_minus_ia = F_MO_beta_minus(i, nocclevels_beta + a);
+      sigma(n_ov_alpha + i * nvirt_beta + a) = scale * (g_plus_ia - g_minus_ia);
+    }
+  }
+  return sigma;
+}
+
+Eigen::MatrixXd UKSConvergenceAcc::DirectMinimizationRotation(
+    const Eigen::MatrixXd& H_AO, const tools::EigenSystem& MOs,
+    Index nocclevels, double& predicted_energy_change) const {
+  Index nao = MOs.eigenvectors().rows();
+  const Eigen::MatrixXd& C = MOs.eigenvectors();
+  const Eigen::VectorXd& eps = MOs.eigenvalues();
+
+  // Orbital gradient: the occ-virt block of the MO-basis Fock matrix,
+  // which vanishes exactly at self-consistency (F_MO would be block-
+  // diagonal, occ-occ and virt-virt only).
+  Eigen::MatrixXd F_MO = C.transpose() * H_AO * C;
+
+  // Antisymmetric rotation generator: nonzero only in the occ-virt (and
+  // virt-occ, by antisymmetry) blocks -- occ-occ/virt-virt rotations
+  // would leave the density matrix (and therefore the energy) entirely
+  // unchanged, so there is nothing to gain from including them.
+  Eigen::MatrixXd kappa = Eigen::MatrixXd::Zero(nao, nao);
+  // g_h_ratio(i,a) below stores kappa_ia's own g_ia/h_ia BEFORE the
+  // whole-matrix trust-radius scaling further down -- needed again
+  // afterward to compute the quadratic model's predicted energy change
+  // using the FINAL (per-element- and trust-radius-clamped) kappa,
+  // since g_ia and h_ia themselves do not change under that later,
+  // uniform rescaling, only kappa does.
+  Eigen::MatrixXd h_matrix = Eigen::MatrixXd::Zero(nao, nao);
+  // Diagonal Hessian h_ia = max(|eps_a - eps_i|, kMinGap), kept positive
+  // definite. Occupations follow the column index, not the energy order,
+  // so gaps can be negative (occupied/virtual swaps) or near zero; without
+  // abs() a negative gap would become kMinGap and give a huge step.
+  constexpr double kMinGap = 1e-3;
+  // Per-pair step cap in addition to the trust radius below, so that a
+  // single near-degenerate pair cannot dominate the step direction.
+  constexpr double kMaxKappaElement = 0.1;
+  for (Index i = 0; i < nocclevels; ++i) {
+    for (Index a = nocclevels; a < nao; ++a) {
+      double gap = std::max(std::abs(eps(a) - eps(i)), kMinGap);
+      // Energy gradient g_ia = -2 F_ia (EnergyGradientScale) and the
+      // diagonal of the energy Hessian, 2 (eps_a - eps_i): the leading
+      // term of d^2E/dkappa_ia^2 for one spin channel.
+      double g_ia = EnergyGradientScale * F_MO(i, a);
+      double h_ia = 2.0 * gap;
+      double kappa_ia = -g_ia / h_ia;
+      kappa_ia = std::clamp(kappa_ia, -kMaxKappaElement, kMaxKappaElement);
+      kappa(i, a) = kappa_ia;
+      kappa(a, i) = -kappa_ia;
+      h_matrix(i, a) = h_ia;
+    }
+  }
+
+  double knorm = kappa.norm();
+  if (knorm > trust_.Radius()) {
+    kappa *= (trust_.Radius() / knorm);
+  }
+
+  // Quadratic model's predicted energy change, Sum_ia[g_ia*kappa_ia
+  // + 0.5*h_ia*kappa_ia^2], for the kappa actually applied (after the
+  // per-element clamp and the trust-radius scaling), as needed by
+  // Iterate's Fletcher accept/reject check.
+  predicted_energy_change = 0.0;
+  for (Index i = 0; i < nocclevels; ++i) {
+    for (Index a = nocclevels; a < nao; ++a) {
+      double kappa_ia = kappa(i, a);
+      predicted_energy_change += EnergyGradientScale * F_MO(i, a) * kappa_ia +
+                                 0.5 * h_matrix(i, a) * kappa_ia * kappa_ia;
+    }
+  }
+
+  // exp(kappa) ~= I + kappa is valid specifically because the trust-
+  // radius bound above keeps kappa small -- re-orthonormalize
+  // afterward since I+kappa is only approximately unitary, using the
+  // same Lowdin (symmetric orthogonalization) approach as
+  // DFTEngine::OrthogonalizeGuess.
+  Eigen::MatrixXd C_new = C * (Eigen::MatrixXd::Identity(nao, nao) + kappa);
+  Eigen::MatrixXd nonortho = C_new.transpose() * S_->Matrix() * C_new;
+  Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es_ortho(nonortho);
+  return C_new * es_ortho.operatorInverseSqrt();
+}
+
+std::pair<Eigen::MatrixXd, Eigen::MatrixXd>
+    UKSConvergenceAcc::CoupledAugmentedHessianStep(
+        const Eigen::MatrixXd& H_AO_alpha, const tools::EigenSystem& MOs_alpha,
+        Index nocclevels_alpha, const Eigen::MatrixXd& H_AO_beta,
+        const tools::EigenSystem& MOs_beta, Index nocclevels_beta,
+        const CoupledFockBuilder& coupled_fock_builder, double trust_radius,
+        double& predicted_energy_change) const {
+  Index nao_alpha = MOs_alpha.eigenvectors().rows();
+  Index nvirt_alpha = nao_alpha - nocclevels_alpha;
+  Index n_ov_alpha = nocclevels_alpha * nvirt_alpha;
+  const Eigen::MatrixXd& C_alpha = MOs_alpha.eigenvectors();
+  const Eigen::VectorXd& eps_alpha = MOs_alpha.eigenvalues();
+
+  Index nao_beta = MOs_beta.eigenvectors().rows();
+  Index nvirt_beta = nao_beta - nocclevels_beta;
+  Index n_ov_beta = nocclevels_beta * nvirt_beta;
+  const Eigen::MatrixXd& C_beta = MOs_beta.eigenvectors();
+  const Eigen::VectorXd& eps_beta = MOs_beta.eigenvalues();
+
+  Index n_ov = n_ov_alpha + n_ov_beta;
+
+  Eigen::MatrixXd F_MO_alpha = C_alpha.transpose() * H_AO_alpha * C_alpha;
+  Eigen::MatrixXd F_MO_beta = C_beta.transpose() * H_AO_beta * C_beta;
+
+  // Energy gradient g = -2 F_ia (EnergyGradientScale) and the diagonal
+  // preconditioner 2 (eps_a - eps_i), the leading diagonal term of the
+  // energy Hessian that BuildCoupledSigmaVector applies; alpha block
+  // first, beta block after it, as in UnflattenCoupledRotation. The
+  // preconditioner has no alpha-beta cross terms; only the Davidson
+  // convergence depends on it, not the step.
+  Eigen::VectorXd g(n_ov);
+  Eigen::VectorXd diag_h(n_ov);
+  constexpr double kMinGap = 1e-3;
+  for (Index i = 0; i < nocclevels_alpha; ++i) {
+    for (Index a = 0; a < nvirt_alpha; ++a) {
+      g(i * nvirt_alpha + a) =
+          EnergyGradientScale * F_MO_alpha(i, nocclevels_alpha + a);
+      double gap = std::max(
+          std::abs(eps_alpha(nocclevels_alpha + a) - eps_alpha(i)), kMinGap);
+      diag_h(i * nvirt_alpha + a) = 2.0 * gap;
+    }
+  }
+  for (Index i = 0; i < nocclevels_beta; ++i) {
+    for (Index a = 0; a < nvirt_beta; ++a) {
+      g(n_ov_alpha + i * nvirt_beta + a) =
+          EnergyGradientScale * F_MO_beta(i, nocclevels_beta + a);
+      double gap = std::max(
+          std::abs(eps_beta(nocclevels_beta + a) - eps_beta(i)), kMinGap);
+      diag_h(n_ov_alpha + i * nvirt_beta + a) = 2.0 * gap;
+    }
+  }
+
+  // Hessian products by finite differences of the coupled Fock matrices,
+  // one vector at a time (two coupled Fock builds each).
+  bool analytic = bool(orbital_hessian_) && !analytic_hessian_failed_;
+  trah::HessianProduct hessian = [&](const Eigen::MatrixXd& V) {
+    if (analytic) {
+      try {
+        return orbital_hessian_(MOs_alpha, MOs_beta, H_AO_alpha, H_AO_beta, V);
+      } catch (const std::runtime_error& error) {
+        XTP_LOG(Log::error, *log_)
+            << TimeStamp() << " Analytic UKS Hessian not available ("
+            << error.what() << "); using finite differences" << std::flush;
+        analytic = false;
+        analytic_hessian_failed_ = true;
+      }
+    }
+    Eigen::MatrixXd HV(V.rows(), V.cols());
+    for (Index k = 0; k < V.cols(); ++k) {
+      HV.col(k) =
+          BuildCoupledSigmaVector(V.col(k), C_alpha, nocclevels_alpha, C_beta,
+                                  nocclevels_beta, coupled_fock_builder);
+    }
+    return HV;
+  };
+  const trah::StepResult step = trah::Step(g, diag_h, hessian, trust_radius,
+                                           trah_options_, &trah_subspace_);
+  predicted_energy_change = step.predicted;
+  last_step_linear_ = step.linear;
+  last_step_norm_ = step.x.norm();
+
+  XTP_LOG(Log::warning, *log_)
+      << TimeStamp() << " TRAH step: |g|=" << g.norm()
+      << ", |x|=" << step.x.norm() << ", trust radius=" << trust_radius
+      << ", alpha=" << step.alpha << ", micro-iterations=" << step.iterations
+      << ", Hessian products=" << step.products
+      << (analytic ? " (analytic)" : " (finite differences)")
+      << (step.reused ? " (subspace reused)" : "")
+      << ", residual=" << step.residual
+      << (step.converged ? "" : " (not converged)")
+      << ", predicted dE=" << predicted_energy_change << std::flush;
+
+  return {
+      trah::RotateOrbitals(C_alpha, step.x.head(n_ov_alpha), nocclevels_alpha),
+      trah::RotateOrbitals(C_beta, step.x.tail(n_ov_beta), nocclevels_beta)};
 }
 
 Eigen::MatrixXd UKSConvergenceAcc::DensityMatrixGroundState_unres(
@@ -121,12 +438,69 @@ UKSConvergenceAcc::SpinDensity UKSConvergenceAcc::Iterate(
     const SpinDensity& dmat, SpinFock& H, tools::EigenSystem& MOs_alpha,
     tools::EigenSystem& MOs_beta, double totE) {
 
+  // Check the second-order step returned by the previous call, now that
+  // the energy of its density (totE) is known: Fletcher's trust-radius
+  // update. A rejected step is undone and, while second-order steps
+  // continue, repeated at once with the smaller radius from the stored
+  // Fock matrices and Davidson subspace (see ConvergenceAcc::Iterate).
+  last_rejected_ = false;
+  if (direct_min_pending_) {
+    direct_min_pending_ = false;
+    const double actual_change = totE - direct_min_pre_energy_;
+    const bool accepted =
+        trust_.Update(direct_min_predicted_change_, actual_change,
+                      direct_min_linear_, direct_min_step_norm_);
+    XTP_LOG(Log::warning, *log_)
+        << TimeStamp()
+        << " Second-order step check: actual dE=" << actual_change
+        << ", predicted dE=" << direct_min_predicted_change_
+        << ", r=" << trust_.LastRatio()
+        << (accepted ? " (accepted)" : " (rejected)")
+        << ", new trust radius=" << trust_.Radius() << std::flush;
+    if (!accepted) {
+      if (trust_.Radius() < kMinTrustRadius) {
+        direct_min_floor_hit_ = true;
+        trah_active_ = false;
+        XTP_LOG(Log::warning, *log_)
+            << TimeStamp() << " Trust radius below " << kMinTrustRadius
+            << " without an accepted step; leaving second-order steps for "
+               "this SCF"
+            << std::flush;
+      }
+      MOs_alpha.eigenvectors() = direct_min_pre_MOs_alpha_;
+      MOs_beta.eigenvectors() = direct_min_pre_MOs_beta_;
+      MOs_alpha.eigenvalues() = direct_min_pre_MOs_alpha_energies_;
+      MOs_beta.eigenvalues() = direct_min_pre_MOs_beta_energies_;
+      totE_.push_back(direct_min_pre_energy_);
+      last_rejected_ = true;
+      usedmixing_ = false;
+      if (trah_active_) {
+        const SpinFock H_pre = direct_min_pre_H_;
+        return SecondOrderStep(DensityMatrix(MOs_alpha, MOs_beta), H_pre,
+                               MOs_alpha, MOs_beta, direct_min_pre_energy_);
+      }
+      return DensityMatrix(MOs_alpha, MOs_beta);
+    }
+  }
+
+  // History, trimmed at ONE index for the Fock, density and error
+  // histories and for DIIS's own error history: the oldest entry, or with
+  // DIIS_maxout the entry with the largest error. Previously the index was
+  // a stale position (never re-based after an erase, maxerror_ never
+  // reset), and DIIS::Update could trim at a different index than the
+  // Fock history, pairing coefficients with the wrong matrices. totE_ is
+  // not trimmed: it is the chronological energy list getDeltaE reads.
+  Index drop = 0;
   if (int(mathist_alpha_.size()) == opt_alpha_.histlength) {
-    totE_.erase(totE_.begin() + maxerrorindex_);
-    mathist_alpha_.erase(mathist_alpha_.begin() + maxerrorindex_);
-    mathist_beta_.erase(mathist_beta_.begin() + maxerrorindex_);
-    dmatHist_alpha_.erase(dmatHist_alpha_.begin() + maxerrorindex_);
-    dmatHist_beta_.erase(dmatHist_beta_.begin() + maxerrorindex_);
+    if (opt_alpha_.maxout) {
+      drop = Index(std::max_element(errhist_.begin(), errhist_.end()) -
+                   errhist_.begin());
+    }
+    mathist_alpha_.erase(mathist_alpha_.begin() + drop);
+    mathist_beta_.erase(mathist_beta_.begin() + drop);
+    dmatHist_alpha_.erase(dmatHist_alpha_.begin() + drop);
+    dmatHist_beta_.erase(dmatHist_beta_.begin() + drop);
+    errhist_.erase(errhist_.begin() + drop);
   }
 
   totE_.push_back(totE);
@@ -135,11 +509,22 @@ UKSConvergenceAcc::SpinDensity UKSConvergenceAcc::Iterate(
       nocclevels_alpha_ < MOs_alpha.eigenvalues().size()) {
     double gap_alpha = MOs_alpha.eigenvalues()(nocclevels_alpha_) -
                        MOs_alpha.eigenvalues()(nocclevels_alpha_ - 1);
+    // No level shift once direct minimization takes over: Levelshift()
+    // modifies H in place, inflating the virtual orbital energies from
+    // which the diagonal preconditioner of
+    // CoupledAugmentedHessianStep/DirectMinimizationRotation is built,
+    // which makes the Davidson solve diverge. ADIIS/DIIS are unaffected.
     if ((diiserror_ > opt_alpha_.levelshiftend &&
          opt_alpha_.levelshift > 0.0) ||
         gap_alpha < 1e-6) {
-      Levelshift(H.alpha, MOs_alpha.eigenvectors(), opt_alpha_,
-                 nocclevels_alpha_);
+      // "- 1": consecutive_adiis_failures_ is incremented later in this
+      // call, so this also covers the iteration on which direct
+      // minimization starts.
+      if (consecutive_adiis_failures_ < kMaxConsecutiveADIISFailures - 1 &&
+          !trah_active_) {
+        Levelshift(H.alpha, MOs_alpha.eigenvectors(), opt_alpha_,
+                   nocclevels_alpha_);
+      }
     }
   }
 
@@ -149,7 +534,11 @@ UKSConvergenceAcc::SpinDensity UKSConvergenceAcc::Iterate(
                       MOs_beta.eigenvalues()(nocclevels_beta_ - 1);
     if ((diiserror_ > opt_beta_.levelshiftend && opt_beta_.levelshift > 0.0) ||
         gap_beta < 1e-6) {
-      Levelshift(H.beta, MOs_beta.eigenvectors(), opt_beta_, nocclevels_beta_);
+      if (consecutive_adiis_failures_ < kMaxConsecutiveADIISFailures - 1 &&
+          !trah_active_) {
+        Levelshift(H.beta, MOs_beta.eigenvectors(), opt_beta_,
+                   nocclevels_beta_);
+      }
     }
   }
 
@@ -158,22 +547,23 @@ UKSConvergenceAcc::SpinDensity UKSConvergenceAcc::Iterate(
 
   diiserror_ = CombinedError(err_alpha, err_beta);
 
+  // Trailing-average trigger bookkeeping (see diiserror_history_),
+  // recorded every iteration whatever method is used.
+  ++total_iteration_count_;
+  diiserror_history_.push_back(diiserror_);
+  if (Index(diiserror_history_.size()) > kTrailingWindowSize) {
+    diiserror_history_.erase(diiserror_history_.begin());
+  }
+
   mathist_alpha_.push_back(H.alpha);
   mathist_beta_.push_back(H.beta);
   dmatHist_alpha_.push_back(dmat.alpha);
   dmatHist_beta_.push_back(dmat.beta);
 
-  if (opt_alpha_.maxout) {
-    if (diiserror_ > maxerror_) {
-      maxerror_ = diiserror_;
-      maxerrorindex_ = mathist_alpha_.size() - 1;
-    }
-  } else {
-    maxerrorindex_ = 0;
-  }
+  errhist_.push_back(diiserror_);
 
   // crucial: one shared error matrix = alpha + beta contribution
-  diis_.Update(maxerrorindex_, err_alpha, err_beta);
+  diis_.Update(drop, err_alpha, err_beta);
 
   bool diis_error = false;
   XTP_LOG(Log::error, *log_)
@@ -181,17 +571,41 @@ UKSConvergenceAcc::SpinDensity UKSConvergenceAcc::Iterate(
   XTP_LOG(Log::error, *log_)
       << TimeStamp() << " Delta Etot " << getDeltaE() << std::flush;
 
+  // Once second-order steps have started (second_order "auto" after the
+  // trigger below, or "always" from the start) they continue until the SCF
+  // has converged or the trust radius has collapsed.
+  if (!trah_active_ && !direct_min_floor_hit_ &&
+      opt_alpha_.second_order != "off") {
+    const bool failures =
+        consecutive_adiis_failures_ >= kMaxConsecutiveADIISFailures;
+    const bool stalled = TrailingAverageStalled();
+    if (opt_alpha_.second_order == "always" || failures || stalled) {
+      XTP_LOG(Log::warning, *log_)
+          << TimeStamp() << " Switching to second-order (TRAH) steps"
+          << (failures ? " ((A)DIIS failed repeatedly)" : "")
+          << (stalled ? " (DIIS error stalled)" : "") << std::flush;
+      trah_active_ = true;
+    }
+  }
+  if (trah_active_) {
+    return SecondOrderStep(dmat, H, MOs_alpha, MOs_beta, totE);
+  }
+
   Eigen::MatrixXd H_guess_alpha = H.alpha;
   Eigen::MatrixXd H_guess_beta = H.beta;
 
+  // As in ConvergenceAcc::Iterate: below DIIS_start (e.g. after a warm
+  // start) no damping, a plain first step and DIIS from two entries on.
+  const bool near_convergence = diiserror_ < opt_alpha_.diis_start;
+  const std::size_t min_history = near_convergence ? 1 : 2;
   if ((diiserror_ < opt_alpha_.adiis_start ||
        diiserror_ < opt_alpha_.diis_start) &&
-      opt_alpha_.usediis && mathist_alpha_.size() > 2) {
+      opt_alpha_.usediis && mathist_alpha_.size() > min_history) {
 
     Eigen::VectorXd coeffs;
 
     if (diiserror_ > opt_alpha_.diis_start ||
-        totE_.back() > 0.9 * totE_[totE_.size() - 2]) {
+        totE_.back() - totE_[totE_.size() - 2] > kEnergyRiseForADIIS) {
       coeffs = adiis_.CalcCoeff(dmatHist_alpha_, dmatHist_beta_, mathist_alpha_,
                                 mathist_beta_);
       diis_error = !adiis_.Info() || coeffs.size() == 0;
@@ -205,12 +619,14 @@ UKSConvergenceAcc::SpinDensity UKSConvergenceAcc::Iterate(
     }
 
     if (diis_error) {
+      ++consecutive_adiis_failures_;
       XTP_LOG(Log::warning, *log_)
           << TimeStamp() << " (A)DIIS failed using mixing instead"
           << std::flush;
       H_guess_alpha = H.alpha;
       H_guess_beta = H.beta;
     } else {
+      consecutive_adiis_failures_ = 0;
       H_guess_alpha.setZero();
       H_guess_beta.setZero();
       for (Index i = 0; i < coeffs.size(); ++i) {
@@ -228,22 +644,128 @@ UKSConvergenceAcc::SpinDensity UKSConvergenceAcc::Iterate(
 
   SpinDensity dmatout = DensityMatrix(MOs_alpha, MOs_beta);
 
-  if (diiserror_ > opt_alpha_.adiis_start || !opt_alpha_.usediis ||
-      diis_error || mathist_alpha_.size() <= 2) {
+  if (diiserror_ > opt_alpha_.mixingend || !opt_alpha_.usediis || diis_error ||
+      (mathist_alpha_.size() <= 2 && !near_convergence)) {
+    // mixingend is independent of adiis_start (like ORCA's DampErr and
+    // DIISStart), so damping can stay on after DIIS starts; see
+    // convergenceacc.h.
     usedmixing_ = true;
-    dmatout.alpha = opt_alpha_.mixingparameter * dmat.alpha +
-                    (1.0 - opt_alpha_.mixingparameter) * dmatout.alpha;
-    dmatout.beta = opt_beta_.mixingparameter * dmat.beta +
-                   (1.0 - opt_beta_.mixingparameter) * dmatout.beta;
+    // Adaptive damping (cf. ORCA DampFac/DampMax): ramp linearly from
+    // mixingparameter to mixingmax as consecutive_adiis_failures_ goes to
+    // kMaxConsecutiveADIISFailures. The counter resets after a successful
+    // ADIIS/DIIS step, so the damping relaxes again.
+    double ramp_fraction =
+        std::min(1.0, double(consecutive_adiis_failures_) /
+                          double(kMaxConsecutiveADIISFailures));
+    double mixingparameter_alpha_current =
+        opt_alpha_.mixingparameter +
+        ramp_fraction * (opt_alpha_.mixingmax - opt_alpha_.mixingparameter);
+    double mixingparameter_beta_current =
+        opt_beta_.mixingparameter +
+        ramp_fraction * (opt_beta_.mixingmax - opt_beta_.mixingparameter);
+    dmatout.alpha = mixingparameter_alpha_current * dmat.alpha +
+                    (1.0 - mixingparameter_alpha_current) * dmatout.alpha;
+    dmatout.beta = mixingparameter_beta_current * dmat.beta +
+                   (1.0 - mixingparameter_beta_current) * dmatout.beta;
     XTP_LOG(Log::warning, *log_)
-        << TimeStamp()
-        << " Using coupled UKS mixing with alpha=" << opt_alpha_.mixingparameter
-        << std::flush;
+        << TimeStamp() << " Using coupled UKS mixing with adaptive alpha="
+        << mixingparameter_alpha_current
+        << " (base=" << opt_alpha_.mixingparameter
+        << ", ceiling=" << opt_alpha_.mixingmax
+        << ", ramp fraction=" << ramp_fraction << ")" << std::flush;
   } else {
     usedmixing_ = false;
   }
 
   return dmatout;
+}
+
+// After kAutoStartIteration iterations: true if the DIIS error has, on
+// average over the last kTrailingWindowSize iterations, shrunk by less than
+// a factor kMeanRatioTolerance per iteration (ORCA's AutoTRAH criterion:
+// "Auto Start mean grad. ratio tolernc. 1.125"). Evaluated every iteration,
+// also when the error stays above ADIIS_start and (A)DIIS is never tried.
+bool UKSConvergenceAcc::TrailingAverageStalled() const {
+  if (total_iteration_count_ < kAutoStartIteration ||
+      Index(diiserror_history_.size()) < kTrailingWindowSize) {
+    return false;
+  }
+  double mean_ratio = 0.0;
+  Index ratio_count = 0;
+  for (Index i = 1; i < Index(diiserror_history_.size()); ++i) {
+    if (diiserror_history_[i - 1] > 1e-12) {
+      mean_ratio += diiserror_history_[i] / diiserror_history_[i - 1];
+      ++ratio_count;
+    }
+  }
+  return ratio_count > 0 &&
+         mean_ratio / double(ratio_count) > 1.0 / kMeanRatioTolerance;
+}
+
+UKSConvergenceAcc::SpinDensity UKSConvergenceAcc::SecondOrderStep(
+    const SpinDensity& dmat, const SpinFock& H, tools::EigenSystem& MOs_alpha,
+    tools::EigenSystem& MOs_beta, double totE) {
+  // The step rotates MOs_alpha/MOs_beta, and its gradient and the Fletcher
+  // check are taken relative to H and totE, which belong to dmat. If dmat
+  // is not the density of these orbitals (after a damped iteration, or a
+  // guess density), return their density first; the step follows on the
+  // next call, from a consistent starting point.
+  SpinDensity dmat_mos = DensityMatrix(MOs_alpha, MOs_beta);
+  const double mismatch =
+      std::max((dmat_mos.alpha - dmat.alpha).cwiseAbs().maxCoeff(),
+               (dmat_mos.beta - dmat.beta).cwiseAbs().maxCoeff());
+  if (mismatch > kDensityMismatchTolerance) {
+    XTP_LOG(Log::warning, *log_)
+        << TimeStamp()
+        << " Density differs from that of the current orbitals (max "
+           "deviation "
+        << mismatch << "); returning the orbital density first" << std::flush;
+    usedmixing_ = false;
+    return dmat_mos;
+  }
+
+  direct_min_pre_energy_ = totE;
+  direct_min_pre_MOs_alpha_ = MOs_alpha.eigenvectors();
+  direct_min_pre_MOs_beta_ = MOs_beta.eigenvectors();
+  direct_min_pre_MOs_alpha_energies_ = MOs_alpha.eigenvalues();
+  direct_min_pre_MOs_beta_energies_ = MOs_beta.eigenvalues();
+  direct_min_pre_H_ = H;
+
+  Eigen::MatrixXd C_new_alpha;
+  Eigen::MatrixXd C_new_beta;
+  // without the linear term (diagonal path) a rejection shrinks by 0.7
+  direct_min_linear_ = 0.0;
+  direct_min_step_norm_ = 0.0;
+  if (coupled_fock_builder_ || orbital_hessian_) {
+    std::tie(C_new_alpha, C_new_beta) = CoupledAugmentedHessianStep(
+        H.alpha, MOs_alpha, nocclevels_alpha_, H.beta, MOs_beta,
+        nocclevels_beta_, coupled_fock_builder_, trust_.Radius(),
+        direct_min_predicted_change_);
+    direct_min_linear_ = last_step_linear_;
+    direct_min_step_norm_ = last_step_norm_;
+  } else {
+    // no Fock builder (e.g. the atomic UKS guess): diagonal Hessian, one
+    // channel at a time
+    double predicted_alpha = 0.0;
+    double predicted_beta = 0.0;
+    C_new_alpha = DirectMinimizationRotation(
+        H.alpha, MOs_alpha, nocclevels_alpha_, predicted_alpha);
+    C_new_beta = DirectMinimizationRotation(H.beta, MOs_beta, nocclevels_beta_,
+                                            predicted_beta);
+    direct_min_predicted_change_ = predicted_alpha + predicted_beta;
+  }
+  direct_min_pending_ = true;
+
+  MOs_alpha.eigenvectors() = C_new_alpha;
+  MOs_beta.eigenvectors() = C_new_beta;
+  // diagonal of the old Fock matrix in the rotated orbitals: for the
+  // preconditioner and the gap checks until the next diagonalisation
+  MOs_alpha.eigenvalues() =
+      (C_new_alpha.transpose() * H.alpha * C_new_alpha).diagonal();
+  MOs_beta.eigenvalues() =
+      (C_new_beta.transpose() * H.beta * C_new_beta).diagonal();
+  usedmixing_ = false;
+  return DensityMatrix(MOs_alpha, MOs_beta);
 }
 
 double UKSConvergenceAcc::getDeltaE() const {
@@ -254,7 +776,9 @@ double UKSConvergenceAcc::getDeltaE() const {
 }
 
 bool UKSConvergenceAcc::isConverged() const {
-  return (getDeltaE() < opt_alpha_.Econverged &&
+  // not on the call that undid a rejected second-order step (see
+  // ConvergenceAcc::isConverged)
+  return (!last_rejected_ && getDeltaE() < opt_alpha_.Econverged &&
           diiserror_ < opt_alpha_.error_converged);
 }
 

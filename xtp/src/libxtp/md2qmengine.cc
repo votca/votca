@@ -77,6 +77,17 @@ Index Md2QmEngine::DetermineAtomNumOffset(
     IDs.push_back(bead->getId());
   }
   std::sort(IDs.begin(), IDs.end());
+
+  if (atom_ids_map.empty()) {
+    throw std::runtime_error("Molecule " + mol->getName() +
+                             " is not defined in the mapping file.");
+  }
+  if (atom_ids_map.size() != IDs.size()) {
+    throw std::runtime_error(
+        "Molecule " + mol->getName() + " has " + std::to_string(IDs.size()) +
+        " atoms in the MD topology but " + std::to_string(atom_ids_map.size()) +
+        " in the mapping file.");
+  }
   Index offset = IDs[0] - atom_ids_map[0];
   for (Index i = 1; i < Index(IDs.size()); i++) {
     if (IDs[i] - atom_ids_map[i] != offset) {
@@ -156,6 +167,10 @@ Topology Md2QmEngine::map(const csg::Topology& top) const {
       // get the name of this segment and add to segnames vector
       std::string segname = seg->get("name").as<std::string>();
       segnames.push_back(segname);
+      if (votca::Log::verbose()) {
+        std::cout << "... ... processing mapping information for segment "
+                  << segname << std::endl;
+      }
       std::string fragkey = "fragments.fragment";
       // get all fragement mapping info
       std::vector<tools::Property*> fragments = seg->Select(fragkey);
@@ -193,14 +208,52 @@ Topology Md2QmEngine::map(const csg::Topology& top) const {
     }
     std::sort(atomids.begin(), atomids.end());
     MolToAtomIds[molname] = atomids;
+    if (votca::Log::verbose()) {
+      std::cout << "... molecule " << molname << " has " << segnames.size()
+                << " segment(s)" << std::endl;
+    }
     SegsinMol[molname] = segnames;
   }
+
+  // Lookup bead ID -> IDs of directly bonded beads, built from the bonded
+  // interactions of the MD topology (purely geometric, independent of the
+  // segment/fragment mapping). Only 2-bead interactions (bonds) are used;
+  // angles and dihedrals are skipped.
+  std::map<Index, std::vector<Index>> bead_bonded_partners;
+  for (csg::Interaction* interaction : top.BondedInteractions()) {
+    if (interaction->BeadCount() != 2) {
+      continue;
+    }
+    Index id1 = interaction->getBeadId(0);
+    Index id2 = interaction->getBeadId(1);
+    bead_bonded_partners[id1].push_back(id2);
+    bead_bonded_partners[id2].push_back(id1);
+  }
+
+  // Always printed (not only in verbose mode): without bonds no external
+  // bonds can be detected below, so the H-saturation of cut segment
+  // boundaries in IPodCoupling::EvalJob (see transport_theory.rst,
+  // "H-Saturation of Cut Segment Boundaries") silently leaves dangling
+  // valences. This happened e.g. with GMXTopologyReader before it read bonds.
+  if (bead_bonded_partners.empty()) {
+    std::cout
+        << "\nWARNING: the MD topology contains no bonds (no 2-bead bonded "
+           "interactions found); the topology reader may only provide atom "
+           "positions. External bonds at cut segment boundaries cannot be "
+           "detected, so automatic H-saturation (e.g. in ipodcoupling) will "
+           "do nothing. Use a topology file/reader that provides bonds, or "
+           "xtp_map --guess-bonds."
+        << std::endl;
+  }
+
+  std::vector<Index> atoms_with_several_external_bonds;
 
   // go through all molecules in MD topology
   for (const csg::Molecule& mol : top.Molecules()) {
 
     // lookup all segment *names* in this molecule
     const std::vector<std::string> segnames = SegsinMol[mol.getName()];
+
     std::vector<Segment>& topology_segments = xtptop.Segments();
     Index IdOffset = DetermineAtomNumOffset(&mol, MolToAtomIds[mol.getName()]);
 
@@ -223,11 +276,107 @@ Topology Md2QmEngine::map(const csg::Topology& top) const {
         if (segname == MolToSegMap[mol.getName()][bead->getId() - IdOffset]) {
           Atom atom(bead->getResnr(), bead->getName(), bead->getId(),
                     bead->getPos() * tools::conv::nm2bohr, bead->getType());
+
+          // A bonded partner in a different segment (or in no segment,
+          // e.g. an unmapped atom) marks a bond crossing the segment
+          // boundary. Its direction is stored on the atom (in MD
+          // orientation; SegmentMapper rotates it with the QM template)
+          // for later H-saturation. Only the first such partner is stored;
+          // atoms with more are counted and reported below.
+          auto it = bead_bonded_partners.find(bead->getId());
+          if (it != bead_bonded_partners.end()) {
+            Index n_external = 0;
+            for (Index partner_id : it->second) {
+              const csg::Bead* partner_bead = top.getBead(partner_id);
+              // MoleculeByIndex() is not const, so the partner's molecule
+              // is looked up by matching getMoleculeId() against
+              // Molecule::getId(), the same ID used for AddMoleculeId above.
+              const csg::Molecule* partner_mol = nullptr;
+              for (const csg::Molecule& candidate : top.Molecules()) {
+                if (candidate.getId() == partner_bead->getMoleculeId()) {
+                  partner_mol = &candidate;
+                  break;
+                }
+              }
+              if (partner_mol == nullptr) {
+                continue;
+              }
+              Index partner_offset = DetermineAtomNumOffset(
+                  partner_mol, MolToAtomIds[partner_mol->getName()]);
+              std::string partner_segname =
+                  MolToSegMap[partner_mol->getName()]
+                             [partner_bead->getId() - partner_offset];
+              if (partner_segname != segname) {
+                if (n_external == 0) {
+                  // Minimum image: the bond may cross the box boundary.
+                  Eigen::Vector3d direction =
+                      top.BCShortestConnection(bead->getPos(),
+                                               partner_bead->getPos()) *
+                      tools::conv::nm2bohr;
+                  atom.setExternalBondDirection(direction,
+                                                partner_bead->getId());
+                }
+                n_external++;
+              }
+            }
+            if (n_external > 1) {
+              atoms_with_several_external_bonds.push_back(bead->getId());
+            }
+          }
+
+          // Store all bonded partners (not only external ones); the
+          // fragment relaxation in FragmentSaturator needs the full internal
+          // connectivity (see Atom::getBondedPartnerIds). These are MD-level
+          // IDs, translated to QM-level IDs in SegmentMapper.
+          if (it != bead_bonded_partners.end()) {
+            for (Index partner_id : it->second) {
+              atom.AddBondedPartner(partner_id);
+            }
+          }
+
           this_segment.push_back(atom);
         }
       }
       // add segment to topology
       topology_segments.push_back(this_segment);
+    }
+  }
+
+  if (!atoms_with_several_external_bonds.empty()) {
+    std::cout << "\nWARNING: " << atoms_with_several_external_bonds.size()
+              << " atom(s) have bonds into more than one other segment (first: "
+                 "MD atom "
+              << atoms_with_several_external_bonds.front()
+              << "). Only one external bond per atom is stored, so "
+                 "H-saturation of cut segment boundaries (e.g. ipodcoupling) "
+                 "and the search for linking segments use only that one. "
+                 "Choose segment boundaries that cut at most one bond per "
+                 "atom.\n"
+              << std::endl;
+  }
+
+  // Second pass: resolve the MD atom ID of each external-bond partner
+  // (getExternalBondPartnerAtomId(), transient) to the ID of the segment it
+  // belongs to (getExternalBondPartnerSegmentId(), persisted). This cannot
+  // be done in the loop above, since later segments do not exist yet there.
+  // The segment ID identifies which segment a bond crosses into, e.g. to
+  // decide whether the bond is satisfied within an assembled supermolecule.
+  std::map<Index, Index> md_atom_id_to_segment_id;
+  for (const Segment& seg : xtptop.Segments()) {
+    for (const Atom& segatom : seg) {
+      md_atom_id_to_segment_id[segatom.getId()] = seg.getId();
+    }
+  }
+  for (Segment& seg : xtptop.Segments()) {
+    for (Atom& segatom : seg) {
+      if (!segatom.hasExternalBond()) {
+        continue;
+      }
+      auto it =
+          md_atom_id_to_segment_id.find(segatom.getExternalBondPartnerAtomId());
+      if (it != md_atom_id_to_segment_id.end()) {
+        segatom.setExternalBondPartnerSegmentId(it->second);
+      }
     }
   }
 

@@ -22,7 +22,9 @@
 #ifndef VOTCA_XTP_QMPACKAGE_H
 #define VOTCA_XTP_QMPACKAGE_H
 
+// Standard includes
 #include <memory>
+
 // VOTCA includes
 #include <votca/tools/property.h>
 
@@ -32,11 +34,14 @@
 #include "logger.h"
 #include "staticsite.h"
 #include "votca/xtp/orbreorder.h"
+#include "vxc_grid.h"
 
 namespace votca {
 namespace xtp {
 
 class Orbitals;
+
+struct DFTSetupCache;
 
 class QMPackage {
  public:
@@ -70,6 +75,12 @@ class QMPackage {
     WriteChargeOption();
   }
 
+  /// the external sites given to the package (AddRegion), e.g. for gradient
+  /// terms computed outside the package
+  const std::vector<std::unique_ptr<StaticSite> >& getExternalSites() const {
+    return externalsites_;
+  }
+
   void setRunDir(const std::string& run_dir) { run_dir_ = run_dir; }
 
   void setInputFileName(const std::string& input_file_name) {
@@ -101,10 +112,45 @@ class QMPackage {
 
   std::string getMOFile() const { return mo_file_name_; };
 
+  void setEwaldgrid(const Vxc_Grid& ewaldgrid) {
+    ewaldgrid_ = ewaldgrid;
+    has_ewaldgrid_ = true;
+  };
+
+  // sum_A Z_A phi(R_A): the nuclei's share of the periodic background's
+  // potential. The grid above carries only what the electron density
+  // feels, so without this the nuclei sit in vacuum while the electrons
+  // do not -- which for a charged region is a large, silent error.
+  void setEwaldNuclearEnergy(double energy) {
+    ewald_nuclear_energy_ = energy;
+    has_ewald_nuclear_energy_ = true;
+  }
+
+  // d/dR_A of sum_B Z_B phi(R_B) (natoms x 3), for the forces
+  void setEwaldNuclearGradient(const Eigen::MatrixXd& gradient) {
+    ewald_nuclear_gradient_ = gradient;
+  }
+
+  // Start the SCF from the orbitals handed to WriteInputFile instead of the
+  // configured guess (QM/MM iterations after the first). Packages that cannot
+  // do this ignore it.
+  void setWarmStart(bool warm_start) { warm_start_ = warm_start; }
+
+  /// Setup that does not change between runs on the same molecule (RI
+  /// integrals, Ewald potential matrix), kept by the caller across runs.
+  /// Only packages with such setup (xtp) use it.
+  virtual void setSetupCache(std::shared_ptr<DFTSetupCache>) {}
+
+  /// Lower bounds for the SCF convergence thresholds (energy in Hartree,
+  /// DIIS error) of the next run; the configured thresholds apply where they
+  /// are looser. Used by QM/MM, whose outer loop does not need the inner SCF
+  /// converged further than it resolves itself. Only xtp uses it.
+  virtual void setSCFToleranceFloor(double, double) {}
+
  protected:
   virtual void ParseSpecificOptions(const tools::Property& options) = 0;
   struct MinimalMMCharge {
-    MinimalMMCharge(const Eigen::Vector3d& pos, double q) : pos_(pos), q_(q) {};
+    MinimalMMCharge(const Eigen::Vector3d& pos, double q) : pos_(pos), q_(q){};
     Eigen::Vector3d pos_;
     double q_;
   };
@@ -142,6 +188,13 @@ class QMPackage {
   Logger* pLog_;
 
   std::vector<std::unique_ptr<StaticSite> > externalsites_;
+
+  Vxc_Grid ewaldgrid_;
+  bool has_ewaldgrid_ = false;
+  double ewald_nuclear_energy_ = 0.0;
+  bool has_ewald_nuclear_energy_ = false;
+  Eigen::MatrixXd ewald_nuclear_gradient_;
+  bool warm_start_ = false;
 };
 
 }  // namespace xtp

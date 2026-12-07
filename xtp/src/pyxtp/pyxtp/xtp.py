@@ -1,4 +1,5 @@
 import os
+import shutil
 import numpy as np
 from typing import Dict, Union, List , Optional, Tuple
 import h5py
@@ -9,7 +10,7 @@ from ase.calculators.calculator import Calculator, equal, PropertyNotImplemented
 from .capture_standard_output import capture_standard_output
 from pyxtp_binds import xtp_binds
 from .options import Options
-from .utils import BOHR2ANG
+from .utils import BOHR2ANG, H2EV
 
 Pathlike = Union[Path, str]
 
@@ -27,13 +28,17 @@ def numeric_force_xtp(atoms, a, i, d=0.001, opt_forces: dict = None):
     p = p0.copy()
     p[a, i] += d
     atoms.set_positions(p, apply_constraint=False)
-    eplus = atoms._calc.get_total_energy(name=name, level=level, dynamic=dynamic)
+    # pass the atoms: the calculator keeps a copy of the positions it was
+    # attached with, so the displacement is only seen through them
+    eplus = atoms._calc.get_total_energy(name=name, level=level,
+                                         dynamic=dynamic, atoms=atoms)
 
     atoms._calc.reset_results()
 
     p[a, i] -= 2 * d
     atoms.set_positions(p, apply_constraint=False)
-    eminus = atoms._calc.get_total_energy(name=name, level=level, dynamic=dynamic)
+    eminus = atoms._calc.get_total_energy(name=name, level=level,
+                                          dynamic=dynamic, atoms=atoms)
     atoms.set_positions(p0, apply_constraint=False)
     return (eminus - eplus) / (2 * d)
 
@@ -52,6 +57,8 @@ class xtp(Calculator):
                  nthreads=1,
                  options=None,
                  directory='./',
+                 excited_state: Optional[str] = None,
+                 follow_root: bool = False,
                  **kwargs):
 
         Calculator.__init__(self, restart=restart, label=label, atoms=atoms,
@@ -65,10 +72,26 @@ class xtp(Calculator):
         self.set(**kwargs)
         self.select_force()
 
+        # BSE state (e.g. "s1", "t1") whose total energy and analytic forces
+        # are returned as 'energy' and 'forces' (TDA, closed shell, fixed
+        # QP corrections; see dftgwbse.excited_state_forces). None: ground
+        # state.
+        self.excited_state = None
+        if excited_state is not None:
+            self.excited_state = self._parse_state(excited_state)
+        # root following (dftgwbse.excited_state_forces_follow): from the
+        # second geometry on, energy and forces belong to the state with the
+        # largest exciton overlap with the state of the previous geometry
+        # (kept in self.root_reference); self.tracked_state is that state
+        self.follow_root = follow_root
+        self.root_reference = None
+        self.tracked_state = self.excited_state
+
         self.nthreads = nthreads
 
         self.has_data = False
         self.has_forces = False
+        self.has_dft_forces = False
 
         self.hdf5_filename = None
         self.logfile = 'dftgwbse.log'
@@ -121,8 +144,8 @@ class xtp(Calculator):
                     split_key = key.split('/')
                     element = self.options
                     for k in split_key[:-1]:
-                        element = element.__getattr__(k)
-                    element.__setattr__(split_key[-1], value)
+                        element = getattr(element, k)
+                    setattr(element, split_key[-1], value)
             else:
                 print(f'Option {key} not available in xtp')
 
@@ -147,18 +170,24 @@ class xtp(Calculator):
 
 
     def set_atoms(self, atoms: Atoms):
-        """Set atomic positions
+        """Set the atoms (ASE calls this when the calculator is attached).
 
-        Args:
-            atoms (Atoms): atoms in ASE format
+        Results of other positions are dropped, and a copy of atoms is
+        kept, so later changes of the atoms are detected.
         """
-        self.atoms = atoms
+        if self.atoms is not None and self.check_state(atoms):
+            self.reset()
+        self.atoms = atoms.copy()
 
     def reset(self):
         """Clear all information from old calculation."""
 
         self.atoms = None
         self.reset_results()
+        # the stored data belongs to the old geometry: without this,
+        # _try_analytic_forces would return the forces of the previous
+        # geometry after ASE reset the calculator for new positions
+        self.has_data = False
 
     def reset_results(self):
         """Clear all the results of previous calculations but keep atoms data
@@ -166,6 +195,7 @@ class xtp(Calculator):
         self.results = {}
         self.select_force()
         self.has_forces = False
+        self.has_dft_forces = False
         self.has_data = False
 
 
@@ -185,7 +215,8 @@ class xtp(Calculator):
             self.calculate_energies(atoms=atoms)
 
         if 'forces' in properties:
-            self.calculate_numerical_forces('energy')
+            if not self._try_analytic_forces(atoms=atoms):
+                self.calculate_numerical_forces(atoms=atoms)
 
     def calculate_energies(self, atoms: Atoms = None) -> None:
         """Compute all the energies of the dft+gw+bse pipeline
@@ -207,6 +238,20 @@ class xtp(Calculator):
         input_filename = 'dftgwbse.xml'
         self.atoms.write(xyz_filename)
         self.options.job_name = xyzname
+        if self.excited_state is not None:
+            self.options.excited_state_forces = self.excited_state
+            self.options.dftpackage.xtpdft.compute_forces = 'true'
+            # the energy must be the one whose gradient is computed: the
+            # default Davidson residual (1e-4) leaves the eigenvalue off by
+            # up to ~1e-5 Ha for full BSE, enough to confuse an optimizer's
+            # energy checks near convergence
+            if self.options.gwbse.bse.davidson.tolerance in ('', 'loose',
+                                                             'normal'):
+                self.options.gwbse.bse.davidson.tolerance = 'strict'
+            follow = ''
+            if self.follow_root and self.root_reference is not None:
+                follow = Path(self.root_reference).absolute().as_posix()
+            self.options.excited_state_forces_follow = follow
         self.options._write_xml(input_filename)
 
         # Runs VOTCA and moves results a job folder, if requested
@@ -230,6 +275,12 @@ class xtp(Calculator):
 
         # Reads energies from an existing HDF5 orb file
         self.read_hdf5_data(self.hdf5_filename)
+
+        if self.follow_root and self.excited_forces_state is not None:
+            # reference for the next geometry
+            self.root_reference = os.path.join(
+                self.directory, f'{xyzname}_root_reference.orb')
+            shutil.copyfile(self.hdf5_filename, self.root_reference)
 
     @classmethod
     def read_atoms(cls, filename: Pathlike, label = None, **kwargs) -> Atoms:
@@ -277,19 +328,96 @@ class xtp(Calculator):
 
             self.has_xyz = True
 
+            # UNITS: every quantity read directly from the orb (HDF5) file
+            # below is stored in atomic units (Hartree for energies,
+            # Hartree/Bohr for forces) -- XTP's native convention,
+            # confirmed directly against the C++ source (no unit
+            # conversion happens anywhere in DFTEngine::ComputeAndStoreForces
+            # (UKS) or Orbitals::setForces()/WriteToCpt). ASE's own
+            # documented convention (https://wiki.fysik.dtu.dk/ase/ase/units.html;
+            # explicitly for energy+forces together:
+            # https://ase-lib.org/examples_generated/gettingstarted/01-atoms-and-calculators.html)
+            # is eV for energy and eV/Angstrom for forces -- confirmed
+            # directly, this was NOT previously applied anywhere in this
+            # file (H2EV was defined in utils.py but never imported here),
+            # so every energy-like quantity below was silently off by a
+            # factor of H2EV (~27.211) relative to what ASE (and any
+            # optimizer built on it) expects. Fixed by converting once,
+            # here, at the point of reading -- everything downstream
+            # (get_dft_energy, get_ks_total_energy, etc., and the entire
+            # numerical-forces path via numeric_force_xtp, which just
+            # differentiates whatever get_total_energy returns) is
+            # consistent automatically, with no further changes needed.
             self.homo = int(orb.attrs['occupied_levels'][0]) - 1
-            self.DFTenergy = float(orb.attrs['qm_energy'][0])
-            self.qp_energies = read_flatten_array(orb, 'QPpert_energies')
+            self.DFTenergy = H2EV * float(orb.attrs['qm_energy'][0])
+            self.qp_energies = H2EV * read_flatten_array(orb, 'QPpert_energies')
             self.qp_energies_diag, self.ks_energies, self.bse_singlet_energies, self.bse_triplet_energies = [
-                read_flatten_array(orb, x, 'eigenvalues') for x in ('QPdiag', 'mos', 'BSE_singlet', 'BSE_triplet')]
+                H2EV * read_flatten_array(orb, x, 'eigenvalues') for x in ('QPdiag', 'mos', 'BSE_singlet', 'BSE_triplet')]
 
             self.bse_singlet_energies_dynamic, self.bse_triplet_energies_dynamic = [
-                read_flatten_array(orb, f"BSE_{x}_dynamic") for x in ("singlet", "triplet")]
+                H2EV * read_flatten_array(orb, f"BSE_{x}_dynamic") for x in ("singlet", "triplet")]
             self.qpmin = int(orb.attrs['qpmin'][0])
             self.qpmax = int(orb.attrs['qpmax'][0])
             td = orb['transition_dipoles']
             self.transition_dipoles = np.array(
                 [td[dset][()] for dset in td.keys()])
+
+            # Analytic ground-state DFT forces, if the run was configured
+            # with <compute_forces>true</compute_forces> under xtpdft --
+            # see DFTEngine::ComputeAndStoreForces(UKS) and
+            # Orbitals::setForces()/hasForces() on the C++ side. Stored on
+            # disk in Hartree/Bohr (atomic units); NOT present at all
+            # (dataset missing) if compute_forces was left at its default
+            # (false), and can also be an empty (0-row) dataset if
+            # Orbitals::hasForces() was false when written (e.g. a
+            # hybrid-functional or non-RI UKS run, which
+            # ComputeAndStoreForcesUKS/ComputeAndStoreForces skip with a
+            # logged warning rather than silently storing something
+            # wrong) -- both cases are treated as "no analytic forces
+            # available" here, falling back to the existing numerical
+            # path.
+            if 'forces' in orb:
+                dft_forces_bohr = orb['forces'][()]
+                self.has_dft_forces = dft_forces_bohr.shape[0] > 0
+                if self.has_dft_forces:
+                    # Hartree/Bohr -> eV/Angstrom, matching ASE's
+                    # documented convention exactly (same references as
+                    # above). The numerical-forces path (calculate_numerical_forces/
+                    # numeric_force_xtp) now also returns eV/Angstrom
+                    # automatically, since it differentiates
+                    # get_total_energy's output (now in eV) w.r.t. ASE
+                    # positions (already in Angstrom) directly -- so
+                    # both forces paths agree on units with no special-
+                    # casing needed to switch between them.
+                    self.dft_forces = H2EV * dft_forces_bohr / BOHR2ANG
+            else:
+                self.has_dft_forces = False
+
+            # analytic forces of one BSE state (dftgwbse.excited_state_forces),
+            # Hartree/Bohr -> eV/Angstrom as above
+            self.excited_forces = None
+            self.excited_forces_state = None
+            if 'excited_state_forces' in orb:
+                self.excited_forces = (
+                    H2EV * orb['excited_state_forces'][()] / BOHR2ANG)
+                # strings are stored as attributes
+                state = orb.attrs['excited_state_forces_state']
+                if isinstance(state, np.ndarray):
+                    state = state.flatten()[0]
+                if isinstance(state, bytes):
+                    state = state.decode()
+                self.excited_forces_state = str(state)
+
+            # forces on the external sites (mpsfile), frozen moments,
+            # Hartree/Bohr -> eV/Angstrom; one row per site of the mps file
+            self.site_forces = None
+            self.excited_site_forces = None
+            if 'site_forces' in orb and orb['site_forces'].shape[0] > 0:
+                self.site_forces = H2EV * orb['site_forces'][()] / BOHR2ANG
+            if 'excited_state_site_forces' in orb and \
+                    orb['excited_state_site_forces'].shape[0] > 0:
+                self.excited_site_forces = (
+                    H2EV * orb['excited_state_site_forces'][()] / BOHR2ANG)
 
             self.has_data = True
 
@@ -303,6 +431,50 @@ class xtp(Calculator):
             'transition_dipoles': self.transition_dipoles,
             'qp_pert': self.qp_energies,
         }
+        if self.excited_state is not None:
+            if self.follow_root and self.excited_forces_state is not None:
+                self.tracked_state = self.excited_forces_state
+            self.results['energy'] = self.get_excited_state_total_energy()
+            if self.excited_forces is not None and \
+                    self.excited_forces_state == self.tracked_state:
+                self.results['forces'] = self.excited_forces
+                self.has_forces = True
+        if self.excited_state is not None:
+            if self.excited_site_forces is not None:
+                self.results['site_forces'] = self.excited_site_forces
+        elif self.site_forces is not None:
+            self.results['site_forces'] = self.site_forces
+
+    @staticmethod
+    def _parse_state(state: str) -> str:
+        """Normalize a BSE state label such as 'S1' to 's1'."""
+        label = state.strip().lower()
+        if len(label) < 2 or label[0] not in 'st' or not label[1:].isdigit() \
+                or int(label[1:]) < 1:
+            raise ValueError(
+                f"excited_state must be a singlet or triplet BSE state such as "
+                f"'s1' or 't1', got '{state}'")
+        return label
+
+    def get_excited_state_total_energy(self) -> float:
+        """Return the total energy (eV) of the selected BSE state.
+
+        The state is excited_state, or the state followed from it with
+        follow_root; the energy is the DFT total energy plus the (static)
+        BSE excitation energy.
+        """
+        self.check_data()
+        state = self.tracked_state
+        level = int(state[1:]) - 1
+        if state[0] == 's':
+            energies = self.bse_singlet_energies
+        else:
+            energies = self.bse_triplet_energies
+        if level >= len(energies):
+            raise RuntimeError(
+                f"BSE state {state} was not computed "
+                f"(gwbse.bse.exctotal)")
+        return self.DFTenergy + energies[level]
 
 
     def get_total_energy(self, name: str = 'energy', level: int = 0, dynamic: bool = False,
@@ -345,7 +517,7 @@ class xtp(Calculator):
         if name not in self.results:
             if not allow_calculation:
                 return None
-            self.calculate(properties=[name])
+            self.calculate(atoms=atoms, properties=[name])
 
         if name  == 'energy':
             return self.get_dft_energy()
@@ -521,10 +693,75 @@ class xtp(Calculator):
             energy = self.bse_singlet_energies_dynamic
         else:
             energy = self.bse_singlet_energies
+        # Oscillator strength is dimensionless and has no ASE-unit-
+        # convention obligation at all -- but the standard formula
+        # f = (2/3)*deltaE*|mu|^2 is only correct when deltaE is in
+        # Hartree and mu (self.transition_dipoles) is in atomic units
+        # (e*Bohr) TOGETHER. self.bse_singlet_energies(_dynamic) is now
+        # in eV (converted in read_hdf5_data, for ASE's benefit) while
+        # transition_dipoles is untouched atomic-unit data -- so convert
+        # back to Hartree here, locally, just for this formula.
+        energy_hartree = energy / H2EV
         osc = [(2. / 3.) * e * (t ** 2).sum()
-               for e, t in zip(energy, self.transition_dipoles)]
+               for e, t in zip(energy_hartree, self.transition_dipoles)]
 
         return energy, np.array(osc)
+
+    def _try_analytic_forces(self, atoms: Atoms = None) -> bool:
+        """Use the analytic ground-state DFT forces already stored in the
+        orb (HDF5) file, if applicable and available, storing them into
+        self.results['forces'] exactly like calculate_numerical_forces
+        does. Returns True if analytic forces were used (nothing further
+        to do), False if the caller should fall back to the existing
+        numerical finite-difference path.
+
+        Only applies to ground-state DFT forces (self.option_forces
+        ['energy'] == 'energy') -- excited-state properties
+        (singlets/triplets/ks/qp/qp_pert) have no analytic gradient on
+        the C++ side at all and always return False here, falling
+        through to the existing numerical path unconditionally, exactly
+        as before this method existed.
+        """
+        if self.excited_state is None and self.option_forces['energy'] != 'energy':
+            return False
+
+        if atoms is None:
+            atoms = self.atoms
+
+        # Same state-change detection get_total_energy already uses --
+        # avoids returning stale forces (or a stale has_data=True) if
+        # atoms moved since the last computation without going through
+        # calculate() first.
+        if self.has_data and self.check_state(atoms):
+            self.reset()
+
+        if not self.has_data:
+            # Ensure a converged SCF (and therefore an up to date orb/
+            # HDF5 file) exists at the CURRENT geometry before checking
+            # for analytic forces. Only reached when nothing has been
+            # computed yet for these atoms -- if energies were already
+            # computed (e.g. because 'energy' was requested alongside
+            # 'forces', the common case for an ASE optimizer),
+            # self.has_data is already true and this is skipped, so the
+            # purely-numerical path never pays for an extra SCF run it
+            # doesn't need.
+            self.calculate_energies(atoms=atoms)
+
+        if self.excited_state is not None:
+            if self.excited_forces is None or \
+                    self.excited_forces_state != self.tracked_state:
+                raise RuntimeError(
+                    f"No analytic forces for {self.tracked_state} in "
+                    f"{self.hdf5_filename}")
+            self.results['forces'] = self.excited_forces
+            self.has_forces = True
+            return True
+
+        if self.has_dft_forces:
+            self.results['forces'] = self.dft_forces
+            self.has_forces = True
+            return True
+        return False
 
     def select_force(self, energy: str = 'energy', level: int = 0, dynamic: bool = False):
         """Set up which energy term and energy level we want to compute the forces on
@@ -558,7 +795,17 @@ class xtp(Calculator):
                 new_atoms.calc = xtp(options=self.options, nthreads=self.nthreads)
                 _force.append(numeric_force_xtp(new_atoms, a, i, eps, self.option_forces))
             forces.append(_force)
-        self.results['forces'] = np.array(forces) #* Hartree / Bohr ?
+        # UNITS: eV/Angstrom automatically, with no conversion needed at
+        # this point -- d (eps) is already in Angstrom (ASE's own
+        # position units, applied directly to atoms.get_positions()
+        # above), and numeric_force_xtp's own energy differences are now
+        # in eV too (get_total_energy -> get_dft_energy/get_ks_total_energy/
+        # etc., all of which read from read_hdf5_data's H2EV-converted
+        # attributes). This was previously Hartree/Angstrom (H2EV was
+        # never applied anywhere in this file) -- fixed at the source in
+        # read_hdf5_data, not here, so nothing in this function needed
+        # to change to get the right units.
+        self.results['forces'] = np.array(forces)
         self.has_forces = True
         return self.results['forces']
 
@@ -573,10 +820,31 @@ class xtp(Calculator):
         Returns:
             np.ndarray: atomic forces
         """
+        # results of another geometry (Atoms.get_forces passes the current
+        # atoms; ASE optimizers move them between calls)
+        if atoms is not None and self.atoms is not None and \
+                self.check_state(atoms):
+            self.reset()
         if self.check_forces():
             return self.results['forces']
-        else:
-            return self.calculate_numerical_forces(atoms=atoms)
+        if self._try_analytic_forces(atoms=atoms):
+            return self.results['forces']
+        return self.calculate_numerical_forces(eps=eps, atoms=atoms)
+
+    def get_site_forces(self, atoms: Atoms = None) -> np.ndarray:
+        """Return the forces on the external sites (eV/Angstrom).
+
+        With an mps file (option mpsfile) the analytic forces include the
+        interaction with these sites at frozen moments; the forces on the
+        sites (one row per site of the mps file) belong to the same state
+        as get_forces: the excited state if excited_state is set, else the
+        ground state (needs dftpackage.xtpdft.compute_forces).
+        """
+        self.get_forces(atoms)
+        if 'site_forces' not in self.results:
+            raise RuntimeError('no forces on external sites: set mpsfile '
+                               'and use analytic forces')
+        return self.results['site_forces']
 
     def read_forces_from_logfile(self, logfile: Pathlike) -> None:
         """Read Forces from VOTCA logfile

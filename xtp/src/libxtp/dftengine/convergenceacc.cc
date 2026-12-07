@@ -17,8 +17,12 @@
  *
  */
 
+#include <algorithm>
+
 // Local VOTCA includes
+#include "votca/xtp/citations.h"
 #include "votca/xtp/convergenceacc.h"
+#include "votca/xtp/screening_kernels.h"
 
 namespace votca {
 namespace xtp {
@@ -36,13 +40,48 @@ namespace xtp {
 // matrices are diagonalized in the orthogonal AO basis X^T F X.
 void ConvergenceAcc::setOverlap(AOOverlap& S, double etol) {
   S_ = &S;
-  Sminusahalf = S.Pseudo_InvSqrt(etol);
+  // Own eigendecomposition rather than AOOverlap::Pseudo_InvSqrt: the
+  // removed directions are needed as well, see removed_projector_.
+  const SymmetricEigenSystem es = SymmetricEigen(S.Matrix());
+  const Eigen::VectorXd& s_eig = es.values;
+  Eigen::VectorXd inv_sqrt = Eigen::VectorXd::Zero(s_eig.size());
+  Index removed = 0;
+  for (Index i = 0; i < s_eig.size(); ++i) {
+    if (s_eig(i) < etol) {
+      ++removed;
+    } else {
+      inv_sqrt(i) = 1.0 / std::sqrt(s_eig(i));
+    }
+  }
+  Sminusahalf = es.vectors * inv_sqrt.asDiagonal() * es.vectors.transpose();
+  removed_projector_.resize(0, 0);
+  if (removed > 0) {
+    // In SolveFockmatrix, H_ortho = X^T H X vanishes on these directions,
+    // so they would come out as eigenvalue-0 "orbitals" in the middle of
+    // the spectrum. Shifting them far up keeps them out of the occupied
+    // and low virtual space.
+    const Eigen::MatrixXd U = es.vectors.leftCols(removed);
+    removed_projector_ = U * U.transpose();
+  }
   XTP_LOG(Log::error, *log_)
-      << TimeStamp() << " Smallest value of AOOverlap matrix is "
-      << S_->SmallestEigenValue() << std::flush;
+      << TimeStamp() << " Smallest value of AOOverlap matrix is " << s_eig(0)
+      << std::flush;
   XTP_LOG(Log::error, *log_)
-      << TimeStamp() << " Removed " << S_->Removedfunctions()
-      << " basisfunction from inverse overlap matrix" << std::flush;
+      << TimeStamp() << " Removed " << removed
+      << " basisfunction from inverse overlap matrix (threshold " << etol << ")"
+      << std::flush;
+  if (removed > 0) {
+    XTP_LOG(Log::error, *log_)
+        << TimeStamp() << " The " << removed
+        << " removed direction(s) appear as zero orbitals at +" << kRemovedShift
+        << " Hartree." << std::flush;
+  } else if (s_eig(0) < 1e3 * etol) {
+    XTP_LOG(Log::error, *log_)
+        << TimeStamp()
+        << " WARNING: the overlap matrix is nearly singular; if the SCF is "
+           "unstable, raise xtpdft.overlap_tolerance above "
+        << s_eig(0) << "." << std::flush;
+  }
   return;
 }
 
@@ -60,59 +99,164 @@ void ConvergenceAcc::setOverlap(AOOverlap& S, double etol) {
 Eigen::MatrixXd ConvergenceAcc::Iterate(const Eigen::MatrixXd& dmat,
                                         Eigen::MatrixXd& H,
                                         tools::EigenSystem& MOs, double totE) {
-  Eigen::MatrixXd H_guess = Eigen::MatrixXd::Zero(H.rows(), H.cols());
-
-  if (int(mathist_.size()) == opt_.histlength) {
-    totE_.erase(totE_.begin() + maxerrorindex_);
-    mathist_.erase(mathist_.begin() + maxerrorindex_);
-    dmatHist_.erase(dmatHist_.begin() + maxerrorindex_);
+  // Check the second-order step returned by the previous call, now that
+  // the energy of its density (totE) is known: Fletcher's trust-radius
+  // update. A rejected step is undone and, while second-order steps
+  // continue, repeated at once with the smaller radius from the stored
+  // Fock matrix and Davidson subspace: no Fock build, no SCF iteration and
+  // usually no Hessian products.
+  last_rejected_ = false;
+  if (trah_pending_) {
+    trah_pending_ = false;
+    const double actual = totE - trah_pre_energy_;
+    const bool accepted =
+        trust_.Update(trah_predicted_, actual, trah_linear_, trah_step_norm_);
+    XTP_LOG(Log::warning, *log_)
+        << TimeStamp() << " Second-order step check: actual dE=" << actual
+        << ", predicted dE=" << trah_predicted_ << ", r=" << trust_.LastRatio()
+        << (accepted ? " (accepted)" : " (rejected)")
+        << ", new trust radius=" << trust_.Radius() << std::flush;
+    if (!accepted) {
+      if (trust_.Radius() < kMinTrustRadius) {
+        trah_active_ = false;
+        trah_disabled_ = true;
+        XTP_LOG(Log::warning, *log_)
+            << TimeStamp() << " Trust radius below " << kMinTrustRadius
+            << " without an accepted step; leaving second-order steps for "
+               "this SCF"
+            << std::flush;
+      }
+      MOs = trah_pre_MOs_;
+      totE_.push_back(trah_pre_energy_);
+      last_rejected_ = true;
+      usedmixing_ = false;
+      if (trah_active_) {
+        const Eigen::MatrixXd H_pre = trah_pre_H_;
+        return SecondOrderStep(DensityMatrix(MOs), H_pre, MOs,
+                               trah_pre_energy_);
+      }
+      return DensityMatrix(MOs);
+    }
   }
 
   totE_.push_back(totE);
-  if (opt_.mode != KSmode::fractional && nocclevels_ > 0 &&
-      nocclevels_ < MOs.eigenvalues().size()) {
-    double gap =
-        MOs.eigenvalues()(nocclevels_) - MOs.eigenvalues()(nocclevels_ - 1);
-    if ((diiserror_ > opt_.levelshiftend && opt_.levelshift > 0.0) ||
-        gap < 1e-6) {
-      Levelshift(H, MOs.eigenvectors());
-    }
-  }
+  ++scf_iterations_;
+  // The MOs of the previous step, for the level shift.
+  const Eigen::MatrixXd MOs_old = MOs.eigenvectors();
+  const Eigen::VectorXd MOs_old_energies = MOs.eigenvalues();
+
   const Eigen::MatrixXd& S = S_->Matrix();
-  Eigen::MatrixXd errormatrix =
+  const Eigen::MatrixXd errormatrix =
       Sminusahalf.transpose() * (H * dmat * S - S * dmat * H) * Sminusahalf;
   diiserror_ = errormatrix.cwiseAbs().maxCoeff();
 
-  mathist_.push_back(H);
-  dmatHist_.push_back(dmat);
-
-  if (opt_.maxout) {
-    if (diiserror_ > maxerror_) {
-      maxerror_ = diiserror_;
-      maxerrorindex_ = mathist_.size() - 1;
-    }
-  }
-
-  diis_.Update(maxerrorindex_, errormatrix);
-  bool diis_error = false;
   XTP_LOG(Log::error, *log_)
       << TimeStamp() << " DIIs error " << getDIIsError() << std::flush;
-
   XTP_LOG(Log::error, *log_)
       << TimeStamp() << " Delta Etot " << getDeltaE() << std::flush;
 
-  if ((diiserror_ < opt_.adiis_start || diiserror_ < opt_.diis_start) &&
-      opt_.usediis && mathist_.size() > 2) {
-    Eigen::VectorXd coeffs;
-    // use ADIIs if energy has risen a lot in current iteration
+  // Energy-rise reset. An extrapolated Fock matrix that sends the energy
+  // far above anything seen before is not a step to build on: the history
+  // that produced it is discarded and the SCF continues, damped, from the
+  // lowest-energy density so far.
+  ++iterations_since_reset_;
+  if (opt_.energy_reset > 0.0 && have_best_ && !trah_active_ &&
+      totE > best_energy_ + opt_.energy_reset &&
+      iterations_since_reset_ > kResetCooldown &&
+      energy_resets_ < kMaxEnergyResets) {
+    ++energy_resets_;
+    iterations_since_reset_ = 0;
+    XTP_LOG(Log::error, *log_)
+        << TimeStamp() << " WARNING: energy rose by " << totE - best_energy_
+        << " Ha above the lowest so far (" << best_energy_
+        << " Ha); discarding the (A)DIIS history and restarting from that "
+           "density (reset "
+        << energy_resets_ << ")" << std::flush;
+    mathist_.clear();
+    dmatHist_.clear();
+    errhist_.clear();
+    diis_.Clear();
+    Eigen::MatrixXd H_restart = best_H_;
+    if (opt_.levelshift > 0.0) {
+      Levelshift(H_restart, MOs_old);
+    }
+    MOs = SolveFockmatrix(H_restart);
+    usedmixing_ = true;
+    return opt_.mixingparameter * best_dmat_ +
+           (1.0 - opt_.mixingparameter) * DensityMatrix(MOs);
+  }
+  if (!have_best_ || totE < best_energy_) {
+    have_best_ = true;
+    best_energy_ = totE;
+    best_dmat_ = dmat;
+    best_H_ = H;
+  }
 
-    if (diiserror_ > opt_.diis_start ||
-        totE_.back() > 0.9 * totE_[totE_.size() - 2]) {
+  // History, trimmed at one index for all of mathist_, dmatHist_, errhist_
+  // and DIIS's own error history: the oldest entry, or with DIIS_maxout the
+  // one with the largest error. All four are always the same length, so
+  // DIIS::Update trims at the same moment and the same index.
+  Index drop = 0;
+  if (Index(mathist_.size()) == opt_.histlength) {
+    if (opt_.maxout) {
+      drop = Index(std::max_element(errhist_.begin(), errhist_.end()) -
+                   errhist_.begin());
+    }
+    mathist_.erase(mathist_.begin() + drop);
+    dmatHist_.erase(dmatHist_.begin() + drop);
+    errhist_.erase(errhist_.begin() + drop);
+  }
+  // The UNSHIFTED Fock matrix goes into the history: the level shift is a
+  // device for the next diagonalization only, and would otherwise enter
+  // the DIIS errors and the ADIIS energy model.
+  mathist_.push_back(H);
+  dmatHist_.push_back(dmat);
+  errhist_.push_back(diiserror_);
+  diis_.Update(drop, errormatrix);
+  error_history_.push_back(diiserror_);
+  if (Index(error_history_.size()) > kTrailingWindow) {
+    error_history_.erase(error_history_.begin());
+  }
+
+  // Second-order (TRAH) steps: from the start with second_order "always";
+  // with "auto" once (A)DIIS has failed repeatedly or the DIIS error has
+  // stalled. Once started they continue for the rest of this SCF, unless
+  // the trust radius collapses.
+  if (SecondOrderAvailable() && !trah_active_ &&
+      (opt_.second_order == "always" || SecondOrderStalled())) {
+    XTP_LOG(Log::warning, *log_)
+        << TimeStamp() << " Switching to second-order (TRAH) steps"
+        << (opt_.second_order == "always"
+                ? ""
+                : " ((A)DIIS failed repeatedly or the DIIS error stalled)")
+        << std::flush;
+    trah_active_ = true;
+  }
+  if (trah_active_) {
+    return SecondOrderStep(dmat, H, MOs, totE);
+  }
+
+  bool diis_error = false;
+  Eigen::MatrixXd H_guess = H;
+  // Below DIIS_start the density is already close to self-consistency (as
+  // after a warm start from the previous QM/MM iteration): no damping, a
+  // plain step from the current Fock matrix first and DIIS from two
+  // history entries on. Far from it (a cold start), the first steps are
+  // damped until the history holds three entries, as before.
+  const bool near_convergence = diiserror_ < opt_.diis_start;
+  const std::size_t min_history = near_convergence ? 1 : 2;
+  if ((diiserror_ < opt_.adiis_start || diiserror_ < opt_.diis_start) &&
+      opt_.usediis && mathist_.size() > min_history) {
+    Eigen::VectorXd coeffs;
+    // ADIIS above DIIS_start, and also below it whenever the energy went
+    // up: plain DIIS does not minimize the energy and can run away from a
+    // bad step.
+    const bool energy_rose = getDeltaE() > kEnergyRiseForADIIS;
+    if (diiserror_ > opt_.diis_start || energy_rose) {
       coeffs = adiis_.CalcCoeff(dmatHist_, mathist_);
       diis_error = !adiis_.Info();
       XTP_LOG(Log::warning, *log_)
           << TimeStamp() << " Using ADIIS for next guess" << std::flush;
-
     } else {
       coeffs = diis_.CalcCoeff();
       diis_error = !diis_.Info();
@@ -120,11 +264,13 @@ Eigen::MatrixXd ConvergenceAcc::Iterate(const Eigen::MatrixXd& dmat,
           << TimeStamp() << " Using DIIS for next guess" << std::flush;
     }
     if (diis_error) {
+      ++consecutive_failures_;
       XTP_LOG(Log::warning, *log_)
           << TimeStamp() << " (A)DIIS failed using mixing instead"
           << std::flush;
-      H_guess = H;
     } else {
+      consecutive_failures_ = 0;
+      H_guess.setZero();
       for (Index i = 0; i < coeffs.size(); i++) {
         if (std::abs(coeffs(i)) < 1e-8) {
           continue;
@@ -132,16 +278,25 @@ Eigen::MatrixXd ConvergenceAcc::Iterate(const Eigen::MatrixXd& dmat,
         H_guess += coeffs(i) * mathist_[i];
       }
     }
+  }
 
-  } else {
-    H_guess = H;
+  if (opt_.mode != KSmode::fractional && nocclevels_ > 0 &&
+      nocclevels_ < MOs_old_energies.size()) {
+    const double gap =
+        MOs_old_energies(nocclevels_) - MOs_old_energies(nocclevels_ - 1);
+    if ((diiserror_ > opt_.levelshiftend && opt_.levelshift > 0.0) ||
+        gap < 1e-6) {
+      Levelshift(H_guess, MOs_old);
+    }
   }
 
   MOs = SolveFockmatrix(H_guess);
 
   Eigen::MatrixXd dmatout = DensityMatrix(MOs);
-  if (diiserror_ > opt_.adiis_start || !opt_.usediis || diis_error ||
-      mathist_.size() <= 2) {
+  // mixing_end, not ADIIS_start, decides on damping (as in the UKS path):
+  // the two are separate options.
+  if (diiserror_ > opt_.mixingend || !opt_.usediis || diis_error ||
+      (mathist_.size() <= 2 && !near_convergence)) {
     usedmixing_ = true;
     dmatout =
         opt_.mixingparameter * dmat + (1.0 - opt_.mixingparameter) * dmatout;
@@ -152,6 +307,126 @@ Eigen::MatrixXd ConvergenceAcc::Iterate(const Eigen::MatrixXd& dmat,
     usedmixing_ = false;
   }
   return dmatout;
+}
+
+bool ConvergenceAcc::HistoryIsAligned() const {
+  const std::vector<Eigen::MatrixXd>& errors = diis_.ErrorHistory();
+  if (errors.size() != mathist_.size() || dmatHist_.size() != mathist_.size() ||
+      errhist_.size() != mathist_.size()) {
+    return false;
+  }
+  const Eigen::MatrixXd& S = S_->Matrix();
+  for (std::size_t k = 0; k < mathist_.size(); ++k) {
+    const Eigen::MatrixXd e =
+        Sminusahalf.transpose() *
+        (mathist_[k] * dmatHist_[k] * S - S * dmatHist_[k] * mathist_[k]) *
+        Sminusahalf;
+    if ((e - errors[k]).cwiseAbs().maxCoeff() > 1e-12 ||
+        std::abs(e.cwiseAbs().maxCoeff() - errhist_[k]) > 1e-12) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool ConvergenceAcc::SecondOrderStalled() const {
+  if (consecutive_failures_ >= kMaxConsecutiveFailures) {
+    return true;
+  }
+  if (scf_iterations_ < kAutoStartIteration ||
+      Index(error_history_.size()) < kTrailingWindow) {
+    return false;
+  }
+  double mean_ratio = 0.0;
+  Index count = 0;
+  for (std::size_t i = 1; i < error_history_.size(); ++i) {
+    if (error_history_[i - 1] > 1e-12) {
+      mean_ratio += error_history_[i] / error_history_[i - 1];
+      ++count;
+    }
+  }
+  return count > 0 && mean_ratio / double(count) > 1.0 / kMeanRatioTolerance;
+}
+
+// One TRAH step from the current orbitals. The gradient (from H) and the
+// Fletcher check (against totE) belong to dmat; if dmat is not the density
+// of MOs (a guess or damped density), the orbital density is returned first
+// and the step follows on the next call.
+Eigen::MatrixXd ConvergenceAcc::SecondOrderStep(const Eigen::MatrixXd& dmat,
+                                                const Eigen::MatrixXd& H,
+                                                tools::EigenSystem& MOs,
+                                                double totE) {
+  citations::Cite("Helmich-Paris:2021");
+  const Eigen::MatrixXd dmat_mos = DensityMatrix(MOs);
+  const double mismatch = (dmat_mos - dmat).cwiseAbs().maxCoeff();
+  if (mismatch > kDensityMismatchTolerance) {
+    XTP_LOG(Log::warning, *log_)
+        << TimeStamp()
+        << " Density differs from that of the current orbitals (max "
+           "deviation "
+        << mismatch << "); returning the orbital density first" << std::flush;
+    usedmixing_ = false;
+    return dmat_mos;
+  }
+
+  const Eigen::MatrixXd& C = MOs.eigenvectors();
+  const Eigen::MatrixXd F_MO = C.transpose() * H * C;
+  const Index nocc = nocclevels_;
+  const Index nvirt = C.cols() - nocc;
+  const Eigen::VectorXd g = EnergyGradientScale * trah::OccVirt(F_MO, nocc);
+  // diagonal of the energy Hessian, 4 (F_aa - F_ii), for preconditioning
+  Eigen::VectorXd diag(nocc * nvirt);
+  constexpr double kMinGap = 1e-3;
+  for (Index i = 0; i < nocc; ++i) {
+    for (Index a = 0; a < nvirt; ++a) {
+      diag(i * nvirt + a) =
+          4.0 *
+          std::max(std::abs(F_MO(nocc + a, nocc + a) - F_MO(i, i)), kMinGap);
+    }
+  }
+  const tools::EigenSystem MOs_now = MOs;
+  trah::HessianProduct hessian = [&](const Eigen::MatrixXd& X) {
+    return orbital_hessian_(MOs_now, H, X);
+  };
+  trah::StepResult step;
+  try {
+    step = trah::Step(g, diag, hessian, trust_.Radius(), trah_options_,
+                      &trah_subspace_);
+  } catch (const std::runtime_error& error) {
+    XTP_LOG(Log::error, *log_)
+        << TimeStamp()
+        << " Second-order step not possible, continuing without: "
+        << error.what() << std::flush;
+    trah_active_ = false;
+    trah_disabled_ = true;
+    usedmixing_ = false;
+    return dmat_mos;
+  }
+  XTP_LOG(Log::warning, *log_)
+      << TimeStamp() << " TRAH step: |g|=" << g.norm()
+      << ", |x|=" << step.x.norm() << ", trust radius=" << trust_.Radius()
+      << ", alpha=" << step.alpha << ", micro-iterations=" << step.iterations
+      << ", Hessian products=" << step.products
+      << (step.reused ? " (subspace reused)" : "")
+      << ", residual=" << step.residual
+      << (step.converged ? "" : " (not converged)")
+      << ", predicted dE=" << step.predicted << std::flush;
+
+  trah_pre_energy_ = totE;
+  trah_pre_MOs_ = MOs;
+  trah_pre_H_ = H;
+  trah_predicted_ = step.predicted;
+  trah_linear_ = step.linear;
+  trah_step_norm_ = step.x.norm();
+  trah_pending_ = true;
+
+  const Eigen::MatrixXd C_new = trah::RotateOrbitals(C, step.x, nocc);
+  MOs.eigenvectors() = C_new;
+  // diagonal of the old Fock matrix in the rotated orbitals, for the level
+  // shift gap check and the preconditioner until the next diagonalisation
+  MOs.eigenvalues() = (C_new.transpose() * H * C_new).diagonal();
+  usedmixing_ = false;
+  return DensityMatrix(MOs);
 }
 
 void ConvergenceAcc::PrintConfigOptions() const {
@@ -181,6 +456,13 @@ void ConvergenceAcc::PrintConfigOptions() const {
       << "\t\t Levelshift end: " << opt_.levelshiftend << std::flush;
   XTP_LOG(Log::error, *log_)
       << "\t\t Mixing Parameter alpha: " << opt_.mixingparameter << std::flush;
+  XTP_LOG(Log::error, *log_)
+      << "\t\t Mixing end: " << opt_.mixingend << std::flush;
+  XTP_LOG(Log::error, *log_)
+      << "\t\t Second-order (TRAH) steps: " << opt_.second_order << std::flush;
+  XTP_LOG(Log::error, *log_)
+      << "\t\t Energy reset [Ha]: " << opt_.energy_reset
+      << (opt_.energy_reset > 0.0 ? "" : " (off)") << std::flush;
 }
 
 // Solve the generalized Roothaan-Hall problem
@@ -193,17 +475,17 @@ tools::EigenSystem ConvergenceAcc::SolveFockmatrix(
     const Eigen::MatrixXd& H) const {
   // transform to orthogonal for
   Eigen::MatrixXd H_ortho = Sminusahalf.transpose() * H * Sminusahalf;
-  Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(H_ortho);
-
-  if (es.info() != Eigen::ComputationInfo::Success) {
-    throw std::runtime_error("Matrix Diagonalisation failed. DiagInfo" +
-                             std::to_string(es.info()));
+  if (removed_projector_.size() > 0) {
+    H_ortho += kRemovedShift * removed_projector_;
+  }
+  const SymmetricEigenSystem es = SymmetricEigen(H_ortho);
+  if (!es.values.allFinite()) {
+    throw std::runtime_error("Matrix Diagonalisation failed");
   }
 
   tools::EigenSystem result;
-  result.eigenvalues() = es.eigenvalues();
-
-  result.eigenvectors() = Sminusahalf * es.eigenvectors();
+  result.eigenvalues() = es.values;
+  result.eigenvectors() = Sminusahalf * es.vectors;
   return result;
 }
 

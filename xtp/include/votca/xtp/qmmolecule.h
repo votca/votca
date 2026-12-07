@@ -41,8 +41,19 @@ class QMMolecule : public AtomContainer<QMAtom> {
     Index offset = atomlist_.size();
     type_ += "_" + container.getType();
     for (const auto& at : container) {
-      // Update atom IDs to make sure they are unique
-      QMAtom atom(at.getId() + offset, at.getElement(), at.getPos());
+      // Copy the whole atom so that external-bond data and bonded partners
+      // are kept (constructing a new QMAtom from index, element and
+      // position dropped them). The atom ID and the bonded-partner IDs
+      // are local to the added container and are shifted by offset; the
+      // external-bond partner is a segment ID and needs no offset.
+      QMAtom atom = at;
+      atom.setID(at.getId() + offset);
+      const Index* partners = at.getBondedPartnerIds();
+      Index offset_partners[QMAtom::kMaxBondedPartners];
+      for (Index i = 0; i < QMAtom::kMaxBondedPartners; i++) {
+        offset_partners[i] = (partners[i] == -1) ? -1 : partners[i] + offset;
+      }
+      atom.setBondedPartnerIds(offset_partners);
       atomlist_.push_back(atom);
     }
     calcPos();

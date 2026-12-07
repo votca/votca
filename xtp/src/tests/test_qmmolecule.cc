@@ -93,4 +93,45 @@ BOOST_AUTO_TEST_CASE(readwritehdf) {
   QMMolecule seg2(rr);
 }
 
+BOOST_AUTO_TEST_CASE(
+    addcontainer_preserves_external_bond_and_offsets_ids_test) {
+  // AddContainer must keep the external-bond data and bonded partners of
+  // the merged atoms (they were lost when atoms were reconstructed from
+  // index, element and position).
+  QMMolecule mol_a("A", 0);
+  QMAtom a0(0, "C", Eigen::Vector3d::Zero());
+  mol_a.push_back(a0);
+
+  QMMolecule mol_b("B", 1);
+  QMAtom b0(0, "S", Eigen::Vector3d::UnitX());
+  b0.setExternalBondDirection(Eigen::Vector3d::UnitY());
+  b0.setExternalBondPartnerSegmentId(42);
+  b0.AddBondedPartner(1);
+  QMAtom b1(1, "H", 2 * Eigen::Vector3d::UnitX());
+  b1.AddBondedPartner(0);
+  mol_b.push_back(b0);
+  mol_b.push_back(b1);
+
+  mol_a.AddContainer(mol_b);
+
+  // IDs of the merged atoms are offset by the original size of mol_a (1).
+  BOOST_CHECK_EQUAL(mol_a.size(), 3);
+  BOOST_CHECK_EQUAL(mol_a[1].getId(), 1);
+  BOOST_CHECK_EQUAL(mol_a[2].getId(), 2);
+
+  // External-bond data does not refer to atoms of the container and is
+  // kept unchanged.
+  BOOST_CHECK_EQUAL(mol_a[1].hasExternalBond(), true);
+  BOOST_CHECK_EQUAL(
+      mol_a[1].getExternalBondDirection().isApprox(Eigen::Vector3d::UnitY()),
+      true);
+  BOOST_CHECK_EQUAL(mol_a[1].getExternalBondPartnerSegmentId(), 42);
+  BOOST_CHECK_EQUAL(mol_a[2].hasExternalBond(), false);
+
+  // Bonded-partner IDs are local to mol_b and are offset by 1:
+  // b0: 1 -> 2, b1: 0 -> 1.
+  BOOST_CHECK_EQUAL(mol_a[1].getBondedPartnerIds()[0], 2);
+  BOOST_CHECK_EQUAL(mol_a[2].getBondedPartnerIds()[0], 1);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

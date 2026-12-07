@@ -1,0 +1,34 @@
+<options>
+  <ewaldbackground help="Converges the self-consistent polarized background of a periodic system with Ewald summation" section="sec:ewaldbackground">
+    <multipoles help="MPS mapping file (xml) of the system" default="system.xml"/>
+    <output help="Output files">
+      <checkpoint help="HDF5 file for the converged background (used by qmmm Ewald regions)" default="ewaldbackground.hdf5"/>
+    </output>
+    <coulombmethod help="Ewald summation">
+      <!-- alpha and k_max must exist in this schema so that users can set
+           them; default="OPTIONAL" removes them from the options when not
+           set, and the code then derives them (see ewaldbackground.h). -->
+      <alpha help="Ewald splitting parameter; derived from the box and screening_factor if not set" unit="nm^-1" default="OPTIONAL" choices="float+"/>
+      <k_max help="Reciprocal-space cutoff; derived from alpha and screening_factor if not set" unit="nm^-1" default="OPTIONAL" choices="float+"/>
+      <shape help="Shape of the macroscopic sample (surface term): cube or sphere (same term), or slab" default="cube" choices="cube,sphere,slab"/>
+    </coulombmethod>
+    <realspace help="Real-space part">
+      <r_min help="Real-space sum over periodic images: minimal shell radius before convergence may be declared" unit="nm" default="1.0" choices="float+"/>
+      <field_tol help="Real-space sum: convergence threshold on the field contribution of one shell (atomic units)" default="1e-8" choices="float+"/>
+      <!-- One accuracy knob for both halves of the Ewald split: real-space
+           cutoff screening_factor/alpha, reciprocal cutoff with the same
+           tail (k_max = 12.39 alpha at 6.0), alpha balancing the cost. -->
+      <screening_factor help="Accuracy of the Ewald sums (dimensionless): sets the real-space cutoff screening_factor/alpha and a reciprocal cutoff with the same error (erfc(screening_factor)); lower it only deliberately" default="6.0" choices="float+"/>
+    </realspace>
+    <polarmethod help="Induction">
+      <thole_a help="Thole damping parameter" default="0.39" choices="float+"/>
+      <induce help="Compute induced dipoles (false: static multipoles only)" default="true" choices="bool"/>
+      <max_iter help="Maximal number of iterations of the induction solver" default="200" choices="int+"/>
+      <tolerance help="Convergence tolerance of the induction solver" default="1e-8" choices="float+"/>
+      <use_jor help="Use Jacobi over-relaxation (as the legacy code) instead of preconditioned conjugate gradients" default="false" choices="bool"/>
+      <jor_omega help="Relaxation parameter for use_jor" default="0.35" choices="float+"/>
+      <use_block_jacobi_preconditioner help="Block-Jacobi (per segment) preconditioner for the conjugate gradient solver" default="false" choices="bool"/>
+      <debug_match_legacy_first_step help="Debugging: replicate the two-phase first step of the legacy code" default="false" choices="bool"/>
+    </polarmethod>
+  </ewaldbackground>
+</options>

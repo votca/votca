@@ -23,7 +23,6 @@
 
 // Third party includes
 #include <boost/algorithm/string.hpp>
-#include <boost/filesystem.hpp>
 #include <boost/format.hpp>
 
 // VOTCA includes
@@ -35,6 +34,19 @@
 namespace votca {
 namespace xtp {
 using namespace std;
+
+Eigen::Matrix3d XTPDFT::GetPolarizability() const {
+  const std::string file = run_dir_ + "/" + log_file_name_;
+  Orbitals orb;
+  orb.ReadFromCpt(file);
+  if (!orb.hasPolarizability()) {
+    throw std::runtime_error(file +
+                             " contains no polarizability; run xtpdft with "
+                             "dftpackage.xtpdft.polarizability=true");
+  }
+  XTP_LOG(Log::error, *pLog_) << "Polarizability read from " << file << flush;
+  return orb.getPolarizability();
+}
 
 void XTPDFT::ParseSpecificOptions(const tools::Property& options) {
   const std::string job_name = options.get("temporary_file").as<std::string>();
@@ -56,11 +68,28 @@ bool XTPDFT::RunDFT() {
   DFTEngine xtpdft;
   xtpdft.Initialize(options_);
   xtpdft.setLogger(pLog_);
+  xtpdft.setWarmStart(warm_start_);
 
   if (!externalsites_.empty()) {
     xtpdft.setExternalcharges(&externalsites_);
   }
+  if (has_ewaldgrid_) {
+    xtpdft.setEwaldgrid(ewaldgrid_);
+    if (has_ewald_nuclear_energy_) {
+      xtpdft.setEwaldNuclearEnergy(ewald_nuclear_energy_);
+    }
+    if (ewald_nuclear_gradient_.size() > 0) {
+      xtpdft.setEwaldNuclearGradient(ewald_nuclear_gradient_);
+    }
+  }
+
+  if (setup_cache_) {
+    xtpdft.setSetupCache(setup_cache_.get());
+  }
+  xtpdft.setSCFToleranceFloor(scf_energy_floor_, scf_error_floor_);
+
   bool success = xtpdft.Evaluate(orbitals_);
+  xtpdft.ReturnSetupCache();
   std::string file_name = run_dir_ + "/" + log_file_name_;
   XTP_LOG(Log::error, *pLog_)
       << "Writing result to " << log_file_name_ << flush;

@@ -23,6 +23,7 @@
 #include <stdexcept>
 
 // VOTCA includes
+#include <votca/csg/interaction.h>
 #include <votca/csg/topologyreader.h>
 #include <votca/csg/trajectoryreader.h>
 #include <votca/csg/trajectorywriter.h>
@@ -58,6 +59,91 @@ class XtpMap : public TOOLS::Application {
  protected:
 };
 
+// Bondi (1964) van der Waals radii in Angstrom. VMD's bond-detection
+// heuristic, used in GuessBonds, creates a bond when the separation of two
+// atoms is below 60% of the sum of their vdW radii. The ChelpG/MK radii in
+// votca::tools::Elements are fitting radii for electrostatic potentials and
+// are deliberately not used here.
+static const std::map<std::string, double> kBondiVdWRadiusAngstrom = {
+    {"H", 1.20}, {"C", 1.70}, {"N", 1.55}, {"O", 1.52},
+    {"F", 1.47}, {"P", 1.80}, {"S", 1.80}, {"Cl", 1.75},
+};
+
+// Opt-in (--guess-bonds) fallback that guesses bond connectivity from atom
+// positions for topologies without any bonds. Bond connectivity is required
+// for the H-saturation of cut segment boundaries (IPodCoupling::EvalJob, see
+// the warning in Md2QmEngine::map). This is never done automatically: a wrong
+// bond silently corrupts external-bond detection and RelaxNewAtoms, whereas a
+// missing bond only disables saturation, which is already warned about.
+//
+// Only atom pairs within the same MD molecule are tested. This avoids false
+// bonds to neighbouring molecules in dense periodic systems and reduces the
+// cost from O(N^2) to O(N k), with k the molecule size. Close contacts within
+// one molecule (e.g. a folded chain) can still produce false bonds, so every
+// guessed bond is written to guessed_bonds_report.txt for inspection.
+void GuessBonds(CSG::Topology& top) {
+  if (!top.BondedInteractions().empty()) {
+    throw runtime_error(
+        "--guess-bonds was requested, but the topology already contains "
+        "bonds. Guessing additional bonds could duplicate or conflict with "
+        "them; --guess-bonds is only allowed for topologies without bonds.");
+  }
+
+  std::ofstream report("guessed_bonds_report.txt");
+  report << "# Bonds guessed from atom positions alone, via --guess-bonds\n"
+         << "# (van der Waals radii heuristic, restricted to atom pairs "
+            "within the same molecule). Review before using the guessed "
+            "connectivity.\n"
+         << "# mol_id  atom1_id  atom1_name  atom2_id  atom2_name  "
+            "distance[Ang]  cutoff[Ang]\n";
+
+  votca::Index guessed_count = 0;
+  for (const CSG::Molecule& mol : top.Molecules()) {
+    votca::Index nbeads = mol.BeadCount();
+    for (votca::Index i = 0; i < nbeads; i++) {
+      const CSG::Bead* bead1 = mol.getBead(i);
+      auto it1 = kBondiVdWRadiusAngstrom.find(bead1->getElement());
+      if (it1 == kBondiVdWRadiusAngstrom.end()) {
+        continue;
+      }
+      for (votca::Index j = i + 1; j < nbeads; j++) {
+        const CSG::Bead* bead2 = mol.getBead(j);
+        auto it2 = kBondiVdWRadiusAngstrom.find(bead2->getElement());
+        if (it2 == kBondiVdWRadiusAngstrom.end()) {
+          continue;
+        }
+        // Minimum-image distance; BCShortestConnection(r_i, r_j) returns
+        // r_j - r_i, only its norm is used here.
+        double distance_nm =
+            top.BCShortestConnection(bead1->getPos(), bead2->getPos()).norm();
+        double distance_ang = distance_nm * votca::tools::conv::nm2ang;
+        double cutoff_ang = 0.6 * (it1->second + it2->second);
+        if (distance_ang < cutoff_ang) {
+          // A new IBond has an empty group, and
+          // Topology::AddBondedInteraction asserts a non-empty getGroup(),
+          // so the group must be set first (as in gmxtopologyreader.cc).
+          CSG::Interaction* ic = new CSG::IBond(bead1->getId(), bead2->getId());
+          ic->setGroup("BONDS");
+          top.AddBondedInteraction(ic);
+          report << "  " << mol.getId() << "  " << bead1->getId() << "  "
+                 << bead1->getName() << "  " << bead2->getId() << "  "
+                 << bead2->getName() << "  "
+                 << (boost::format("%1$.3f") % distance_ang).str() << "  "
+                 << (boost::format("%1$.3f") % cutoff_ang).str() << "\n";
+          guessed_count++;
+        }
+      }
+    }
+  }
+  report.close();
+
+  cout << "\n--guess-bonds: guessed " << guessed_count
+       << " bonds from atom positions (van der Waals radii heuristic, "
+          "restricted to atom pairs within the same molecule). Review "
+          "guessed_bonds_report.txt before using them."
+       << endl;
+}
+
 namespace propt = boost::program_options;
 
 void XtpMap::Initialize() {
@@ -81,6 +167,14 @@ void XtpMap::Initialize() {
   AddProgramOptions()("nframes,n",
                       propt::value<votca::Index>()->default_value(1),
                       "  number of frames to process");
+  AddProgramOptions()(
+      "guess-bonds",
+      "  guess bond connectivity from atom positions for topologies "
+      "without bonds, using VMD's van der Waals radii heuristic restricted "
+      "to atom pairs within the same MD molecule. Fails if the topology "
+      "already contains bonds. All guessed bonds are written to "
+      "guessed_bonds_report.txt; review them, the heuristic can produce "
+      "false bonds.");
 }
 
 bool XtpMap::EvaluateOptions() {
@@ -138,6 +232,10 @@ void XtpMap::Run() {
   }
   trjread->Open(trjfile);
   trjread->FirstFrame(mdtopol);
+
+  if (OptionsMap().count("guess-bonds")) {
+    GuessBonds(mdtopol);
+  }
 
   string mapfile = OptionsMap()["segments"].as<string>();
   if (OptionsMap().count("makesegments")) {

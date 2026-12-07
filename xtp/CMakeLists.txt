@@ -13,12 +13,33 @@ if(NOT TARGET Libint2::int2)
     find_package(libint2 2.6 MODULE REQUIRED)
   endif()
 endif()
+
+# libint2 derivative integrals (needed for the compute_forces option of the
+# DFT engine) require libint2 configured with --enable-1body, --enable-eri2
+# and --enable-eri3. Checked by reading libint2/config.h;
+# libint2_derivative_calls.cc checks the same macros at compile time.
+include(CheckLibintFeatures)
+votca_check_libint_features()
+add_feature_info(LIBINT_FORCES VOTCA_LIBINT_FORCES "libint2 derivative integrals for analytic DFT forces")
+
 find_package(ecpint REQUIRED)
 set_package_properties(ecpint PROPERTIES TYPE REQUIRED PURPOSE "Calculates Gaussian integrals over pseudo potentials")
 message(STATUS "Found libecpint: ${ecpint_DIR}")
 
 find_package(HDF5 REQUIRED COMPONENTS CXX)
 set_package_properties(HDF5 PROPERTIES TYPE REQUIRED PURPOSE "Used to read/write HDF5 data files")
+
+# FragmentSaturator relaxes newly placed H-saturation atoms with
+# OpenBabel (MMFF94/UFF). Required rather than optional, so that results do
+# not depend on which optional packages a build has.
+#
+# Known upstream bug (openbabel/openbabel #2305, #2374, #2264):
+# OpenBabel3Config.cmake can set OpenBabel3_FOUND to FALSE because it
+# references the imported targets maeparser and coordgen, which many installs
+# lack (VOTCA needs neither). If find_package fails, look for "targets are
+# referenced, but are missing: maeparser coordgen" in the configure output.
+find_package(OpenBabel3 REQUIRED)
+set_package_properties(OpenBabel3 PROPERTIES TYPE REQUIRED PURPOSE "Places and relaxes new H atoms when saturating covalently-bonded fragment boundaries")
 
 # https://github.com/votca/xtp/issues/436, hdf5-1.10.4 generates a implicitly-declared operator warning
 if(HDF5_VERSION VERSION_GREATER_EQUAL 1.10.4 AND HDF5_VERSION VERSION_LESS_EQUAL 1.10.6)
@@ -29,15 +50,10 @@ if(HDF5_VERSION VERSION_GREATER_EQUAL 1.10.4 AND HDF5_VERSION VERSION_LESS_EQUAL
   endif()
 endif()
 
-option(USE_CUDA "Use a Nvidia GPU to speed up computations" OFF)
-add_feature_info(USE_CUDA USE_CUDA "Use CUDA for GPU acceleration")
-########################################################################
-#Find external packages
-########################################################################
 if(USE_CUDA)
-  find_package(CUDA REQUIRED)
-  set_package_properties(CUDA PROPERTIES TYPE REQUIRED PURPOSE "Used for GPU acceleration")
-endif(USE_CUDA)
+  message(FATAL_ERROR "USE_CUDA: GPU offloading with CUDA has been removed "
+    "from xtp; configure without -DUSE_CUDA=ON.")
+endif()
 
 ########################################################################
 # Checks what linear algebra packages are installed                    #

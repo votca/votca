@@ -27,6 +27,8 @@
 // Local VOTCA includes
 #include "eigen.h"
 #include "logger.h"
+#include "out_of_window_shift.h"
+#include "screening_kernels.h"
 
 namespace votca {
 namespace xtp {
@@ -43,6 +45,14 @@ class RPA {
   }
 
   double getEta() const { return eta_; }
+
+  /// How levels outside the GW window are shifted by UpdateRPAInputEnergies.
+  void setOutOfWindowShift(const OutOfWindowShift& shift) {
+    out_of_window_ = shift;
+  }
+
+  /// Times the dielectric-matrix builds in these timings (optional).
+  void setTimings(DFTTimings* timings) { timings_ = timings; }
 
   Eigen::MatrixXd calculate_epsilon_i(double frequency) const {
     return calculate_epsilon<true>(frequency);
@@ -84,20 +94,25 @@ class RPA {
 
   Logger& log_;
   const TCMatrix_gwbse& Mmn_;
+  DFTTimings* timings_ = nullptr;
+
+  // Calls use() with the virtual rows of hole slice m_level.
+  void VisitHoleVirtualRows(Index m_level,
+                            const WeightedGram::RowsVisitor& use) const;
+  // sum_v M_v^T diag(w_v) M_v over the hole slices v, M_v their virtual rows
+  Eigen::MatrixXd ResponseSum(const WeightedGram::WeightsFn& weights) const;
 
   template <bool imag>
   Eigen::MatrixXd calculate_epsilon(double frequency) const;
 
   Eigen::VectorXd Calculate_H2p_AmB() const;
   Eigen::MatrixXd Calculate_H2p_ApB() const;
-  Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> Diagonalize_H2p_C(
-      const Eigen::MatrixXd& C) const;
+  SymmetricEigenSystem Diagonalize_H2p_C(const Eigen::MatrixXd& C) const;
 
   void ShiftUncorrectedEnergies(const Eigen::VectorXd& dftenergies, Index qpmin,
                                 Index gwsize);
 
-  double getMaxCorrection(const Eigen::VectorXd& dftenergies, Index min,
-                          Index max) const;
+  OutOfWindowShift out_of_window_;
 };
 
 }  // namespace xtp

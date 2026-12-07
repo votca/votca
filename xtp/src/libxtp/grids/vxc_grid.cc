@@ -186,6 +186,7 @@ GridContainers::Cartesian_gridpoint Vxc_Grid::CreateCartesianGridpoint(
   gridpoint.grid_pos = atomA_pos + r * s;
   gridpoint.grid_weight =
       radial_grid.weight[i_rad] * spherical_grid.weight[i_sph];
+  gridpoint.grid_potential = 0.0;
   return gridpoint;
 }
 
@@ -276,6 +277,7 @@ void Vxc_Grid::GridSetup(const std::string& type, const QMMolecule& atoms,
         GridContainers::Cartesian_gridpoint gridpoint =
             CreateCartesianGridpoint(atomA_pos, radial_grid, spherical_grid,
                                      i_rad, i_sph);
+        gridpoint.owner_atom = i_atom;
         atomgrid.push_back(gridpoint);
       }  // spherical gridpoints
     }  // radial gridpoint

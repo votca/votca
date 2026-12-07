@@ -21,6 +21,8 @@
 #include "votca/xtp/aomatrix.h"
 
 // Local private VOTCA includes
+#include <array>
+
 #include "Overlap_filter.h"
 
 namespace votca {
@@ -50,31 +52,25 @@ Eigen::VectorXd Overlap_filter::CalculateOverlap(const Orbitals& orb,
     return (coeffs.transpose() * S_ao.Matrix() * laststatecoeff_).cwiseAbs();
   } else {
 
-    Index basis = orb.getBasisSetSize();
+    // blocks of basis^2: the X part(s), then (full BSE) the Y part(s); a
+    // UKS exciton has one X (and Y) block per spin. Y enters with a minus.
+    const Index basis = orb.getBasisSetSize();
+    const Index bsq = basis * basis;
+    const Index nblocks = coeffs.rows() / bsq;
+    const Index nx = orb.getTDAApprox() ? nblocks : nblocks / 2;
     Eigen::VectorXd overlap = Eigen::VectorXd::Zero(coeffs.cols());
 #pragma omp parallel for schedule(dynamic)
     for (Index i = 0; i < coeffs.cols(); i++) {
-      {
-        Eigen::VectorXd state = coeffs.col(i).head(basis * basis);
+      for (Index b = 0; b < nblocks; ++b) {
+        Eigen::VectorXd state = coeffs.col(i).segment(b * bsq, bsq);
         Eigen::Map<const Eigen::MatrixXd> mat(state.data(), basis, basis);
-        Eigen::VectorXd laststate = laststatecoeff_.head(basis * basis);
+        Eigen::VectorXd laststate = laststatecoeff_.segment(b * bsq, bsq);
         Eigen::Map<const Eigen::MatrixXd> lastmat(laststate.data(), basis,
                                                   basis);
-
-        overlap(i) = (mat * S_ao.Matrix() * lastmat.transpose())
-                         .cwiseProduct(S_ao.Matrix())
-                         .sum();
-      }
-      if (!orb.getTDAApprox()) {
-        Eigen::VectorXd state = coeffs.col(i).tail(basis * basis);
-        Eigen::Map<const Eigen::MatrixXd> mat(state.data(), basis, basis);
-        Eigen::VectorXd laststate = laststatecoeff_.tail(basis * basis);
-        Eigen::Map<const Eigen::MatrixXd> lastmat(laststate.data(), basis,
-                                                  basis);
-
-        overlap(i) -= (mat * S_ao.Matrix() * lastmat.transpose())
-                          .cwiseProduct(S_ao.Matrix())
-                          .sum();
+        const double ov = (mat * S_ao.Matrix() * lastmat.transpose())
+                              .cwiseProduct(S_ao.Matrix())
+                              .sum();
+        overlap(i) += (b < nx) ? ov : -ov;
       }
     }
     return overlap.cwiseAbs();
@@ -83,6 +79,9 @@ Eigen::VectorXd Overlap_filter::CalculateOverlap(const Orbitals& orb,
 
 Eigen::MatrixXd Overlap_filter::CalcExcitonAORepresentation(
     const Orbitals& orb, QMStateType type) const {
+  if (type == QMStateType::ExcitonUKS) {
+    return CalcExcitonUKSAORepresentation(orb);
+  }
   Eigen::MatrixXd coeffs;
   Index nostates = orb.NumberofStates(type);
   Index bse_cmax = orb.getBSEcmax();
@@ -135,14 +134,85 @@ Eigen::MatrixXd Overlap_filter::CalcExcitonAORepresentation(
   return coeffs;
 }
 
+// UKS excitons: the AO transition matrix of each spin block, alpha then
+// beta, for X and (full BSE) Y: [X_a; X_b; Y_a; Y_b].
+Eigen::MatrixXd Overlap_filter::CalcExcitonUKSAORepresentation(
+    const Orbitals& orb) const {
+  const tools::EigenSystem& es = orb.BSEUKS();
+  const Index nostates = es.eigenvalues().size();
+  const Index vmin = orb.getBSEvmin();
+  const Index cmax = orb.getBSEcmax();
+  const Index basis = orb.getBasisSetSize();
+  const Index bsq = basis * basis;
+  struct Block {
+    const Eigen::MatrixXd* C;
+    Index homo;
+    Index offset;
+  };
+  const Index homo_a = orb.getHomoAlpha();
+  const Index homo_b = orb.getHomoBeta();
+  const Index size_a = (homo_a - vmin + 1) * (cmax - homo_a);
+  // the orbitals the BSE was solved in (QSGW: the rotated ones)
+  const Eigen::MatrixXd C_a = orb.BSEOrbitalsAlpha();
+  const Eigen::MatrixXd C_b = orb.BSEOrbitalsBeta();
+  const std::array<Block, 2> blocks{Block{&C_a, homo_a, 0},
+                                    Block{&C_b, homo_b, size_a}};
+  const bool tda = orb.getTDAApprox();
+  Eigen::MatrixXd coeffs = Eigen::MatrixXd::Zero((tda ? 2 : 4) * bsq, nostates);
+#pragma omp parallel for schedule(dynamic)
+  for (Index i = 0; i < nostates; i++) {
+    for (Index part = 0; part < (tda ? 1 : 2); ++part) {
+      const Eigen::MatrixXd& vecs =
+          (part == 0) ? es.eigenvectors() : es.eigenvectors2();
+      for (Index s = 0; s < 2; ++s) {
+        const Block& b = blocks[std::size_t(s)];
+        const Index vtotal = b.homo - vmin + 1;
+        const Index ctotal = cmax - b.homo;
+        if (vtotal * ctotal == 0) {
+          continue;
+        }
+        const Eigen::VectorXd x =
+            vecs.col(i).segment(b.offset, vtotal * ctotal);
+        Eigen::Map<const Eigen::MatrixXd> mat(x.data(), ctotal, vtotal);
+        const Eigen::MatrixXd aomatrix =
+            b.C->middleCols(vmin, vtotal) * mat.transpose() *
+            b.C->middleCols(b.homo + 1, ctotal).transpose();
+        coeffs.col(i).segment((2 * part + s) * bsq, bsq) =
+            Eigen::Map<const Eigen::VectorXd>(aomatrix.data(), bsq);
+      }
+    }
+  }
+  return coeffs;
+}
+
+// the state index of column 0 of CalcAOCoeffs: the first QP level for
+// diagonalized QP states (only their window is represented), 0 for MOs
+// (KS, PQP: all MOs)
+Index Overlap_filter::Offset(const Orbitals& orb, QMStateType type) const {
+  if (type == QMStateType::DQPstate || type == QMStateType::DQPstateAlpha ||
+      type == QMStateType::DQPstateBeta) {
+    return orb.getGWAmin();
+  }
+  return 0;
+}
+
 Eigen::MatrixXd Overlap_filter::CalcAOCoeffs(const Orbitals& orb,
                                              QMStateType type) const {
   Eigen::MatrixXd coeffs;
   if (type.isSingleParticleState()) {
+    const bool beta = type.isBetaQPState();
+    const Eigen::MatrixXd& C =
+        beta ? orb.MOs_beta().eigenvectors() : orb.MOs().eigenvectors();
     if (type == QMStateType::DQPstate) {
       coeffs = orb.CalculateQParticleAORepresentation();
+    } else if (type == QMStateType::DQPstateAlpha ||
+               type == QMStateType::DQPstateBeta) {
+      const tools::EigenSystem& qp =
+          beta ? orb.QPdiagBeta() : orb.QPdiagAlpha();
+      coeffs = C.middleCols(orb.getGWAmin(), qp.eigenvectors().rows()) *
+               qp.eigenvectors();
     } else {
-      coeffs = orb.MOs().eigenvectors();
+      coeffs = C;
     }
   } else {
     coeffs = CalcExcitonAORepresentation(orb, type);
@@ -152,21 +222,13 @@ Eigen::MatrixXd Overlap_filter::CalcAOCoeffs(const Orbitals& orb,
 
 void Overlap_filter::UpdateHist(const Orbitals& orb, QMState state) {
   Eigen::MatrixXd aocoeffs = CalcAOCoeffs(orb, state.Type());
-  Index offset = 0;
-  if (state.Type() == QMStateType::DQPstate) {
-    offset = orb.getGWAmin();
-  }
-  laststatecoeff_ = aocoeffs.col(state.StateIdx() - offset);
+  laststatecoeff_ = aocoeffs.col(state.StateIdx() - Offset(orb, state.Type()));
 }
 
 std::vector<Index> Overlap_filter::CalcIndeces(const Orbitals& orb,
                                                QMStateType type) const {
-  Index offset = 0;
-  if (type.isGWState()) {
-    offset = orb.getGWAmin();
-  }
   Eigen::VectorXd Overlap = CalculateOverlap(orb, type);
-  return ReduceAndSortIndecesUp(Overlap, offset, threshold_);
+  return ReduceAndSortIndecesUp(Overlap, Offset(orb, type), threshold_);
 }
 
 void Overlap_filter::WriteToCpt(CheckpointWriter& w) {

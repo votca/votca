@@ -37,7 +37,7 @@ class Vxc_Grid {
                  const AOBasis& basis);
 
   std::vector<const Eigen::Vector3d*> getGridpoints() const;
-  std::vector<double> getWeightedDensities() const;
+  std::vector<double> getPotentialAtGrid() const;
   Index getGridSize() const { return totalgridsize_; }
   Index getBoxesSize() const { return Index(grid_boxes_.size()); }
 
@@ -56,6 +56,12 @@ class Vxc_Grid {
     return grid_boxes_.end();
   }
 
+  // Made public (was private) so Vxc_Potential::GridWeightGradient can
+  // reuse the exact same Rij convention used at grid-setup time, rather
+  // than duplicating this logic. Pure function of atom positions, no
+  // internal state dependency -- safe to expose.
+  Eigen::MatrixXd CalcInverseAtomDist(const QMMolecule& atoms) const;
+
  private:
   void FindSignificantShells(const AOBasis& basis);
 
@@ -65,7 +71,6 @@ class Vxc_Grid {
       const std::vector<std::vector<GridContainers::Cartesian_gridpoint> >&
           grid);
 
-  Eigen::MatrixXd CalcInverseAtomDist(const QMMolecule& atoms) const;
   Index UpdateOrder(LebedevGrid& sphericalgridofElement, Index maxorder,
                     std::vector<double>& PruningIntervals, double r) const;
 
@@ -87,7 +92,7 @@ class Vxc_Grid {
 
   Index totalgridsize_;
   std::vector<GridBox> grid_boxes_;
-  bool density_set_ = false;
+  bool potential_set_ = false;
 };
 
 }  // namespace xtp

@@ -88,6 +88,17 @@ class Topology {
   std::vector<const Segment *> FindAllSegmentsOnMolecule(
       const Segment &seg1, const Segment &seg2) const;
 
+  // Returns the segments on the shortest covalent bond path between seg1
+  // and seg2, excluding seg1 and seg2, in seg1-to-seg2 order. The path is
+  // found by a breadth-first search on the segment graph given by
+  // Atom::getExternalBondPartnerSegmentId(). Unlike
+  // FindAllSegmentsOnMolecule, which returns all segments of a given type
+  // on the same molecule (e.g. every repeat unit of a polymer), only the
+  // segments in between are returned. Returns an empty vector if seg1 and
+  // seg2 are not connected by bonds or are directly bonded.
+  std::vector<const Segment *> FindLinkingSegments(const Segment &seg1,
+                                                   const Segment &seg2) const;
+
  private:
   std::vector<Segment> segments_;
 
@@ -99,6 +110,9 @@ class Topology {
 
   csg::BoundaryCondition::eBoxtype AutoDetectBoxType(
       const Eigen::Matrix3d &box);
+  /// neighbour list of top for the segments of this topology, with all pair
+  /// data
+  void CopyPairs(const Topology &top);
 
   static constexpr int topology_version() { return 1; }
 };

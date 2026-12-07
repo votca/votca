@@ -294,6 +294,109 @@ class Orbitals {
   /// Store the total DFT energy.
   void setQMEnergy(double qmenergy) { qm_energy_ = qmenergy; }
 
+  // access to nuclear forces (gradient of total energy w.r.t. nuclear
+  // coordinates), Natoms x 3, atomic units (Hartree/Bohr), consistent
+  // with QMAtom::pos_ being stored in Bohr.
+  /// Report whether nuclear forces have been stored.
+  bool hasForces() const { return forces_.rows() > 0; }
+
+  /// Static dipole polarizability tensor of the ground state (a.u.), if
+  /// computed (xtpdft option polarizability).
+  bool hasPolarizability() const { return polarizability_.size() == 9; }
+  Eigen::Matrix3d getPolarizability() const {
+    if (!hasPolarizability()) {
+      throw std::runtime_error("Orbitals: no polarizability stored");
+    }
+    return polarizability_;
+  }
+  void setPolarizability(const Eigen::Matrix3d &alpha) {
+    polarizability_ = alpha;
+  }
+  void clearPolarizability() { polarizability_.resize(0, 0); }
+
+  /// Return the stored nuclear forces (Natoms x 3, Hartree/Bohr).
+  const Eigen::MatrixXd &getForces() const { return forces_; }
+
+  /// Store nuclear forces (Natoms x 3, Hartree/Bohr). Caller is
+  /// responsible for the sign convention (dE/dR vs -dE/dR); this class
+  /// stores whatever is passed in without reinterpreting it.
+  void setForces(const Eigen::MatrixXd &forces) { forces_ = forces; }
+
+  /// Analytic nuclear forces -dE/dR of one excited state (Natoms x 3,
+  /// Hartree/Bohr; ground-state forces minus the gradient of the excitation
+  /// energy), and that state (QMState string, e.g. "s1").
+  bool hasExcitedStateForces() const { return excited_forces_.rows() > 0; }
+  const Eigen::MatrixXd &getExcitedStateForces() const {
+    return excited_forces_;
+  }
+  const std::string &getExcitedStateForcesState() const {
+    return excited_forces_state_;
+  }
+  void setExcitedStateForces(const Eigen::MatrixXd &forces,
+                             const std::string &state) {
+    excited_forces_ = forces;
+    excited_forces_state_ = state;
+  }
+
+  /// Analytic nuclear gradients dE_p/dR of quasiparticle energies
+  /// (Hartree/Bohr): block l of Natoms rows belongs to the level
+  /// getQPGradientLevels()[l] (absolute MO index).
+  bool hasQPGradients() const { return qp_gradients_.rows() > 0; }
+  const Eigen::MatrixXd &getQPGradients() const { return qp_gradients_; }
+  const std::vector<Index> &getQPGradientLevels() const {
+    return qp_gradient_levels_;
+  }
+  void setQPGradients(const Eigen::MatrixXd &gradients,
+                      const std::vector<Index> &levels) {
+    qp_gradients_ = gradients;
+    qp_gradient_levels_ = levels;
+  }
+  /// UKS: the levels above are alpha levels, these the beta ones (same
+  /// layout); empty for RKS.
+  bool hasQPGradientsBeta() const { return qp_gradients_beta_.rows() > 0; }
+  const Eigen::MatrixXd &getQPGradientsBeta() const {
+    return qp_gradients_beta_;
+  }
+  const std::vector<Index> &getQPGradientLevelsBeta() const {
+    return qp_gradient_levels_beta_;
+  }
+  void setQPGradientsBeta(const Eigen::MatrixXd &gradients,
+                          const std::vector<Index> &levels) {
+    qp_gradients_beta_ = gradients;
+    qp_gradient_levels_beta_ = levels;
+  }
+
+  /// Forces (Hartree/Bohr, -dE/dR) on the external sites of an embedded
+  /// run (e.g. dftgwbse mpsfile), one row per site in the order of the
+  /// sites, at frozen moments: ground state and the state of
+  /// getExcitedStateForcesState().
+  bool hasSiteForces() const { return site_forces_.rows() > 0; }
+  const Eigen::MatrixXd &getSiteForces() const { return site_forces_; }
+  void setSiteForces(const Eigen::MatrixXd &forces) { site_forces_ = forces; }
+  bool hasExcitedStateSiteForces() const {
+    return excited_site_forces_.rows() > 0;
+  }
+  const Eigen::MatrixXd &getExcitedStateSiteForces() const {
+    return excited_site_forces_;
+  }
+  void setExcitedStateSiteForces(const Eigen::MatrixXd &forces) {
+    excited_site_forces_ = forces;
+  }
+
+  /// Relaxed density matrix (AO, total) of one state, e.g. from dftgwbse
+  /// relaxed_density (DFTEngine::RelaxedDensityMatrix): orbital relaxation
+  /// and, where covered, the response of the QP corrections included.
+  bool hasRelaxedDensity() const { return relaxed_density_.rows() > 0; }
+  const Eigen::MatrixXd &getRelaxedDensity() const { return relaxed_density_; }
+  const std::string &getRelaxedDensityState() const {
+    return relaxed_density_state_;
+  }
+  void setRelaxedDensity(const Eigen::MatrixXd &density,
+                         const std::string &state) {
+    relaxed_density_ = density;
+    relaxed_density_state_ = state;
+  }
+
   // access to DFT basis set name
   /// Report whether a DFT basis-set name has been stored.
   bool hasDFTbasisName() const {
@@ -455,6 +558,15 @@ class Orbitals {
   /// Return writable access to the diagonalized quasiparticle representation.
   tools::EigenSystem &QPdiag() { return QPdiag_; }
 
+  /// MO coefficients of the orbitals the BSE vectors refer to: the DFT MOs,
+  /// after QSGW with the GW window rotated to the QSGW orbitals,
+  /// C_qp = C_dft U with U = QPdiag().eigenvectors().
+  Eigen::MatrixXd BSEOrbitals() const;
+  /// UKS: the orbitals of each spin the BSE was solved in, as BSEOrbitals
+  /// (QSGW: the window rotated with QPdiagAlpha/Beta eigenvectors).
+  Eigen::MatrixXd BSEOrbitalsAlpha() const;
+  Eigen::MatrixXd BSEOrbitalsBeta() const;
+
   /// Report whether triplet BSE eigenpairs are available.
   bool hasBSETriplets() const {
     return (BSE_triplet_.eigenvectors().cols() > 0) ? true : false;
@@ -510,6 +622,34 @@ class Orbitals {
     return BSE_triplet_energies_dynamic_;
   }
 
+  /// Convergence of the perturbative dynamical screening per state: the
+  /// last energy update |dE| (Hartree; converged if below dyn_screen_tol)
+  /// and the number of iterations done. Empty if not computed.
+  Eigen::VectorXd &BSESinglets_dynamic_change() {
+    return BSE_singlet_dynamic_change_;
+  }
+  const Eigen::VectorXd &BSESinglets_dynamic_change() const {
+    return BSE_singlet_dynamic_change_;
+  }
+  Eigen::VectorXd &BSETriplets_dynamic_change() {
+    return BSE_triplet_dynamic_change_;
+  }
+  const Eigen::VectorXd &BSETriplets_dynamic_change() const {
+    return BSE_triplet_dynamic_change_;
+  }
+  Eigen::VectorXd &BSESinglets_dynamic_iterations() {
+    return BSE_singlet_dynamic_iterations_;
+  }
+  const Eigen::VectorXd &BSESinglets_dynamic_iterations() const {
+    return BSE_singlet_dynamic_iterations_;
+  }
+  Eigen::VectorXd &BSETriplets_dynamic_iterations() {
+    return BSE_triplet_dynamic_iterations_;
+  }
+  const Eigen::VectorXd &BSETriplets_dynamic_iterations() const {
+    return BSE_triplet_dynamic_iterations_;
+  }
+
   // access to transition dipole moments
 
   /// Report whether transition dipole moments have been computed.
@@ -563,9 +703,30 @@ class Orbitals {
   /// energy.
   void OrderMOsbyEnergy();
 
+  /// OrderMOsbyEnergy for the alpha channel of unrestricted orbitals
+  /// (OrderMOsbyEnergy only handles mos_, and SortEnergies throws for
+  /// unrestricted orbitals). Used by PrepareDimerGuessMixedSpin.
+  void OrderMOsbyEnergyAlpha();
+
+  /// Same as OrderMOsbyEnergyAlpha, but for the BETA channel (mos_beta_).
+  void OrderMOsbyEnergyBeta();
+
   /// Build a dimer starting guess by combining orbital information from two
   /// fragments.
   void PrepareDimerGuess(const Orbitals &orbitalsA, const Orbitals &orbitalsB);
+
+  /// PrepareDimerGuess for monomers of arbitrary charge and spin,
+  /// restricted or unrestricted (e.g. a neutral singlet donor and a charged
+  /// doublet acceptor); PrepareDimerGuess throws for spin != 1 or
+  /// unrestricted input and is kept unchanged for iqm.
+  ///
+  /// The dimer alpha and beta MO coefficients are built separately, block-
+  /// diagonal from the monomers' alpha and beta blocks (a restricted
+  /// monomer contributes the same block to both), so the dimer has the
+  /// monomers' combined alpha/beta occupations and the charge/spin
+  /// localization of the converged monomers.
+  void PrepareDimerGuessMixedSpin(const Orbitals &orbitalsA,
+                                  const Orbitals &orbitalsB);
 
   /// Compute transition dipoles for coupled excited states from the stored BSE
   /// data for the default restricted singlet BSE case.
@@ -573,6 +734,41 @@ class Orbitals {
 
   /// Compute transition dipoles for a specific excitation family.
   void CalcCoupledTransition_Dipoles(const QMStateType &type);
+
+  /// Dipole matrix elements between the lowest nstates BSE excitons of one
+  /// type (Singlet or Triplet for closed shells, ExcitonUKS for open
+  /// shells: the expression below for each spin block with its own MOs,
+  /// summed); nstates <= 0 or larger than the number stored takes all.
+  ///
+  /// Returns D_k (k = x, y, z), nstates x nstates, symmetric, in e*bohr:
+  ///   D_k(i,j) = <S_i|d_k|S_j> - delta_ij <0|d_k|0>,  d = -r (length gauge).
+  /// i != j: state-to-state transition dipoles (excited-state absorption,
+  /// f_ij = 2/3 (Omega_j - Omega_i) |D(i,j)|^2); i == j: unrelaxed change of
+  /// the electronic dipole moment on excitation (same as the dipole of
+  /// DensityMatrixWithoutGS). Both are independent of the origin.
+  ///
+  /// With X (and Y for full BSE) as (v,c) matrices in the BSE orbitals:
+  ///   <S_i|r|S_j> - delta_ij <0|r|0>
+  ///     =   sum_cc' [X_i^T X_j + Y_i^T Y_j]_cc' <c|r|c'>
+  ///       - sum_vv' [X_i X_j^T + Y_i Y_j^T]_vv' <v|r|v'>.
+  /// Exact within the singles space for TDA; for full BSE the quasi-boson
+  /// approximation (no X-Y cross terms; quadratic response would add
+  /// further terms).
+  std::array<Eigen::MatrixXd, 3> CalcExcitonTransitionDipoles(
+      const QMStateType &type, Index nstates) const;
+
+  /// <S^2> of the UKS reference determinant,
+  ///   M(M+1) + N_beta - sum_{i occ alpha, j occ beta} |<i_alpha|j_beta>|^2.
+  double GroundStateSpinSquared() const;
+
+  /// <S^2> of the stored UKS excitons (ExcitonUKS). For an excitation
+  /// sum Xa E^alpha + Xb E^beta acting on the reference (normalised):
+  ///   <S^2> = <S^2>_0 - [Q_cc.(Xa^T Xa) - Q_vv.(Xa Xa^T)
+  ///           + R_cc.(Xb^T Xb) - R_vv.(Xb Xb^T) + 2 Xa.(S_vv Xb S_cc^T)],
+  /// S = C_alpha^T S_AO C_beta, Q = S[:,occ_b] S[:,occ_b]^T,
+  /// R = S[occ_a,:]^T S[occ_a,:]; exact within the single excitations
+  /// (TDA). For the full BSE the X part, renormalised, is used.
+  Eigen::VectorXd ExcitonUKSSpinSquared() const;
 
   /// Write the orbital container to a checkpoint file on disk.
   void WriteToCpt(const std::string &filename) const;
@@ -597,6 +793,12 @@ class Orbitals {
   /// used.
   void SetFlagUseHqpOffdiag(bool flag) { use_Hqp_offdiag_ = flag; };
 
+  /// Returns true if QP data was obtained via QSGW (not perturbative GW).
+  /// When true, BSE must be built in the QP basis using rotated MO coefficients
+  /// C_qp = C_dft * U where U = QPdiag().eigenvectors().
+  bool isQSGW() const { return is_qsgw_; };
+  void setQSGW(bool flag) { is_qsgw_ = flag; };
+
   /// Return localized molecular orbitals, if available.
   const Eigen::MatrixXd &getLMOs() const { return lmos_; };
   /// Store localized molecular orbitals.
@@ -615,6 +817,12 @@ class Orbitals {
   void setNumofActiveElectrons(const Index active_electrons) {
     active_electrons_ = active_electrons;
   }
+
+  /// Core levels (as GWBSE::CountCoreLevels counts them) of the atoms of the
+  /// active region of a projection-based embedding; -1 if not set. The
+  /// embedded active space holds only these cores, not those of all atoms.
+  Index getActiveCoreLevels() const { return active_core_levels_; }
+  void setActiveCoreLevels(Index n) { active_core_levels_ = n; }
 
   /// Return the inactive-region density matrix used in embedding workflows.
   const Eigen::MatrixXd &getInactiveDensity() const { return inactivedensity_; }
@@ -704,6 +912,16 @@ class Orbitals {
   // returns indeces of a re-sorted vector of energies from lowest to highest
   std::vector<Index> SortEnergies();
 
+  // Same as SortEnergies, but for the ALPHA channel specifically -- unlike
+  // SortEnergies (which throws for hasUnrestrictedOrbitals()==true), this
+  // and SortEnergiesBeta below are meant to be called ON an unrestricted
+  // system, one channel at a time. Used by OrderMOsbyEnergyAlpha.
+  std::vector<Index> SortEnergiesAlpha();
+
+  // Same as SortEnergiesAlpha, but sorting mos_beta_.eigenvalues() instead.
+  // Used by OrderMOsbyEnergyBeta.
+  std::vector<Index> SortEnergiesBeta();
+
   void WriteToCpt(CheckpointFile &f) const;
 
   void ReadFromCpt(CheckpointFile &f);
@@ -733,6 +951,7 @@ class Orbitals {
   Eigen::MatrixXd lmos_;
   Eigen::VectorXd lmos_energies_;
   Index active_electrons_ = 0;
+  Index active_core_levels_ = -1;
   Eigen::MatrixXd inactivedensity_;
   Eigen::MatrixXd expandedMOs_;
 
@@ -742,6 +961,23 @@ class Orbitals {
   AOBasis auxbasis_;
 
   double qm_energy_ = 0;
+  // Natoms x 3, Hartree/Bohr; empty (rows()==0) means "not computed",
+  // matching the pattern of qm_energy_'s hasQMEnergy() check above but
+  // via emptiness rather than a sentinel value, since 0.0 is a
+  // legitimate force value on any individual component in a way it isn't
+  // for a total energy.
+  Eigen::MatrixXd forces_;
+  Eigen::MatrixXd excited_forces_;
+  std::string excited_forces_state_ = "";
+  Eigen::MatrixXd qp_gradients_;
+  std::vector<Index> qp_gradient_levels_;
+  Eigen::MatrixXd qp_gradients_beta_;
+  std::vector<Index> qp_gradient_levels_beta_;
+  Eigen::MatrixXd relaxed_density_;
+  Eigen::MatrixXd site_forces_;
+  Eigen::MatrixXd excited_site_forces_;
+  std::string relaxed_density_state_ = "";
+  Eigen::MatrixXd polarizability_;  // 3x3 if set
 
   Index total_charge_ = 0;
   Index total_spin_ = 1;
@@ -780,8 +1016,13 @@ class Orbitals {
   // singlet and triplet energies after perturbative dynamical screening
   Eigen::VectorXd BSE_singlet_energies_dynamic_;
   Eigen::VectorXd BSE_triplet_energies_dynamic_;
+  Eigen::VectorXd BSE_singlet_dynamic_change_;
+  Eigen::VectorXd BSE_triplet_dynamic_change_;
+  Eigen::VectorXd BSE_singlet_dynamic_iterations_;
+  Eigen::VectorXd BSE_triplet_dynamic_iterations_;
 
   bool use_Hqp_offdiag_ = false;
+  bool is_qsgw_ = false;  // true if QP data comes from a QSGW calculation
 
   // Spin-GW additions
   Eigen::VectorXd rpa_inputenergies_alpha_;
@@ -801,7 +1042,8 @@ class Orbitals {
   // Version 4: added vxc grid quality
   // Version 5: added the dft and aux basisset
   // Version 6: added spin in dft
-  static constexpr int orbitals_version() { return 8; }
+  // Version 9: added is_qsgw flag
+  static constexpr int orbitals_version() { return 9; }
 };
 
 }  // namespace xtp

@@ -19,6 +19,10 @@
  *
  */
 
+// Standard includes
+#include <algorithm>
+#include <cmath>
+
 // Third party includes
 #include <boost/algorithm/string.hpp>
 #include <boost/format.hpp>
@@ -26,16 +30,23 @@
 // VOTCA includes
 #include <stdexcept>
 #include <votca/tools/constants.h>
+#include <votca/tools/version.h>
 
 // Local VOTCA includes
+#include "votca/xtp/accelerate_lapack.h"
 #include "votca/xtp/basisset.h"
 #include "votca/xtp/bse.h"
+#include "votca/xtp/citations.h"
 #include "votca/xtp/ecpbasisset.h"
+#include "votca/xtp/excitontransitiondipoles.h"
 #include "votca/xtp/gwbse.h"
 #include "votca/xtp/logger.h"
-#include "votca/xtp/openmp_cuda.h"
+#include "votca/xtp/memorybudget.h"
 #include "votca/xtp/orbitals.h"
+#include "votca/xtp/ppm.h"
 #include "votca/xtp/rpa_uks.h"
+#include "votca/xtp/screening_kernels.h"
+#include "votca/xtp/screening_update.h"
 #include "votca/xtp/vxc_grid.h"
 #include "votca/xtp/vxc_potential.h"
 
@@ -45,6 +56,13 @@ namespace xtp {
 
 Index GWBSE::CountCoreLevels() {
   Index ignored_corelevels = 0;
+  // projection-based embedding: the active space holds only the cores of
+  // the active atoms, counted when the active region was set up
+  if (orbitals_.getActiveCoreLevels() >= 0 &&
+      2 * orbitals_.getNumberOfAlphaElectrons() ==
+          orbitals_.getNumOfActiveElectrons()) {
+    return orbitals_.getActiveCoreLevels();
+  }
   if (!orbitals_.hasECPName()) {
     ECPBasisSet basis;
     basis.Load("corelevels");
@@ -128,6 +146,26 @@ void GWBSE::Initialize(tools::Property& options) {
   std::string ignore_corelevels =
       options.get(".ignore_corelevels").as<std::string>();
 
+  inactive_mode_ = InactiveScreeningInput::Parse(
+      options.ifExistsReturnElseReturnDefault<std::string>(
+          ".inactive_screening", "none"));
+  // 0: from the --memory budget when the response is built
+  inactive_chunk_bytes_ = 1e9 * options.ifExistsReturnElseReturnDefault<double>(
+                                    ".inactive_screening_memory", 0.0);
+  stream_rpa_ =
+      options.ifExistsReturnElseReturnDefault<bool>(".stream_rpa", false);
+  inactive_virtual_cutoff_ = options.ifExistsReturnElseReturnDefault<double>(
+                                 ".inactive_screening_virtual_cutoff", 0.0) *
+                             tools::conv::ev2hrt;
+  if (inactive_mode_ != InactiveScreeningInput::Mode::None &&
+      ignore_corelevels != "none") {
+    // CountCoreLevels counts the cores of all atoms, the embedded active
+    // space holds only those of the active region
+    throw std::runtime_error(
+        "inactive_screening is not implemented together with "
+        "ignore_corelevels.");
+  }
+
   if (ignore_corelevels == "RPA" || ignore_corelevels == "GW" ||
       ignore_corelevels == "BSE") {
     Index ignored_corelevels = CountCoreLevels();
@@ -170,6 +208,107 @@ void GWBSE::Initialize(tools::Property& options) {
 
   Index bse_vmax = homo;
   Index bse_cmin = homo + 1;
+
+  // Energy caps on the GW and BSE windows (eV above the DFT LUMO / below the
+  // DFT HOMO; <= 0: off). They only shrink the windows set above, and never
+  // cut a (near-)degenerate set of levels.
+  {
+    const double qp_emax =
+        options.ifExistsReturnElseReturnDefault<double>(".qp_emax", 0.0);
+    const double qp_emin =
+        options.ifExistsReturnElseReturnDefault<double>(".qp_emin", 0.0);
+    const double bse_emax =
+        options.ifExistsReturnElseReturnDefault<double>(".bse_emax", 0.0);
+    const double bse_emin =
+        options.ifExistsReturnElseReturnDefault<double>(".bse_emin", 0.0);
+    std::vector<const Eigen::VectorXd*> spins{&orbitals_.MOs().eigenvalues()};
+    std::vector<Index> homos{is_uks ? orbitals_.getHomoAlpha() : homo};
+    if (is_uks) {
+      spins.push_back(&orbitals_.MOs_beta().eigenvalues());
+      homos.push_back(orbitals_.getHomoBeta());
+    }
+    // levels closer than this count as degenerate and stay together
+    constexpr double degenerate = 5e-4;  // Ha
+    // highest level (over the spins) within cap_ev above the LUMO
+    auto upper = [&](double cap_ev) {
+      Index last = homo + 1;
+      for (std::size_t s = 0; s < spins.size(); ++s) {
+        const Eigen::VectorXd& e = *spins[s];
+        const double limit = e(homos[s] + 1) + cap_ev * tools::conv::ev2hrt;
+        Index i = homos[s] + 1;
+        while (i + 1 < e.size() && e(i + 1) <= limit) {
+          ++i;
+        }
+        const double edge = e(i);  // keep the set degenerate with it
+        while (i + 1 < e.size() && e(i + 1) - edge < degenerate) {
+          ++i;
+        }
+        last = std::max(last, i);
+      }
+      return last;
+    };
+    // lowest level (over the spins) within cap_ev below the HOMO
+    auto lower = [&](double cap_ev) {
+      Index first = homo;
+      for (std::size_t s = 0; s < spins.size(); ++s) {
+        const Eigen::VectorXd& e = *spins[s];
+        const double limit = e(homos[s]) - cap_ev * tools::conv::ev2hrt;
+        Index i = homos[s];
+        while (i - 1 >= 0 && e(i - 1) >= limit) {
+          --i;
+        }
+        const double edge = e(i);
+        while (i - 1 >= 0 && edge - e(i - 1) < degenerate) {
+          --i;
+        }
+        first = std::min(first, i);
+      }
+      return first;
+    };
+    auto report = [&](const std::string& what, const std::string& option,
+                      double cap, Index before, Index after) {
+      XTP_LOG(Log::error, *pLog_)
+          << TimeStamp() << " " << what << " capped by " << option << " = "
+          << cap << " eV: " << before << " -> " << after << " ("
+          << std::abs(before - after) << " levels removed)" << flush;
+    };
+    if (qp_emax > 0.0) {
+      const Index cap = std::min(qpmax, upper(qp_emax));
+      report("GW window top", "qp_emax", qp_emax, qpmax, cap);
+      qpmax = cap;
+    }
+    if (qp_emin > 0.0) {
+      const Index cap = std::max(qpmin, lower(qp_emin));
+      report("GW window bottom", "qp_emin", qp_emin, qpmin, cap);
+      qpmin = cap;
+    }
+    if (bse_emax > 0.0) {
+      const Index cap = std::min(bse_cmax, upper(bse_emax));
+      report("BSE window top", "bse_emax", bse_emax, bse_cmax, cap);
+      bse_cmax = cap;
+    }
+    if (bse_emin > 0.0) {
+      const Index cap = std::max(bse_vmin, lower(bse_emin));
+      report("BSE window bottom", "bse_emin", bse_emin, bse_vmin, cap);
+      bse_vmin = cap;
+    }
+  }
+
+  if (inactive_.complete_g) {
+    // the inactive occupied levels in front belong to G only: no QP
+    // energies, no BSE holes for them
+    const Index nB = inactive_.n_inactive;
+    if (rpamin != 0) {
+      throw std::runtime_error(
+          "inactive_screening_complete_g needs all levels in the RPA range "
+          "(rpamin 0)");
+    }
+    qpmin = std::max(qpmin, nB);
+    bse_vmin = std::max(bse_vmin, nB);
+    XTP_LOG(Log::error, *pLog_)
+        << " Complete G: GW and BSE windows start at level " << nB
+        << " (the first active occupied level)" << flush;
+  }
 
   if (rpamin < 0 || rpamax < 0 || rpamin > rpamax) {
     throw std::runtime_error("Invalid RPA level range after setup/clamping.");
@@ -286,22 +425,19 @@ void GWBSE::Initialize(tools::Property& options) {
       BasisSet b;
       b.Load(auxbasis_name_);
     } catch (std::runtime_error&) {
-      std::runtime_error(
+      throw std::runtime_error(
           "There is no auxbasis from the dftcalculation nor did you specify an "
           "auxbasisset for the gwbse calculation. Also no auxiliary basisset "
           "for basisset " +
           dftbasis_name_ + " could be found!");
     }
     XTP_LOG(Log::error, *pLog_)
-        << " Could not find an auxbasisset using " << auxbasis_name_ << flush;
+        << " No auxbasisset given, using " << auxbasis_name_ << flush;
   }
 
   std::string mode = options.get("gw.mode").as<std::string>();
   if (mode == "G0W0") {
     gwopt_.gw_sc_max_iterations = 1;
-  } else if (mode == "evGW") {
-    gwopt_.g_sc_limit = 0.1 * gwopt_.gw_sc_limit;
-    gwopt_.eta = 0.1;
   }
 
   XTP_LOG(Log::error, *pLog_) << " Running GW as: " << mode << flush;
@@ -333,6 +469,7 @@ void GWBSE::Initialize(tools::Property& options) {
   }
   bseopt_.min_print_weight = options.get("bse.print_weight").as<double>();
   // print exciton WF composition weight larger than minimum
+  exciton_dipole_states_ = options.get("bse.exciton_dipoles").as<Index>();
 
   // possible tasks
   std::string tasks_string = options.get(".tasks").as<std::string>();
@@ -343,9 +480,14 @@ void GWBSE::Initialize(tools::Property& options) {
   }
 
   if (is_uks) {
+    // as for closed shells: "all" is GW + BSE, "exciton_uks" (or
+    // "excitons") alone is the BSE on the QP data stored in the .orb
+    if (tasks_string.find("all") != std::string::npos) {
+      do_gw_ = true;
+      do_bse_exciton_uks_ = true;
+    }
     if (tasks_string.find("excitons") != std::string::npos ||
         tasks_string.find("exciton_uks") != std::string::npos) {
-      do_gw_ = true;
       do_bse_exciton_uks_ = true;
     }
 
@@ -358,14 +500,14 @@ void GWBSE::Initialize(tools::Property& options) {
     }
   } else {
     if (tasks_string.find("all") != std::string::npos) {
-      if (is_uks) {
-        do_gw_ = true;
-        do_bse_exciton_uks_ = true;
-      } else {
-        do_gw_ = true;
-        do_bse_singlets_ = true;
-        do_bse_triplets_ = true;
-      }
+      do_gw_ = true;
+      do_bse_singlets_ = true;
+      do_bse_triplets_ = true;
+    }
+    if (tasks_string.find("exciton_uks") != std::string::npos) {
+      throw std::runtime_error(
+          "Invalid gwbse task for a closed-shell reference: 'exciton_uks' "
+          "needs unrestricted orbitals. Use 'singlets' and/or 'triplets'.");
     }
     if (tasks_string.find("singlets") != std::string::npos) {
       do_bse_singlets_ = true;
@@ -484,8 +626,8 @@ void GWBSE::Initialize(tools::Property& options) {
       }
 
       XTP_LOG(Log::error, *pLog_)
-          << " Deprecated GW QP options detected: "
-          << "qp_grid_steps=" << gwopt_.qp_grid_steps
+          << " Deprecated GW QP options detected: " << "qp_grid_steps="
+          << gwopt_.qp_grid_steps
           << " qp_grid_spacing=" << gwopt_.qp_grid_spacing
           << " -> mapped to qp_full_window_half_width="
           << gwopt_.qp_full_window_half_width
@@ -524,9 +666,80 @@ void GWBSE::Initialize(tools::Property& options) {
   gwopt_.qp_grid_search_mode =
       options.get("gw.qp_grid_search_mode").as<std::string>();
   gwopt_.qp_restrict_search = options.get("gw.qp_restrict_search").as<bool>();
+  gwopt_.qp_root_continuity = options.ifExistsReturnElseReturnDefault<bool>(
+      "gw.qp_root_continuity", true);
+  gwopt_.qp_root_tracking = options.ifExistsReturnElseReturnDefault<bool>(
+      "gw.qp_root_tracking", false);
+  core_exchange_ =
+      options.ifExistsReturnElseReturnDefault<bool>("gw.core_exchange", true);
+  gwopt_.screening_update =
+      options.ifExistsReturnElseReturnDefault<std::string>(
+          "gw.screening_update", "adaptive");
+  ScreeningUpdate::Parse(gwopt_.screening_update);  // validates
+  gwopt_.screening_update_ratio =
+      options.ifExistsReturnElseReturnDefault<double>(
+          "gw.screening_update_ratio", 0.1);
+  gwopt_.screening_update_max_inner =
+      options.ifExistsReturnElseReturnDefault<Index>(
+          "gw.screening_update_max_inner", 10);
   gwopt_.qp_zero_margin = options.get("gw.qp_zero_margin").as<double>();
   gwopt_.qp_virtual_min_energy =
       options.get("gw.qp_virtual_min_energy").as<double>();
+
+  // QSGW options
+  gwopt_.do_qsgw =
+      options.ifExistsReturnElseReturnDefault<bool>("gw.do_qsgw", false);
+  gwopt_.qsgw_max_iterations = options.ifExistsReturnElseReturnDefault<Index>(
+      "gw.qsgw_max_iterations", 50);
+  gwopt_.qsgw_sc_limit =
+      options.ifExistsReturnElseReturnDefault<double>("gw.qsgw_sc_limit", 1e-5);
+  gwopt_.qsgw_max_virt_correction =
+      options.ifExistsReturnElseReturnDefault<double>(
+          "gw.qsgw_max_virt_correction", 0.5);
+  gwopt_.qsgw_hartree_update = options.ifExistsReturnElseReturnDefault<bool>(
+      "gw.qsgw_hartree_update", true);
+  gwopt_.qsgw_hartree_screened = options.ifExistsReturnElseReturnDefault<bool>(
+      "gw.qsgw_hartree_screened", true);
+  gwopt_.reaction_shift_in_g = options.ifExistsReturnElseReturnDefault<bool>(
+      "gw.reaction_shift_in_g", true);
+  gwopt_.qsgw_regularization =
+      options.ifExistsReturnElseReturnDefault<std::string>(
+          "gw.qsgw_regularization", "eta");
+  if (gwopt_.qsgw_regularization != "eta" &&
+      gwopt_.qsgw_regularization != "srg") {
+    throw std::runtime_error("gw.qsgw_regularization must be eta or srg, got " +
+                             gwopt_.qsgw_regularization);
+  }
+  gwopt_.qsgw_srg_s =
+      options.ifExistsReturnElseReturnDefault<double>("gw.qsgw_srg_s", 500.0);
+  if (!(gwopt_.qsgw_srg_s > 0.0)) {
+    throw std::runtime_error("gw.qsgw_srg_s must be positive");
+  }
+  gwopt_.out_of_window_shift.mode = OutOfWindowShift::Parse(
+      options.ifExistsReturnElseReturnDefault<std::string>(
+          "gw.out_of_window_shift", "max"));
+  gwopt_.out_of_window_shift.fit_fraction =
+      options.ifExistsReturnElseReturnDefault<double>(
+          "gw.out_of_window_fit_fraction", 0.3);
+  if (gwopt_.out_of_window_shift.mode != OutOfWindowShift::Mode::Max) {
+    XTP_LOG(Log::error, *pLog_)
+        << " Levels outside the GW window shifted by: "
+        << OutOfWindowShift::Name(gwopt_.out_of_window_shift.mode)
+        << ((gwopt_.out_of_window_shift.mode == OutOfWindowShift::Mode::Linear)
+                ? " (fit fraction " +
+                      std::to_string(gwopt_.out_of_window_shift.fit_fraction) +
+                      ")"
+                : std::string())
+        << flush;
+  }
+  if (gwopt_.do_qsgw) {
+    XTP_LOG(Log::error, *pLog_)
+        << " QSGW enabled: max_iter=" << gwopt_.qsgw_max_iterations
+        << " sc_limit=" << gwopt_.qsgw_sc_limit << " Ha"
+        << " max_virt_correction=" << gwopt_.qsgw_max_virt_correction << " Ha ("
+        << gwopt_.qsgw_max_virt_correction * 27.2114 << " eV)" << std::flush;
+  }
+
   if (mode == "evGW") {
     if (gwopt_.gw_mixing_order == 0) {
       XTP_LOG(Log::error, *pLog_) << " evGW with plain update " << std::flush;
@@ -537,6 +750,16 @@ void GWBSE::Initialize(tools::Property& options) {
       XTP_LOG(Log::error, *pLog_) << " evGW with Anderson update with history "
                                   << gwopt_.gw_mixing_order << " using alpha "
                                   << gwopt_.gw_mixing_alpha << std::flush;
+    }
+    if (gwopt_.screening_update == "adaptive") {
+      XTP_LOG(Log::error, *pLog_)
+          << " evGW screening update: adaptive (ratio "
+          << gwopt_.screening_update_ratio << ", at most "
+          << gwopt_.screening_update_max_inner << " iterations per W)"
+          << std::flush;
+    } else {
+      XTP_LOG(Log::error, *pLog_)
+          << " evGW screening update: every iteration" << std::flush;
     }
   }
 
@@ -555,6 +778,38 @@ void GWBSE::Initialize(tools::Property& options) {
         << " Sigma plot spacing: " << sigma_plot_spacing_ << flush;
     XTP_LOG(Log::error, *pLog_)
         << " Sigma plot filename: " << sigma_plot_filename_ << flush;
+  }
+
+  if (options.exists("gw.sigma_dump")) {
+    if (gwopt_.sigma_integration != "ppm" &&
+        gwopt_.sigma_integration != "exact") {
+      throw std::runtime_error(
+          "gw.sigma_dump needs sigma_integrator ppm or exact");
+    }
+    if (gwopt_.do_qsgw) {
+      throw std::runtime_error("gw.sigma_dump is not implemented for QSGW");
+    }
+    do_sigma_dump_ = true;
+    sigma_dump_opt_.filename =
+        options.get("gw.sigma_dump.filename").as<std::string>();
+    sigma_dump_opt_.levels_emax_ev =
+        options.get("gw.sigma_dump.levels_emax").as<double>();
+    sigma_dump_opt_.imag_points =
+        options.get("gw.sigma_dump.imag_points").as<Index>();
+    sigma_dump_opt_.imag_scale =
+        options.get("gw.sigma_dump.imag_scale").as<double>();
+    sigma_dump_opt_.spectral_min =
+        options.get("gw.sigma_dump.spectral_min").as<double>();
+    sigma_dump_opt_.spectral_max =
+        options.get("gw.sigma_dump.spectral_max").as<double>();
+    sigma_dump_opt_.spectral_binwidth =
+        options.get("gw.sigma_dump.spectral_binwidth").as<double>();
+    sigma_dump_opt_.plot_steps =
+        options.get("gw.sigma_dump.plot_steps").as<Index>();
+    sigma_dump_opt_.plot_spacing =
+        options.get("gw.sigma_dump.plot_spacing").as<double>();
+    XTP_LOG(Log::error, *pLog_)
+        << " Sigma dump filename: " << sigma_dump_opt_.filename << flush;
   }
 }
 
@@ -675,6 +930,23 @@ void GWBSE::addoutput(tools::Property& summary) {
                        .str());
     }
   }
+  if (exciton_dipole_states_ > 0 && do_bse_exciton_uks_) {
+    ExcitonTransitionDipoles(orbitals_, QMStateType::ExcitonUKS,
+                             exciton_dipole_states_)
+        .AddToProperty(gwbse_summary);
+  }
+  if (exciton_dipole_states_ > 0 && !do_bse_exciton_uks_) {
+    if (do_bse_singlets_) {
+      ExcitonTransitionDipoles(orbitals_, QMStateType::Singlet,
+                               exciton_dipole_states_)
+          .AddToProperty(gwbse_summary);
+    }
+    if (do_bse_triplets_) {
+      ExcitonTransitionDipoles(orbitals_, QMStateType::Triplet,
+                               exciton_dipole_states_)
+          .AddToProperty(gwbse_summary);
+    }
+  }
   if (do_bse_exciton_uks_) {
     tools::Property& exciton_uks_summary = gwbse_summary.add("exciton_uks", "");
 
@@ -684,6 +956,11 @@ void GWBSE::addoutput(tools::Property& summary) {
       oscs =
           orbitals_.Oscillatorstrengths(QMStateType(QMStateType::ExcitonUKS));
     }
+    // spin contamination of the excitons
+    const Eigen::VectorXd s2 = orbitals_.ExcitonUKSSpinSquared();
+    exciton_uks_summary.setAttribute(
+        "reference_S2",
+        (boost::format("%1$.6f") % orbitals_.GroundStateSpinSquared()).str());
 
     for (Index state = 0;
          state <
@@ -695,6 +972,7 @@ void GWBSE::addoutput(tools::Property& summary) {
                         (boost::format("%1$+1.6f ") %
                          (orbitals_.BSEUKS().eigenvalues()(state) * hrt2ev))
                             .str());
+      level_summary.add("S2", (boost::format("%1$.6f") % s2(state)).str());
       const Index ndip =
           static_cast<Index>(orbitals_.TransitionDipoles().size());
       const Index nosc = static_cast<Index>(oscs.size());
@@ -801,26 +1079,24 @@ std::pair<Eigen::MatrixXd, Eigen::MatrixXd> GWBSE::CalculateVXCSpinResolved(
 }
 
 bool GWBSE::Evaluate() {
+  citations::Cite("Wehner:2018");
+  citations::Cite("Tirimbo:2020a");
+  if (gwopt_.do_qsgw) {
+    citations::Cite("vanSchilfgaarde:2006");
+  }
 
   // set the parallelization
   XTP_LOG(Log::error, *pLog_) << TimeStamp() << " Using "
                               << OPENMP::getMaxThreads() << " threads" << flush;
 
-  if (XTP_HAS_MKL_OVERLOAD()) {
-    XTP_LOG(Log::error, *pLog_)
-        << TimeStamp() << " Using MKL overload for Eigen " << flush;
-  } else {
-    XTP_LOG(Log::error, *pLog_)
-        << TimeStamp()
-        << " Using native Eigen implementation, no BLAS overload " << flush;
+  XTP_LOG(Log::error, *pLog_)
+      << TimeStamp() << " Using " << EigenBackendDescription() << flush;
+  if (accelerate::LapackAvailable()) {
+    XTP_LOG(Log::error, *pLog_) << TimeStamp()
+                                << " Screening eigensolvers and inverses call "
+                                   "Accelerate LAPACK directly"
+                                << flush;
   }
-  Index nogpus = OpenMP_CUDA::UsingGPUs();
-  if (nogpus > 0) {
-    XTP_LOG(Log::error, *pLog_)
-        << TimeStamp() << " Using CUDA support for tensor multiplication with "
-        << nogpus << " GPUs." << flush;
-  }
-
   XTP_LOG(Log::error, *pLog_)
       << TimeStamp() << " Molecule Coordinates [A] " << flush;
   for (QMAtom& atom : orbitals_.QMAtoms()) {
@@ -871,7 +1147,7 @@ bool GWBSE::Evaluate() {
          (!orbitals_.hasQPdiagAlpha() || !orbitals_.hasQPdiagBeta()))) {
       throw std::runtime_error(
           "You want no GW calculation but the orb file has no matching QP "
-          "coefficients.");
+          "coefficients. Add 'gw' to gwbse.tasks (or use 'all').");
     }
   }
   const bool is_uks = orbitals_.hasUnrestrictedOrbitals();
@@ -879,7 +1155,41 @@ bool GWBSE::Evaluate() {
   TCMatrix_gwbse_spin Mmn_spin;
   // rpamin here, because RPA needs till rpamin
   Index max_3c = std::max(bseopt_.cmax, gwopt_.qpmax);
+  if (stream_rpa_) {
+    if (!do_gw_ || gwopt_.do_qsgw || gwopt_.sigma_integration != "ppm" ||
+        inactive_mode_ != InactiveScreeningInput::Mode::None) {
+      throw std::runtime_error(
+          "GWBSE: stream_rpa is implemented for G0W0 and evGW with "
+          "sigma_integrator ppm, without QSGW and inactive_screening.");
+    }
+    if (do_dynamical_screening_bse_) {
+      throw std::runtime_error(
+          "GWBSE: stream_rpa has the streamed response only at the "
+          "plasmon-pole fitting points and at zero frequency, not for the "
+          "dynamical screening of the BSE.");
+    }
+    // occupied levels below the QP and BSE windows: only in the RPA (UKS:
+    // the same number in both spin channels, at most the lower HOMO's)
+    Index first_needed = gwopt_.qpmin;
+    if (do_bse_singlets_ || do_bse_triplets_ || do_bse_exciton_uks_) {
+      first_needed = std::min(first_needed, bseopt_.vmin);
+    }
+    const Index homo_low =
+        is_uks ? std::min(orbitals_.getHomoAlpha(), orbitals_.getHomoBeta())
+               : gwopt_.homo;
+    streamed_holes_ = std::clamp<Index>(first_needed - gwopt_.rpamin, 0,
+                                        homo_low + 1 - gwopt_.rpamin);
+    XTP_LOG(Log::error, *pLog_)
+        << TimeStamp() << " stream_rpa: " << streamed_holes_
+        << " occupied levels below the windows are not stored"
+        << (is_uks ? " (per spin)" : "") << "; their response is streamed"
+        << flush;
+  }
   if (is_uks) {
+    if (streamed_holes_ > 0) {
+      Mmn_spin.alpha.setExcludedHoles(streamed_holes_);
+      Mmn_spin.beta.setExcludedHoles(streamed_holes_);
+    }
     Mmn_spin.alpha.Initialize(auxbasis.AOBasisSize(), gwopt_.rpamin, max_3c,
                               gwopt_.rpamin, gwopt_.rpamax);
     Mmn_spin.beta.Initialize(auxbasis.AOBasisSize(), gwopt_.rpamin, max_3c,
@@ -891,6 +1201,18 @@ bool GWBSE::Evaluate() {
         << TimeStamp() << " Calculating beta spin Mmn " << flush;
     Mmn_spin.beta.Fill(auxbasis, dftbasis, orbitals_.MOs_beta().eigenvectors());
   } else {
+    if (inactive_.complete_g) {
+      // the inactive occupied levels in front stay in G, not in the RPA;
+      // only their rows in the other slices are stored
+      Mmn.setExcludedHoles(inactive_.n_inactive);
+      XTP_LOG(Log::error, *pLog_)
+          << TimeStamp() << " Complete G: the " << inactive_.n_inactive
+          << " inactive occupied levels enter the self-energy (and Vxc), "
+          << "not the RPA; their own slices are not stored" << flush;
+    }
+    if (streamed_holes_ > 0) {
+      Mmn.setExcludedHoles(streamed_holes_);
+    }
     Mmn.Initialize(auxbasis.AOBasisSize(), gwopt_.rpamin, max_3c, gwopt_.rpamin,
                    gwopt_.rpamax);
     XTP_LOG(Log::error, *pLog_)
@@ -905,6 +1227,193 @@ bool GWBSE::Evaluate() {
     XTP_LOG(Log::error, *pLog_)
         << TimeStamp() << " Calculated Mmn (3-center-repulsion x orbitals)  "
         << flush;
+  }
+  if (const std::string usage = MemoryBudget::Usage(); !usage.empty()) {
+    XTP_LOG(Log::error, *pLog_)
+        << TimeStamp() << " After Mmn: " << usage << flush;
+  }
+
+  // The environment's reaction field in the metric of Mmn. Needs only the
+  // auxiliary basis and its metric, so it stays valid however Mmn is later
+  // rotated, dressed or refilled (QSGW) -- all of it on this basis.
+  Eigen::MatrixXd reaction_field;
+  if (!environment_.empty()) {
+    std::chrono::time_point<std::chrono::system_clock> start =
+        std::chrono::system_clock::now();
+    Index n_explicit = 0;
+    for (const PolarSegment& seg : environment_.explicit_segments) {
+      n_explicit += seg.size();
+    }
+    Index n_shell = 0;
+    for (const PolarSegment& seg : environment_.shell_segments) {
+      n_shell += seg.size();
+    }
+    XTP_LOG(Log::error, *pLog_)
+        << TimeStamp() << " Environment screening: " << n_explicit
+        << " explicit Thole sites (exp_damp " << environment_.exp_damp << "), "
+        << n_shell << " shell sites (epsilon " << environment_.shell_dielectric
+        << ")" << flush;
+    const Eigen::MatrixXd B =
+        EnvironmentScreening::Kernel(auxbasis, environment_);
+    reaction_field = EnvironmentScreening::SymmetrizedReactionField(
+        B, is_uks ? Mmn_spin.alpha.InvSqrt() : Mmn.InvSqrt());
+    std::chrono::duration<double> elapsed_time =
+        std::chrono::system_clock::now() - start;
+    XTP_LOG(Log::error, *pLog_)
+        << TimeStamp() << " Built environment reaction field in "
+        << elapsed_time.count() << " seconds." << flush;
+  }
+
+  // Screening by the inactive region of a projection-based embedding
+  // (InactiveScreening): its response Y at the two plasmon-pole fitting
+  // points enters epsilon (ppm: TCMatrix_gwbse::setAdditionalResponse;
+  // exact Sigma: fitted poles as pseudo-transitions), so that the inactive
+  // region screens dynamically in GW. The BSE adds the static Y to its
+  // epsilon. An environment keeps its own reaction field in both.
+  Eigen::MatrixXd inactive_static_bse;  // empty without inactive screening
+  if (inactive_mode_ != InactiveScreeningInput::Mode::None) {
+    if (gwopt_.do_qsgw) {
+      throw std::runtime_error(
+          "GWBSE: inactive_screening is not implemented for QSGW.");
+    }
+    if (do_dynamical_screening_bse_) {
+      throw std::runtime_error(
+          "GWBSE: dynamical screening in the BSE is not implemented with "
+          "inactive_screening (the BSE has the inactive response only at "
+          "zero frequency).");
+    }
+    if (is_uks) {
+      throw std::runtime_error(
+          "GWBSE: inactive_screening is implemented for closed-shell "
+          "systems only.");
+    }
+    if (inactive_.mode != inactive_mode_) {
+      throw std::runtime_error(
+          "GWBSE: inactive_screening=" +
+          InactiveScreeningInput::Name(inactive_mode_) +
+          " needs the inactive region of a projection-based embedding "
+          "(dft_in_dft) prepared by the caller.");
+    }
+    if (inactive_.n_inactive == 0) {
+      XTP_LOG(Log::error, *pLog_)
+          << TimeStamp() << " Warning: the inactive region holds no occupied "
+          << "orbitals; inactive_screening has nothing to add" << flush;
+    }
+    std::chrono::time_point<std::chrono::system_clock> start =
+        std::chrono::system_clock::now();
+    XTP_LOG(Log::error, *pLog_)
+        << TimeStamp() << " Inactive-region screening ("
+        << InactiveScreeningInput::Name(inactive_mode_)
+        << "): " << inactive_.n_inactive
+        << " inactive occupied orbitals, response over "
+        << inactive_.occupied.cols() << " occupied"
+        << (inactive_.n_far > 0
+                ? " (" + std::to_string(inactive_.n_far) +
+                      " inactive orbitals beyond " +
+                      std::to_string(inactive_.radius * tools::conv::bohr2ang) +
+                      " Angstrom left out)"
+                : std::string())
+        << " x " << inactive_.virtuals.cols() << " virtual levels; projector "
+        << "idempotency error " << inactive_.idempotency_error << flush;
+    // the static point with the RPA's broadening, as calculate_epsilon_r(0),
+    // and the PPM's imaginary fitting point, from one integral pass
+    const PPM ppm;
+    const double w_i = ppm.ImaginaryFittingFrequency();
+    const std::vector<double> frequencies{RPA(*pLog_, Mmn).getEta(), w_i};
+    double chunk_bytes = inactive_chunk_bytes_;
+    if (chunk_bytes <= 0.0) {
+      // what the budget leaves after the stored integrals (default
+      // allowance without --memory), at least 1 GB
+      chunk_bytes = std::max(1e9, MemoryBudget::AvailableBytes());
+    }
+    {
+      Index nv = std::min(gwopt_.rpamax - orbitals_.getHomo(),
+                          inactive_.virtuals.cols());
+      if (inactive_virtual_cutoff_ > 0.0 && nv > 0) {
+        nv = std::min(
+            nv, Index((inactive_.virtual_energies.head(nv).array() <=
+                       inactive_.virtual_energies(0) + inactive_virtual_cutoff_)
+                          .count()));
+        XTP_LOG(Log::error, *pLog_)
+            << TimeStamp() << " Inactive response: " << nv
+            << " virtual levels up to "
+            << inactive_virtual_cutoff_ * tools::conv::hrt2ev
+            << " eV above the LUMO" << flush;
+      }
+      const double nvirt = double(nv);
+      const double total = 8.0 * double(inactive_.occupied.cols()) * nvirt *
+                           double(auxbasis.AOBasisSize());
+      XTP_LOG(Log::error, *pLog_)
+          << TimeStamp() << " Inactive response integrals: " << total / 1e9
+          << " GB in chunks of at most " << chunk_bytes / 1e9 << " GB ("
+          << Index(std::ceil(total / chunk_bytes))
+          << " pass(es) over the AO integrals)" << flush;
+    }
+    const std::vector<Eigen::MatrixXd> Ys = InactiveScreening::Kernels(
+        auxbasis, dftbasis, inactive_, Mmn,
+        orbitals_.MOs().eigenvalues().segment(
+            gwopt_.rpamin, gwopt_.rpamax - gwopt_.rpamin + 1),
+        orbitals_.getHomo(), gwopt_.rpamin, gwopt_.rpamax, chunk_bytes,
+        frequencies, inactive_virtual_cutoff_);
+    const Eigen::MatrixXd& Y = Ys.front();
+    {
+      std::chrono::duration<double> t =
+          std::chrono::system_clock::now() - start;
+      XTP_LOG(Log::error, *pLog_)
+          << TimeStamp() << " Inactive response at " << frequencies.size()
+          << " frequencies in " << t.count() << " seconds" << flush;
+    }
+    const Eigen::VectorXd y = SymmetricEigen(Y, false).values;
+    if (y.minCoeff() < -1e-6 * std::max(1.0, y.maxCoeff())) {
+      XTP_LOG(Log::error, *pLog_)
+          << TimeStamp() << " Warning: the inactive response has a negative "
+          << "eigenvalue " << y.minCoeff() << " (max " << y.maxCoeff()
+          << "); is the embedding converged?" << flush;
+    }
+    {
+      const Eigen::MatrixXd& Y_i = Ys[1];
+      // the BSE: epsilon_BSE = 1 + X_A + Y at zero frequency, which gives
+      // the same W as the combined reaction field, without redressing the
+      // integrals; the environment keeps its reaction field
+      inactive_static_bse = Y;
+      if (gwopt_.sigma_integration == "ppm") {
+        // exactly at the two points the PPM fits
+        Mmn.setAdditionalResponse(
+            {{false, ppm.RealFittingFrequency(), Y}, {true, w_i, Y_i}});
+        XTP_LOG(Log::error, *pLog_)
+            << TimeStamp() << " Inactive region enters the plasmon-pole "
+            << "model of W (responses at 0 and " << w_i
+            << "i Ha); GW keeps only the environment's reaction field" << flush;
+      } else {
+        // exact Sigma: the inactive region as poles fitted at the same
+        // two points, which become pseudo-transitions of the RPA
+        const InactiveScreening::PoleFit fit =
+            InactiveScreening::FitPoles(Y, Y_i, w_i);
+        XTP_LOG(Log::error, *pLog_)
+            << TimeStamp() << " Inactive region as " << fit.energies.size()
+            << " poles fitted at 0 and " << w_i << "i Ha (energies "
+            << (fit.energies.size() ? fit.energies.minCoeff() : 0.0) << " to "
+            << (fit.energies.size() ? fit.energies.maxCoeff() : 0.0) << " Ha; "
+            << fit.dropped << " directions below tolerance, " << fit.clipped
+            << " modes clipped); they enter the RPA of "
+            << gwopt_.sigma_integration << " Sigma as pseudo-transitions"
+            << flush;
+        if (fit.clipped > 0) {
+          XTP_LOG(Log::error, *pLog_)
+              << TimeStamp() << " Warning: " << fit.clipped
+              << " inactive modes have no real pole frequency (expected "
+              << "only for inactive_screening exact); the fit is then not "
+              << "exact at the two points" << flush;
+        }
+        Mmn.setAdditionalPoles(fit.energies, fit.vectors);
+      }
+    }
+    std::chrono::duration<double> elapsed_time =
+        std::chrono::system_clock::now() - start;
+    XTP_LOG(Log::error, *pLog_)
+        << TimeStamp() << " Built inactive-region response in "
+        << elapsed_time.count() << " seconds; eigenvalues of the static Y in ["
+        << y.minCoeff() << ", " << y.maxCoeff() << "]" << flush;
   }
 
   Eigen::MatrixXd Hqp;
@@ -949,32 +1458,117 @@ bool GWBSE::Evaluate() {
       gwopt_uks.quadrature_scheme = gwopt_.quadrature_scheme;
       gwopt_uks.order = gwopt_.order;
       gwopt_uks.alpha = gwopt_.alpha;
+      gwopt_uks.out_of_window_shift = gwopt_.out_of_window_shift;
       gwopt_uks.qp_restrict_search = gwopt_.qp_restrict_search;
+      gwopt_uks.qp_root_continuity = gwopt_.qp_root_continuity;
+      gwopt_uks.screening_update = gwopt_.screening_update;
+      gwopt_uks.qp_root_tracking = gwopt_.qp_root_tracking;
+      gwopt_uks.screening_update_ratio = gwopt_.screening_update_ratio;
+      gwopt_uks.screening_update_max_inner = gwopt_.screening_update_max_inner;
       gwopt_uks.qp_zero_margin = gwopt_.qp_zero_margin;
       gwopt_uks.qp_virtual_min_energy = gwopt_.qp_virtual_min_energy;
       gwopt_uks.qp_root_finder = gwopt_.qp_root_finder;
       gwopt_uks.qp_grid_search_mode = gwopt_.qp_grid_search_mode;
+      gwopt_uks.qsgw_max_iterations = gwopt_.qsgw_max_iterations;
+      gwopt_uks.qsgw_sc_limit = gwopt_.qsgw_sc_limit;
+      gwopt_uks.qsgw_max_virt_correction = gwopt_.qsgw_max_virt_correction;
+      gwopt_uks.qsgw_hartree_update = gwopt_.qsgw_hartree_update;
+      gwopt_uks.qsgw_hartree_screened = gwopt_.qsgw_hartree_screened;
+      gwopt_uks.qsgw_regularization = gwopt_.qsgw_regularization;
+      gwopt_uks.qsgw_srg_s = gwopt_.qsgw_srg_s;
 
       GW_UKS gw = GW_UKS(*pLog_, Mmn_spin, vxc.first, vxc.second,
                          orbitals_.MOs().eigenvalues(),
                          orbitals_.MOs_beta().eigenvalues());
       gw.configure(gwopt_uks);
+      gw.setReactionField(reaction_field);
+      if (streamed_holes_ > 0) {
+        // the response of the levels not stored, at the plasmon-pole
+        // fitting points, with the RPA energies of each screening build;
+        // per spin with half the closed-shell weight, both on Mmn.alpha
+        gw.setScreeningHook([&](const Eigen::VectorXd& rpa_alpha,
+                                const Eigen::VectorXd& rpa_beta) {
+          const PPM ppm;
+          const double w_i = ppm.ImaginaryFittingFrequency();
+          const std::vector<double> frequencies{
+              RPA_UKS(*pLog_, Mmn_spin).getEta(), w_i};
+          std::vector<Eigen::MatrixXd> Ya;
+          std::vector<Eigen::MatrixXd> Yb;
+          StreamedResponse(auxbasis, dftbasis, Mmn_spin.alpha,
+                           orbitals_.MOs().eigenvectors(),
+                           orbitals_.getHomoAlpha(), rpa_alpha, frequencies,
+                           Ya);
+          StreamedResponse(auxbasis, dftbasis, Mmn_spin.alpha,
+                           orbitals_.MOs_beta().eigenvectors(),
+                           orbitals_.getHomoBeta(), rpa_beta, frequencies, Yb);
+          Mmn_spin.alpha.setAdditionalResponse(
+              {{false, ppm.RealFittingFrequency(), 0.5 * (Ya[0] + Yb[0])},
+               {true, w_i, 0.5 * (Ya[1] + Yb[1])}});
+        });
+      }
+      if (gwopt_.rpamin > 0 && core_exchange_) {
+        gw.setCoreExchange(
+            TCMatrix_gwbse::CoreExchange(
+                auxbasis, dftbasis, orbitals_.MOs().eigenvectors(),
+                gwopt_.rpamin, gwopt_.qpmin, gwopt_.qpmax),
+            TCMatrix_gwbse::CoreExchange(
+                auxbasis, dftbasis, orbitals_.MOs_beta().eigenvectors(),
+                gwopt_.rpamin, gwopt_.qpmin, gwopt_.qpmax));
+        XTP_LOG(Log::error, *pLog_)
+            << TimeStamp() << " Sigma_x includes the exchange with the "
+            << gwopt_.rpamin << " frozen core levels" << flush;
+      }
       gw.CalculateGWPerturbation();
+      if (!sigma_plot_states_.empty()) {
+        gw.PlotSigma(sigma_plot_filename_, sigma_plot_steps_,
+                     sigma_plot_spacing_, sigma_plot_states_);
+      }
       orbitals_.QPpertEnergiesAlpha() = gw.getGWAResultsAlpha();
       orbitals_.QPpertEnergiesBeta() = gw.getGWAResultsBeta();
       orbitals_.RPAInputEnergiesAlpha() = gw.RPAInputEnergiesAlpha();
       orbitals_.RPAInputEnergiesBeta() = gw.RPAInputEnergiesBeta();
-      gw.CalculateHQP();
-      Hqp_alpha = gw.getHQPAlpha();
-      Hqp_beta = gw.getHQPBeta();
-      Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es_alpha =
-          gw.DiagonalizeQPHamiltonianAlpha();
-      Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es_beta =
-          gw.DiagonalizeQPHamiltonianBeta();
-      orbitals_.QPdiagAlpha().eigenvectors() = es_alpha.eigenvectors();
-      orbitals_.QPdiagAlpha().eigenvalues() = es_alpha.eigenvalues();
-      orbitals_.QPdiagBeta().eigenvectors() = es_beta.eigenvectors();
-      orbitals_.QPdiagBeta().eigenvalues() = es_beta.eigenvalues();
+      if (gwopt_.do_qsgw) {
+        // QSGW of both spins on the G0W0/evGW seed (kept in QPpert);
+        // QPdiagAlpha/Beta hold U_s (DFT MOs -> QSGW orbitals) and the QSGW
+        // energies, as QPdiag for closed shells
+        gw.CalculateQSGW();
+        gw.PrintQSGW((gwopt_.gw_sc_max_iterations == 1) ? "G0W0" : "evGW");
+        const Eigen::VectorXd e_a = gw.getGWAResultsAlpha();
+        const Eigen::VectorXd e_b = gw.getGWAResultsBeta();
+        orbitals_.QPdiagAlpha().eigenvalues() = e_a;
+        orbitals_.QPdiagAlpha().eigenvectors() = gw.getQSGWRotationAlpha();
+        orbitals_.QPdiagBeta().eigenvalues() = e_b;
+        orbitals_.QPdiagBeta().eigenvectors() = gw.getQSGWRotationBeta();
+        orbitals_.setQSGW(true);
+        orbitals_.RPAInputEnergiesAlpha() = gw.RPAInputEnergiesAlpha();
+        orbitals_.RPAInputEnergiesBeta() = gw.RPAInputEnergiesBeta();
+        // the BSE in the QSGW orbitals of each spin; H_qp diagonal there
+        XTP_LOG(Log::error, *pLog_)
+            << TimeStamp() << " Rebuilding alpha/beta Mmn in the QSGW orbitals"
+            << flush;
+        Mmn_spin.alpha.Fill(auxbasis, dftbasis, orbitals_.BSEOrbitalsAlpha());
+        Mmn_spin.beta.Fill(auxbasis, dftbasis, orbitals_.BSEOrbitalsBeta());
+        Hqp_alpha = e_a.asDiagonal();
+        Hqp_beta = e_b.asDiagonal();
+      } else {
+        orbitals_.setQSGW(false);
+        gw.CalculateHQP();
+        Hqp_alpha = gw.getHQPAlpha();
+        Hqp_beta = gw.getHQPBeta();
+        if (do_sigma_dump_) {
+          gw.DumpSigma(sigma_dump_opt_,
+                       (gwopt_.gw_sc_max_iterations > 1) ? "evGW" : "G0W0",
+                       votca::tools::ToolsVersionStr());
+        }
+        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es_alpha =
+            gw.DiagonalizeQPHamiltonianAlpha();
+        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es_beta =
+            gw.DiagonalizeQPHamiltonianBeta();
+        orbitals_.QPdiagAlpha().eigenvectors() = es_alpha.eigenvectors();
+        orbitals_.QPdiagAlpha().eigenvalues() = es_alpha.eigenvalues();
+        orbitals_.QPdiagBeta().eigenvectors() = es_beta.eigenvectors();
+        orbitals_.QPdiagBeta().eigenvalues() = es_beta.eigenvalues();
+      }
       std::chrono::duration<double> elapsed_time =
           std::chrono::system_clock::now() - start;
       XTP_LOG(Log::error, *pLog_)
@@ -984,6 +1578,31 @@ bool GWBSE::Evaluate() {
       Eigen::MatrixXd vxc = CalculateVXC(dftbasis);
       GW gw = GW(*pLog_, Mmn, vxc, orbitals_.MOs().eigenvalues());
       gw.configure(gwopt_);
+      gw.setKeepScreeningData(do_sigma_dump_);
+      gw.setReactionField(reaction_field);
+      if (streamed_holes_ > 0) {
+        // the response of the levels not stored, at the plasmon-pole
+        // fitting points, with the RPA energies of each screening build
+        // (G0W0: once; evGW: every rebuild)
+        gw.setScreeningHook([&](const Eigen::VectorXd& rpa_energies) {
+          const PPM ppm;
+          const double w_i = ppm.ImaginaryFittingFrequency();
+          std::vector<Eigen::MatrixXd> Y;
+          StreamedResponse(auxbasis, dftbasis, Mmn,
+                           orbitals_.MOs().eigenvectors(), gwopt_.homo,
+                           rpa_energies, {RPA(*pLog_, Mmn).getEta(), w_i}, Y);
+          Mmn.setAdditionalResponse(
+              {{false, ppm.RealFittingFrequency(), Y[0]}, {true, w_i, Y[1]}});
+        });
+      }
+      if (gwopt_.rpamin > 0 && core_exchange_) {
+        gw.setCoreExchange(TCMatrix_gwbse::CoreExchange(
+            auxbasis, dftbasis, orbitals_.MOs().eigenvectors(), gwopt_.rpamin,
+            gwopt_.qpmin, gwopt_.qpmax));
+        XTP_LOG(Log::error, *pLog_)
+            << TimeStamp() << " Sigma_x includes the exchange with the "
+            << gwopt_.rpamin << " frozen core levels" << flush;
+      }
 
       gw.CalculateGWPerturbation();
 
@@ -997,21 +1616,66 @@ bool GWBSE::Evaluate() {
 
       XTP_LOG(Log::info, *pLog_)
           << TimeStamp() << " Calculating offdiagonal part of Sigma  " << flush;
-      gw.CalculateHQP();
-      XTP_LOG(Log::error, *pLog_)
-          << TimeStamp() << " Calculated offdiagonal part of Sigma  " << flush;
+      if (gwopt_.do_qsgw) {
+        // QSGW: iterate rotation of Mmn until QP energies converge.
+        gw.CalculateQSGW();
 
-      Hqp = gw.getHQP();
+        // Print seed vs QSGW comparison. Label the seed column by what
+        // CalculateGWPerturbation ran: G0W0 if one iteration, evGW otherwise.
+        const std::string seed_label =
+            (gwopt_.gw_sc_max_iterations == 1) ? "G0W0" : "evGW";
+        Eigen::VectorXd qsgw_energies = gw.getGWAResults();
+        gw.PrintQSGW_Energies(seed_label, gw.getQSGWSeedEnergies(),
+                              qsgw_energies);
+        gw.PrintQSGW_Composition();
 
-      Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es =
-          gw.DiagonalizeQPHamiltonian();
-      if (es.info() == Eigen::ComputationInfo::Success) {
+        // The QSGW orbitals and energies: QPdiag holds U (DFT MOs -> QSGW
+        // orbitals, columns) and the energies, so that BSE-only runs from the
+        // .orb file and everything built from the BSE vectors (transition
+        // dipoles, densities) use C_qp = C_dft U (Orbitals::BSEOrbitals).
+        // QPpertEnergies() keeps the G0W0/evGW seed. The RPA energies are
+        // the QSGW ones in the window.
+        orbitals_.QPdiag().eigenvalues() = qsgw_energies;
+        orbitals_.QPdiag().eigenvectors() = gw.getQSGWRotation();
+        orbitals_.setQSGW(true);
+        orbitals_.RPAInputEnergies() = gw.RPAInputEnergies();
+
+        // The BSE in the QSGW orbitals: integrals refilled with C_qp (levels
+        // outside the GW window stay DFT MOs, scissor-shifted in the RPA
+        // energies and in AdjustHqpSize), and H_qp is diagonal.
         XTP_LOG(Log::error, *pLog_)
-            << TimeStamp() << " Diagonalized QP Hamiltonian  " << flush;
-      }
+            << TimeStamp() << " Rebuilding Mmn in QSGW QP wavefunction basis"
+            << flush;
+        Mmn.Fill(auxbasis, dftbasis, orbitals_.BSEOrbitals());
+        XTP_LOG(Log::error, *pLog_)
+            << TimeStamp() << " Rebuilt Mmn (3-center-repulsion x QP orbitals)"
+            << flush;
+        Hqp = qsgw_energies.asDiagonal();
+      } else {
+        orbitals_.setQSGW(false);
+        gw.CalculateHQP();
+        XTP_LOG(Log::error, *pLog_)
+            << TimeStamp() << " Calculated offdiagonal part of Sigma  "
+            << flush;
 
-      orbitals_.QPdiag().eigenvectors() = es.eigenvectors();
-      orbitals_.QPdiag().eigenvalues() = es.eigenvalues();
+        Hqp = gw.getHQP();
+
+        if (do_sigma_dump_) {
+          gw.DumpSigma(sigma_dump_opt_,
+                       (gwopt_.gw_sc_max_iterations > 1) ? "evGW" : "G0W0",
+                       votca::tools::ToolsVersionStr());
+        }
+
+        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es =
+            gw.DiagonalizeQPHamiltonian();
+        if (es.info() == Eigen::ComputationInfo::Success) {
+          XTP_LOG(Log::error, *pLog_)
+              << TimeStamp() << " Diagonalized QP Hamiltonian  " << flush;
+        }
+
+        orbitals_.QPdiag().eigenvectors() = es.eigenvectors();
+        orbitals_.QPdiag().eigenvalues() = es.eigenvalues();
+      }
       std::chrono::duration<double> elapsed_time =
           std::chrono::system_clock::now() - start;
       XTP_LOG(Log::error, *pLog_)
@@ -1029,7 +1693,17 @@ bool GWBSE::Evaluate() {
           ".orb file, rerun your GW calculation");
     }
 
-    if (is_uks) {
+    if (is_uks && orbitals_.isQSGW()) {
+      // UKS QSGW BSE-only run: integrals in the stored QSGW orbitals
+      XTP_LOG(Log::error, *pLog_)
+          << TimeStamp()
+          << " Rebuilding alpha/beta Mmn in the QSGW orbitals (BSE-only)"
+          << flush;
+      Mmn_spin.alpha.Fill(auxbasis, dftbasis, orbitals_.BSEOrbitalsAlpha());
+      Mmn_spin.beta.Fill(auxbasis, dftbasis, orbitals_.BSEOrbitalsBeta());
+      Hqp_alpha = orbitals_.QPdiagAlpha().eigenvalues().asDiagonal();
+      Hqp_beta = orbitals_.QPdiagBeta().eigenvalues().asDiagonal();
+    } else if (is_uks) {
       const Eigen::MatrixXd& qpcoeff_alpha =
           orbitals_.QPdiagAlpha().eigenvectors();
       const Eigen::MatrixXd& qpcoeff_beta =
@@ -1041,6 +1715,18 @@ bool GWBSE::Evaluate() {
       Hqp_beta = qpcoeff_beta *
                  orbitals_.QPdiagBeta().eigenvalues().asDiagonal() *
                  qpcoeff_beta.transpose();
+    } else if (orbitals_.isQSGW()) {
+      // QSGW BSE-only run: rebuild Mmn_ in the QSGW orbitals stored in
+      // QPdiag. Hqp is diagonal in that basis.
+      XTP_LOG(Log::error, *pLog_)
+          << TimeStamp()
+          << " Rebuilding Mmn in QSGW QP wavefunction basis (BSE-only)"
+          << flush;
+      Mmn.Fill(auxbasis, dftbasis, orbitals_.BSEOrbitals());
+      XTP_LOG(Log::error, *pLog_)
+          << TimeStamp() << " Rebuilt Mmn (3-center-repulsion x QP orbitals)"
+          << flush;
+      Hqp = orbitals_.QPdiag().eigenvalues().asDiagonal();
     } else {
       const Eigen::MatrixXd& qpcoeff = orbitals_.QPdiag().eigenvectors();
 
@@ -1060,21 +1746,36 @@ bool GWBSE::Evaluate() {
       // Build a single spin-summed dielectric screening from the unrestricted
       // RPA response and reuse it for both exciton spin channels.
       RPA_UKS rpa_uks_bse(*pLog_, Mmn_spin);
+      Mmn_spin.alpha.setAdditionalResponse({});
+      // the environment: dressed integrals (K_reac in the kernel) or bare
+      // ones with W_tot, see BSE_UKS::setReactionField
+      BSE_UKS bse_uks(*pLog_, Mmn_spin);
+      bse_uks.setReactionField(reaction_field, environment_.include_kreac);
+      bse_uks.MatchDressingToRoute();
+      if (streamed_holes_ > 0) {
+        // the streamed response at zero frequency, with the energies the
+        // BSE screens with
+        const std::vector<double> frequencies{rpa_uks_bse.getEta()};
+        std::vector<Eigen::MatrixXd> Ya;
+        std::vector<Eigen::MatrixXd> Yb;
+        StreamedResponse(auxbasis, dftbasis, Mmn_spin.alpha,
+                         orbitals_.MOs().eigenvectors(),
+                         orbitals_.getHomoAlpha(),
+                         orbitals_.RPAInputEnergiesAlpha(), frequencies, Ya);
+        StreamedResponse(auxbasis, dftbasis, Mmn_spin.alpha,
+                         orbitals_.MOs_beta().eigenvectors(),
+                         orbitals_.getHomoBeta(),
+                         orbitals_.RPAInputEnergiesBeta(), frequencies, Yb);
+        Mmn_spin.alpha.setAdditionalResponse(
+            {{false, 0.0, 0.5 * (Ya[0] + Yb[0])}});
+      }
       rpa_uks_bse.configure(orbitals_.getHomoAlpha(), orbitals_.getHomoBeta(),
                             bseopt_.rpamin, bseopt_.rpamax);
       rpa_uks_bse.setRPAInputEnergies(orbitals_.RPAInputEnergiesAlpha(),
                                       orbitals_.RPAInputEnergiesBeta());
 
-      Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es_bse(
-          rpa_uks_bse.calculate_epsilon_r(0.0));
-
-      Eigen::VectorXd epsilon_0_inv_bse =
-          Eigen::VectorXd::Zero(es_bse.eigenvalues().size());
-      for (Index i = 0; i < es_bse.eigenvalues().size(); ++i) {
-        if (es_bse.eigenvalues()(i) > 1e-8) {
-          epsilon_0_inv_bse(i) = 1.0 / es_bse.eigenvalues()(i);
-        }
-      }
+      const SymmetricEigenSystem W_bse =
+          bse_uks.ScreenedInteraction(rpa_uks_bse.calculate_epsilon_r(0.0));
 
       if (do_bse_exciton_uks_) {
         BSE_UKS::options bseopt_uks;
@@ -1095,11 +1796,10 @@ bool GWBSE::Evaluate() {
         bseopt_uks.max_dyn_iter = bseopt_.max_dyn_iter;
         bseopt_uks.dyn_tolerance = bseopt_.dyn_tolerance;
 
-        BSE_UKS bse_uks(*pLog_, Mmn_spin);
         bse_uks.configure_with_precomputed_screening(
             bseopt_uks, orbitals_.getHomoAlpha(), orbitals_.getHomoBeta(),
             orbitals_.RPAInputEnergiesAlpha(), orbitals_.RPAInputEnergiesBeta(),
-            Hqp_alpha, Hqp_beta, epsilon_0_inv_bse, es_bse.eigenvectors());
+            Hqp_alpha, Hqp_beta, W_bse.values, W_bse.vectors);
 
         bse_uks.Solve_excitons_uks(orbitals_);
         XTP_LOG(Log::error, *pLog_)
@@ -1110,9 +1810,33 @@ bool GWBSE::Evaluate() {
         if (do_dynamical_screening_bse_) {
           bse_uks.Perturbative_DynamicalScreening(orbitals_);
         }
+        if (exciton_dipole_states_ > 0) {
+          ExcitonTransitionDipoles(orbitals_, QMStateType::ExcitonUKS,
+                                   exciton_dipole_states_)
+              .Print(*pLog_);
+        }
       }
     } else {
+      // the BSE screens statically: the inactive region enters epsilon at
+      // zero frequency, the environment through its reaction field (so the
+      // integrals keep GW's dressing)
+      Mmn.setAdditionalPoles(Eigen::VectorXd(), Eigen::MatrixXd());
+      if (streamed_holes_ > 0) {
+        // again with the energies the BSE screens with
+        std::vector<Eigen::MatrixXd> Y;
+        StreamedResponse(auxbasis, dftbasis, Mmn,
+                         orbitals_.MOs().eigenvectors(), gwopt_.homo,
+                         orbitals_.RPAInputEnergies(),
+                         {RPA(*pLog_, Mmn).getEta()}, Y);
+        inactive_static_bse = Y[0];
+      }
       BSE bse = BSE(*pLog_, Mmn);
+      if (inactive_static_bse.size() > 0) {
+        Mmn.setAdditionalResponse({{false, 0.0, inactive_static_bse}});
+      } else {
+        Mmn.setAdditionalResponse({});
+      }
+      bse.setReactionField(reaction_field, environment_.include_kreac);
       bse.configure(bseopt_, orbitals_.RPAInputEnergies(), Hqp);
 
       if (do_bse_triplets_) {
@@ -1140,6 +1864,18 @@ bool GWBSE::Evaluate() {
                                               orbitals_);
         }
       }
+      if (exciton_dipole_states_ > 0) {
+        if (do_bse_singlets_) {
+          ExcitonTransitionDipoles(orbitals_, QMStateType::Singlet,
+                                   exciton_dipole_states_)
+              .Print(*pLog_);
+        }
+        if (do_bse_triplets_) {
+          ExcitonTransitionDipoles(orbitals_, QMStateType::Triplet,
+                                   exciton_dipole_states_)
+              .Print(*pLog_);
+        }
+      }
     }
 
     std::chrono::duration<double> elapsed_time =
@@ -1147,9 +1883,48 @@ bool GWBSE::Evaluate() {
     XTP_LOG(Log::error, *pLog_) << TimeStamp() << " BSE calculation took "
                                 << elapsed_time.count() << " seconds." << flush;
   }
+  if (const std::string usage = MemoryBudget::Usage(); !usage.empty()) {
+    XTP_LOG(Log::error, *pLog_)
+        << TimeStamp() << " End of GWBSE: " << usage << flush;
+  }
   XTP_LOG(Log::error, *pLog_)
       << TimeStamp() << " GWBSE calculation finished " << flush;
   return true;
+}
+
+Eigen::MatrixXd GWBSE::StreamedResponse(const AOBasis& auxbasis,
+                                        const AOBasis& dftbasis,
+                                        const TCMatrix_gwbse& Mmn,
+                                        const Eigen::MatrixXd& C, Index homo,
+                                        const Eigen::VectorXd& rpa_energies,
+                                        const std::vector<double>& frequencies,
+                                        std::vector<Eigen::MatrixXd>& Y) const {
+  std::chrono::time_point<std::chrono::system_clock> start =
+      std::chrono::system_clock::now();
+  const Index nh = streamed_holes_;
+  const Index nv = gwopt_.rpamax - homo;
+  const Index lumo = homo + 1 - gwopt_.rpamin;  // in rpa_energies
+  double chunk_bytes = inactive_chunk_bytes_;
+  if (chunk_bytes <= 0.0) {
+    chunk_bytes = std::max(1e9, MemoryBudget::AvailableBytes());
+  }
+  Y = InactiveScreening::Responses(
+      auxbasis, dftbasis, C.middleCols(gwopt_.rpamin, nh),
+      rpa_energies.head(nh), C.middleCols(homo + 1, nv),
+      rpa_energies.segment(lumo, nv), chunk_bytes, frequencies, Mmn.InvSqrt());
+  for (Eigen::MatrixXd& y : Y) {
+    y = 0.5 * (y + y.transpose()).eval();
+  }
+  const double total =
+      8.0 * double(nh) * double(nv) * double(auxbasis.AOBasisSize());
+  std::chrono::duration<double> t = std::chrono::system_clock::now() - start;
+  XTP_LOG(Log::error, *pLog_)
+      << TimeStamp() << " Streamed the response of " << nh
+      << " occupied levels at " << frequencies.size() << " frequencies ("
+      << total / 1e9 << " GB of integrals in "
+      << Index(std::ceil(total / chunk_bytes)) << " pass(es)) in " << t.count()
+      << " seconds" << flush;
+  return Y.front();
 }
 
 }  // namespace xtp

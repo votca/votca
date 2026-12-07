@@ -4,7 +4,7 @@
   <spin help="Molecular multiplicity" default="1" choices="int+" />
   <basisset help="Basis set for MOs" default="def2-tzvp" />
   <auxbasisset help="Auxiliary basis set for RI" default="OPTIONAL" />
-  <externalfield help="Field given in x y z components" unit="Hartree/bohr" default="OPTIONAL" />
+  <externalfield help="Homogeneous field F in x y z components: adds -F.(r-R_com) for the electrons and Z_A F.(R_A-R_com) for the nuclei, so dE/dF is the dipole" unit="Hartree/bohr" default="OPTIONAL" />
   <executable help="Path to executable for dftpackage" default="OPTIONAL" />
   <ecp help="Effective Core Potentials for DFT Calculations" default="OPTIONAL" />
   <optimize help="Perform a molecular geometry optimization" default="false" choices="bool" />
@@ -15,7 +15,9 @@
   <temporary_file help="Filename for temporary files without extension" default="temp"/>
   <convergence_tightness help="How accurate the dft self-consistency has to be" default="tight" choices="low,normal,tight,verytight" />
   <cleanup help="files to remove after the calculation. Specify the fileextensions" default="" />
-  <initial_guess help="Method to use to make initial guess, independent(electrons) or atom(densities) or previous calculation keyword orbfile" default="atom" choices="independent,atom,orbfile,huckel,huckel_dft" />
+  <initial_guess help="Method to use to make initial guess, independent(electrons) or atom(densities) or previous calculation keyword orbfile or dimer_guess (combine two monomer .orb files, see dimer_guess_orbA/orbB below; closed-shell monomers work for restricted and unrestricted runs, open-shell monomers need the unrestricted path)" default="atom" choices="independent,atom,orbfile,huckel,huckel_dft,dimer_guess" />
+  <dimer_guess_orbA help="Converged .orb file of monomer A, read only for initial_guess=dimer_guess. Its atoms must match the first N_A atoms of the molecule in internal geometry; translation and rotation are allowed." default="" />
+  <dimer_guess_orbB help="As dimer_guess_orbA, for monomer B, matching the remaining atoms of the molecule." default="" />
   <orca help="orca specific keywords can be added here, where the xml tag corresponds to the option and the value to the option's value" unchecked=""/>
   <xtpdft help="xtpdft specific keywords can be added here">
     <dft_in_dft help="options for qminqm">
@@ -24,11 +26,27 @@
       <levelshift help="Levelshift energy for the projection operator" default="10000.0"/>
       <truncate_basis help="Truncate the basis-set to active atoms only" default="false" choices="bool" />
       <truncation_threshold help="Threshold to convert an inactive atom to a border atom" default="1e-4" choices="float+"/>
+      <grow help="Grow the active region from activeatoms: add neighbouring atoms whose Mulliken population in a frontier orbital of the full calculation (occupied levels within grow_window of the HOMO; with truncate_basis also virtual levels above the LUMO) exceeds grow_threshold, until no more qualify; all hydrogens of active atoms come along. The coverage of the frontier orbitals by the active region is printed either way" default="false" choices="bool"/>
+      <grow_window help="Frontier orbitals for grow: levels within this energy of the HOMO (and of the LUMO with truncate_basis)" unit="eV" default="0.1" choices="float+"/>
+      <grow_threshold help="Per-atom Mulliken population of a frontier orbital above which a neighbouring atom is added by grow" default="0.0025" choices="float+"/>
     </dft_in_dft>
     <screening_eps help="screening eps" default="1e-9" choices="float+" />
+    <overlap_tolerance help="Eigenvalues of the AO overlap matrix below this value are removed from the orthogonalization (near linear dependencies; the removed directions become zero orbitals at the top of the spectrum). Raise to 1e-7 to 1e-6 if the log reports a nearly singular overlap and the SCF is unstable." default="1e-8" choices="float+" />
+    <ri_pair_threshold help="RI only: basis-function shell pairs whose three-centre integrals (P|ab) are bounded by less than this (Schwarz bound) are not stored. Reduces the memory of the stored RI tensor substantially for large molecules; energies change at the level of the threshold. 0 stores all pairs." default="1e-10" choices="float+" />
     <fock_matrix_reset help="how often the fock matrix is reset" default="5" choices="int+" />
     <integration_grid help="vxc grid quality" default="medium" choices="xcoarse,coarse,medium,fine,xfine" />
     <force_uks_path help="forcing UKS path" default="false" choices="bool"/>
+    <polarizability help="After the SCF, compute the static dipole polarizability tensor analytically (coupled-perturbed Kohn-Sham with the three dipole operators; closed-shell states, LDA/GGA/global hybrids) and store it in the orb (HDF5) file, e.g. as the target for molpol (qmpackage xtp)." default="false" choices="bool"/>
+    <compute_forces help="Compute analytic ground-state DFT nuclear forces (RI, and hybrid exchange for UKS) and store them in the orb (HDF5) file. Adds cost to every converged SCF." default="false" choices="bool"/>
+    <cdft help="Constrained DFT (CDFT): Hirshfeld charge constraint on a fragment, enforced by an outer Lagrange-multiplier loop around the UKS SCF (Wu-Van Voorhis). Active only if enabled is true.">
+      <enabled help="Enable a CDFT charge constraint on this calculation" default="false" choices="bool"/>
+      <indices help="Indices (0-based) of the atoms in the constrained fragment, in the range syntax of the diabatization fragments, e.g. '1 3 13:17'" default="" />
+      <charge help="Target charge of the fragment relative to the neutral fragment (sum of its nuclear charges): +1.0 removes one electron, -1.0 adds one." default="0.0" choices="float" />
+      <initial_lambda help="Initial guess for the Lagrange multiplier lambda, the centre of the initial bisection bracket" default="0.0" choices="float" />
+      <population_tolerance help="Convergence criterion of the outer loop: maximum deviation of the fragment population from the target, in electrons" default="1e-4" choices="float+" />
+      <max_iterations help="Maximum number of outer (bisection) iterations, each a full inner SCF" default="50" choices="int+" />
+      <guess_strategy help="Start guess of the inner SCF for each bisection trial after the first. warmstart: the converged MOs of the preceding trial (usually faster, since consecutive lambdas are close); fresh: the top-level initial_guess, which can help if consecutive trials have very different electronic structures." default="warmstart" choices="warmstart,fresh" />
+    </cdft>
     <convergence>
       <energy help="DeltaE at which calculation is converged" unit="hartree" choices="float+" default="1E-7" />
       <method help="Main method to use for convergence accelertation" choices="DIIS,mixing" default="DIIS" />
@@ -41,6 +59,11 @@
       <max_iterations help="max iterations to use" default="100" choices="int+" />
       <error help="convergence error" default="1e-7" choices="float+" />
       <mixing help="mixing parameter for linear mixing of density matrices" default="0.7" choices="float+" />
+      <mixing_end help="DIIS error below which linear mixing is switched off. Independent of ADIIS_start (like ORCA's DampErr), so difficult systems can keep mixing after (A)DIIS starts; the default equals that of ADIIS_start." default="0.8" choices="float+" />
+      <mixing_max help="Upper limit to which the mixing parameter is raised linearly with consecutive ADIIS failures (UKS path), like ORCA's DampMax." default="0.98" choices="float+" />
+      <energy_reset help="If the energy rises by more than this above the lowest energy reached so far, the (A)DIIS history is discarded and the SCF restarts, damped, from the lowest-energy density. 0 disables." unit="hartree" default="1.0" choices="float+" />
+      <second_order help="Second-order (trust-region augmented Hessian, TRAH) SCF steps. auto: switch to them when (A)DIIS fails repeatedly or the DIIS error stalls, then use them until convergence; always: use them from the first iteration; off: never. Exact analytic orbital Hessian for RKS and UKS (LDA/GGA and global hybrids; spin-polarized f_xc for UKS); for UKS with a functional without second derivatives in libxc, finite differences of the Fock matrix (two Fock builds per Hessian product)." default="auto" choices="auto,always,off" />
+      <davidson_max_iter help="Maximum number of micro-iterations (Hessian products) per second-order (TRAH) step." default="50" choices="int+" />
     </convergence>
   </xtpdft>
 </dftpackage>

@@ -25,7 +25,10 @@
 #include <cstdio>
 
 // Local VOTCA includes
+#include "votca/xtp/dftengine.h"
 #include "votca/xtp/logger.h"
+#include "votca/xtp/orbitals.h"
+#include "votca/xtp/qmstate.h"
 #include "votca/xtp/qmtool.h"
 
 namespace votca {
@@ -40,12 +43,40 @@ class DftGwBse final : public QMTool {
   std::string Identify() const { return "dftgwbse"; }
 
  protected:
-  void ParseOptions(const tools::Property &user_options);
+  void ParseOptions(const tools::Property& user_options);
   bool Run();
 
  private:
   std::string guess_file_;
+  // Separate from guess_file_ above: guess_file_ loads BOTH geometry
+  // and MOs from the same .orb checkpoint (via Orbitals::ReadFromCpt),
+  // which cannot represent "new geometry, but warm-started MOs from a
+  // previous, different geometry" -- exactly what a geometry
+  // optimization needs between steps. moguess_file_ loads ONLY the
+  // MOs from a separate .orb file, leaving the geometry itself to come
+  // from xyzfile_ as usual. See this class's own Run() for how the
+  // two are combined.
+  std::string moguess_file_;
   std::string mpsfile_;
+  // QMState (e.g. "s1") whose analytic forces are computed after the BSE
+  std::string excited_state_forces_;
+  bool excited_state_forces_qp_response_ = true;
+  // orb file of an earlier geometry: follow its excited_state_forces state
+  std::string excited_state_forces_follow_;
+  void ComputeExcitedStateForces(Orbitals& orbitals);
+  // QP levels whose energy gradients are computed, e.g. homo-2:lumo+3
+  std::string qp_gradients_;
+  void ComputeQPGradients(Orbitals& orbitals);
+  std::string relaxed_density_;
+  void ComputeRelaxedDensity(Orbitals& orbitals);
+  std::vector<std::unique_ptr<StaticSite>> LoadExternalSites() const;
+  // tasks = gradients: gradients from the orb file of an earlier run
+  bool gradients_only_ = false;
+  void CheckStoredRun(const Orbitals& orbitals) const;
+  void SetupQPResponse(DFTEngine::BSEGradientInput& input,
+                       const Orbitals& orbitals);
+  static std::vector<Index> ParseLevels(const std::string& text, Index homo);
+  QMState FollowState(const Orbitals& orbitals);
 
   std::string xyzfile_;
   std::string xml_output_;    // .xml output

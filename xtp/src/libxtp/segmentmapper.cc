@@ -195,6 +195,9 @@ void SegmentMapper<AtomContainer>::LoadMappingFile(const std::string& mapfile) {
       for (tools::Property* file : files) {
         seginfo.coordfiles[file->name()] = file->as<std::string>();
       }
+      for (tools::Property* file : seg->Select("chargeresponse_*")) {
+        seginfo.crfiles[file->name()] = file->as<std::string>();
+      }
       std::string segname = seg->get("name").as<std::string>();
       seginfo.segname = segname;
       std::string fragkey = "fragments.fragment";
@@ -288,6 +291,9 @@ void SegmentMapper<AtomContainer>::PlaceMapAtomonMD(
     const Atom* a = fragment_mdatoms[i];
     mapAtom* b = fragment_mapatoms[i];
     b->setPos(a->getPos());
+    // No local frame is used here, positions are copied unrotated, so the
+    // bond direction is transferred with the identity.
+    TransferExternalBondDirection(b, a, Eigen::Matrix3d::Identity());
   }
 }
 
@@ -374,7 +380,8 @@ void SegmentMapper<AtomContainer>::MapMapAtomonMD(
     rot_md.col(2) = z_md.normalized();
   }
   Eigen::Matrix3d rotateMAP2MD = rot_md * rot_map.transpose();
-  for (mapAtom* atom : fragment_mapatoms) {
+  for (Index i = 0; i < Index(fragment_mapatoms.size()); i++) {
+    mapAtom* atom = fragment_mapatoms[i];
     if (getRank(*atom) > 0 && symmetry < 3) {
       throw std::runtime_error(
           "Local frame has less than 3 atoms, thus higher rank multipoles "
@@ -382,6 +389,8 @@ void SegmentMapper<AtomContainer>::MapMapAtomonMD(
     }
     atom->Translate(shift_map2md);
     atom->Rotate(rotateMAP2MD, md_com);
+    // A direction is translation invariant, so only the rotation applies.
+    TransferExternalBondDirection(atom, fragment_mdatoms[i], rotateMAP2MD);
   }
 }
 template <class AtomContainer>
@@ -401,7 +410,47 @@ AtomContainer SegmentMapper<AtomContainer>::map(const Segment& seg,
                              " segment/state: " + coordsfiletag);
   }
   std::string coordsfilename = seginfo.coordfiles.at(coordsfiletag);
-  return map(seg, coordsfilename);
+  AtomContainer result = map(seg, coordsfilename);
+  AttachChargeResponse(result, seginfo, state);
+  return result;
+}
+
+template <>
+void SegmentMapper<PolarSegment>::AttachChargeResponse(
+    PolarSegment& result, const Seginfo& seginfo, const QMState& state) const {
+  const std::string tag = "chargeresponse_" + state.Type().ToString();
+  if (seginfo.crfiles.count(tag) == 0) {
+    return;
+  }
+  const std::string& filename = seginfo.crfiles.at(tag);
+  ChargeResponse cr;
+  cr.LoadFromFile(filename);
+  // The mapped segment holds the template atoms seginfo.mapatoms in that
+  // order; Pi must follow them. Every atom must be mapped: Pi of a part of
+  // a molecule does not conserve charge.
+  std::vector<Index> order;
+  for (const atom_id& id : seginfo.mapatoms) {
+    if (id.first >= cr.size() ||
+        cr.Elements()[std::size_t(id.first)] != id.second) {
+      throw std::runtime_error(
+          "Segment " + seginfo.segname + ": " + mapatom_xml_.at("atoms") +
+          " entry " + std::to_string(id.first) + ":" + id.second +
+          " does not match the charge-response file " + filename +
+          " (same atoms in the same order as the multipoles file needed)");
+    }
+    order.push_back(id.first);
+  }
+  if (Index(order.size()) != cr.size()) {
+    throw std::runtime_error(
+        "Segment " + seginfo.segname + " maps " + std::to_string(order.size()) +
+        " of the " + std::to_string(cr.size()) +
+        " atoms of its charge-response file " + filename +
+        "; the charge-response model needs the whole molecule");
+  }
+  result.setChargeResponse(cr.Permuted(order));
+  XTP_LOG(Log::info, log_) << "Segment " << seginfo.segname << " "
+                           << result.getId() << ": charge response from "
+                           << filename << std::flush;
 }
 
 template <class AtomContainer>
@@ -440,13 +489,33 @@ AtomContainer SegmentMapper<AtomContainer>::map(
   AtomContainer Result(seg.getType(), seg.getId());
   Result.LoadFromFile(coordfilename);
 
-  if (Index(seginfo.mapatoms.size()) != Result.size()) {
+  // The coordinate file may contain more atoms than the mapping references
+  // (e.g. one template file reused for differently truncated mappings);
+  // only too few atoms is an error.
+  if (Result.size() < Index(seginfo.mapatoms.size())) {
     throw std::runtime_error(
         mapatom_xml_.at("tag") + "Segment '" + seg.getType() +
-        "' does not contain the same number of atoms as mapping file: " +
-        std::to_string(seginfo.mapatoms.size()) + " vs. " +
+        "' does not contain enough atoms for the mapping file: needs at "
+        "least " +
+        std::to_string(seginfo.mapatoms.size()) + ", has " +
         std::to_string(Result.size()));
   }
+  // The count check above does not guarantee that each referenced index is
+  // in range, since the indices need not be 0..N-1.
+  for (const atom_id& id : seginfo.mapatoms) {
+    if (id.first < 0 || id.first >= Result.size()) {
+      throw std::runtime_error(
+          mapatom_xml_.at("tag") + "Segment '" + seg.getType() +
+          "' references " + mapatom_xml_.at("atoms") + " index " +
+          std::to_string(id.first) +
+          ", which is out of range for the coordinate file '" + coordfilename +
+          "' (" + std::to_string(Result.size()) + " atoms).");
+    }
+  }
+
+  // MD atom ID -> mapped atom for the whole segment (a bonded partner may be
+  // in another fragment); used by TransferBondedPartners below.
+  std::map<Index, mapAtom*> md_id_to_map_atom;
 
   for (FragInfo& frag : seginfo.fragments) {
     for (atom_id& id : frag.mdatom_ids) {
@@ -474,6 +543,10 @@ AtomContainer SegmentMapper<AtomContainer>::map(
       fragment_mdatoms.push_back(atom);
     }
 
+    for (Index i = 0; i < Index(fragment_mdatoms.size()); i++) {
+      md_id_to_map_atom[fragment_mdatoms[i]->getId()] = fragment_mapatoms[i];
+    }
+
     if (seginfo.map2md) {
       PlaceMapAtomonMD(fragment_mapatoms, fragment_mdatoms);
     } else {
@@ -481,8 +554,44 @@ AtomContainer SegmentMapper<AtomContainer>::map(
     }
   }
 
-  Result.calcPos();
-  return Result;
+  // Second pass, once md_id_to_map_atom is complete: translate MD-level
+  // bonded-partner IDs to mapped IDs. Partners in later fragments are not in
+  // the lookup during the first loop.
+  for (FragInfo& frag : seginfo.fragments) {
+    for (const atom_id& id : frag.mdatom_ids) {
+      const Atom* md_atom = seg.getAtom(id.first);
+      if (md_atom == nullptr) {
+        continue;
+      }
+      auto it = md_id_to_map_atom.find(id.first);
+      if (it != md_id_to_map_atom.end()) {
+        TransferBondedPartners(it->second, md_atom, md_id_to_map_atom);
+      }
+    }
+  }
+
+  // Return only the atoms referenced by seginfo.mapatoms, in mapping-file
+  // order (parallel to mdatoms); unreferenced template atoms must not leak
+  // into the result. The qmatoms entries may be reordered (e.g.
+  // 0:C 2:H 1:H 3:H), so each copy is renumbered with setID() to keep
+  // getId() equal to the position in the container, which e.g. the
+  // fragment A/B classification in IPodCoupling::EvalJob relies on.
+  // Atoms are copied rather than rebuilt to keep multipole data of
+  // StaticSite/PolarSite. Bonded-partner IDs refer to template atom IDs and
+  // are rewritten to the new numbering.
+  std::map<Index, Index> old_to_new;
+  for (Index k = 0; k < Index(seginfo.mapatoms.size()); k++) {
+    old_to_new[Result[seginfo.mapatoms[k].first].getId()] = k;
+  }
+  AtomContainer filtered(seg.getType(), seg.getId());
+  for (const atom_id& id : seginfo.mapatoms) {
+    mapAtom atom_copy = Result[id.first];
+    atom_copy.setID(filtered.size());
+    RemapBondedPartners(atom_copy, old_to_new);
+    filtered.push_back(atom_copy);
+  }
+  filtered.calcPos();
+  return filtered;
 }
 
 template class SegmentMapper<QMMolecule>;

@@ -38,6 +38,9 @@ class QMAtom {
   friend class ECPAOBasis;
 
  public:
+  // Same as Atom::kMaxBondedPartners.
+  static constexpr Index kMaxBondedPartners = 4;
+
   struct data {
     Index index;
     char* element;
@@ -46,6 +49,12 @@ class QMAtom {
     double z;
     Index nuccharge;
     Index ecpcharge;
+    bool has_external_bond;
+    double ext_bond_dir_x;
+    double ext_bond_dir_y;
+    double ext_bond_dir_z;
+    Index ext_bond_partner_segment_id;
+    Index bonded_partner_ids[kMaxBondedPartners];
   };
 
   QMAtom(Index index, std::string element, Eigen::Vector3d pos);
@@ -70,6 +79,61 @@ class QMAtom {
 
   Index getElementNumber() const { return nuccharge_; }
 
+  // Same meaning as Atom::hasExternalBond()/getExternalBondDirection()
+  // (QMAtom does not derive from Atom). Set by SegmentMapper from the MD
+  // atom's direction, rotated with the fragment's MD->template transform.
+  bool hasExternalBond() const { return has_external_bond_; }
+  const Eigen::Vector3d& getExternalBondDirection() const {
+    return external_bond_direction_;
+  }
+  void setExternalBondDirection(const Eigen::Vector3d& dir) {
+    has_external_bond_ = true;
+    external_bond_direction_ = dir.normalized();
+  }
+
+  // Marks the external bond as satisfied, e.g. because the partner segment
+  // is part of the same assembled supermolecule, so hasExternalBond()
+  // returns false and no H is added. Only affects this copy: each
+  // SegmentMapper::map() call rebuilds the atoms from the persisted Segment
+  // data.
+  void clearExternalBond() {
+    has_external_bond_ = false;
+    external_bond_direction_ = Eigen::Vector3d::Zero();
+    external_bond_partner_segment_id_ = -1;
+  }
+
+  // Same meaning as Atom::getExternalBondPartnerSegmentId(); copied
+  // unchanged by SegmentMapper. -1 if unset. The transient partner atom ID
+  // of Atom is not needed here.
+  Index getExternalBondPartnerSegmentId() const {
+    return external_bond_partner_segment_id_;
+  }
+  void setExternalBondPartnerSegmentId(Index segment_id) {
+    external_bond_partner_segment_id_ = segment_id;
+  }
+
+  // Same meaning as Atom::getBondedPartnerIds(), but as QM-level IDs
+  // (QMAtom::getId() within this QMMolecule). Translated from the MD-level
+  // IDs by SegmentMapper::map() (TransferBondedPartners). Unused slots hold
+  // -1.
+  const Index* getBondedPartnerIds() const { return bonded_partner_ids_; }
+  void AddBondedPartner(Index partner_id) {
+    for (Index& slot : bonded_partner_ids_) {
+      if (slot == -1) {
+        slot = partner_id;
+        return;
+      }
+    }
+    // All slots full: partner is dropped (see Atom::kMaxBondedPartners).
+  }
+  // Overwrites all partner IDs, e.g. to offset them in
+  // QMMolecule::AddContainer() (AddBondedPartner() only fills free slots).
+  void setBondedPartnerIds(const Index (&ids)[kMaxBondedPartners]) {
+    for (Index i = 0; i < kMaxBondedPartners; i++) {
+      bonded_partner_ids_[i] = ids[i];
+    }
+  }
+
   std::string identify() const { return "qmatom"; }
 
   friend std::ostream& operator<<(std::ostream& out, const QMAtom& atom) {
@@ -85,6 +149,10 @@ class QMAtom {
   Eigen::Vector3d pos_;  // Bohr
   Index nuccharge_ = 0;
   Index ecpcharge_ = 0;  // ecp charge is set in ecpaobasis.fill
+  bool has_external_bond_ = false;
+  Eigen::Vector3d external_bond_direction_ = Eigen::Vector3d::Zero();
+  Index external_bond_partner_segment_id_ = -1;
+  Index bonded_partner_ids_[kMaxBondedPartners] = {-1, -1, -1, -1};
 
  public:
   static void SetupCptTable(CptTable& table);

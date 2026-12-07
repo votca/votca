@@ -36,8 +36,8 @@
 
 // Third party includes
 #include <algorithm>
-#include <boost/filesystem.hpp>
 #include <boost/format.hpp>
+#include <sstream>
 
 // VOTCA includes
 #include <votca/tools/constants.h>
@@ -49,8 +49,10 @@
 #include "votca/xtp/activedensitymatrix.h"
 #include "votca/xtp/aomatrix.h"
 #include "votca/xtp/aopotential.h"
+#include "votca/xtp/citations.h"
 #include "votca/xtp/density_integration.h"
 #include "votca/xtp/dftengine.h"
+#include "votca/xtp/ecpbasisset.h"
 #include "votca/xtp/eeinteractor.h"
 #include "votca/xtp/logger.h"
 #include "votca/xtp/mmregion.h"
@@ -61,6 +63,8 @@ namespace votca {
 namespace xtp {
 
 bool DFTEngine::EvaluateActiveRegion(Orbitals& orb) {
+  citations::Cite("Manby:2012");
+  citations::Cite("Sundaram:2024");
 
   // reading in the orbitals of the full DFT calculation
   tools::EigenSystem embeddingMOs = orb.MOs();
@@ -87,6 +91,36 @@ bool DFTEngine::EvaluateActiveRegion(Orbitals& orb) {
   XTP_LOG(Log::error, *pLog_)
       << "Indices of active atoms selected are: " << active_atoms_as_string_
       << std::flush;
+  {
+    // connectivity check, frontier-orbital coverage and optional growth
+    // (dft_in_dft.grow) from the full reference MOs
+    const ActiveRegion::Report region =
+        ActiveRegion::Evaluate(orb, activeatoms, active_growth_);
+    XTP_LOG(Log::error, *pLog_) << region.Format() << std::flush;
+    // the cores of the active atoms are the only ones in the active space
+    // (their localized core orbitals are assigned to the active region)
+    Index active_core_levels = 0;
+    if (!orb.hasECPName()) {
+      ECPBasisSet corelevels;
+      corelevels.Load("corelevels");
+      Index core_electrons = 0;
+      for (Index a : region.atoms) {
+        core_electrons +=
+            corelevels.getElement(orb.QMAtoms()[a].getElement()).getNcore();
+      }
+      active_core_levels = core_electrons / 2;
+    }
+    orb.setActiveCoreLevels(active_core_levels);
+    if (!region.added.empty()) {
+      activeatoms = region.atoms;
+      std::ostringstream list;
+      for (Index a : activeatoms) {
+        list << a << " ";
+      }
+      XTP_LOG(Log::error, *pLog_)
+          << "Active atoms after growing: " << list.str() << std::flush;
+    }
+  }
   ActiveDensityMatrix DMAT_A(orb, activeatoms, active_threshold_);
   const Eigen::MatrixXd InitialActiveDensityMatrix = DMAT_A.compute_Dmat_A()[0];
   Eigen::MatrixXd InitialInactiveMOs = DMAT_A.compute_Dmat_A()[2];
@@ -224,6 +258,7 @@ bool DFTEngine::EvaluateActiveRegion(Orbitals& orb) {
   else {
     orb.setCalculationType("Embedded_noTrunc");
     Eigen::MatrixXd ActiveDensityMatrix = InitialActiveDensityMatrix;
+    conv_accelerator_.StartNewSCF();
     for (Index this_iter = 0; this_iter < max_iter_; this_iter++) {
       XTP_LOG(Log::error, *pLog_) << std::flush;
       XTP_LOG(Log::error, *pLog_)
@@ -397,6 +432,7 @@ bool DFTEngine::EvaluateTruncatedActiveRegion(Orbitals& trunc_orb) {
         McWeenyPurification(InitialActiveDmat_trunc_, overlap);
     Eigen::MatrixXd TruncatedDensityMatrix = PurifiedActiveDmat_trunc;
 
+    conv_accelerator_.StartNewSCF();
     for (Index this_iter = 0; this_iter < max_iter_; this_iter++) {
       XTP_LOG(Log::error, *pLog_) << std::flush;
       XTP_LOG(Log::error, *pLog_)
@@ -452,11 +488,10 @@ bool DFTEngine::EvaluateTruncatedActiveRegion(Orbitals& trunc_orb) {
           << TimeStamp() << " E_trunc (Ha) = "
           << TruncatedDensityMatrix.cwiseProduct(H0_trunc_).sum() +
                  E_Hartree_truncated + E_xc_truncated
+          << "\n \t \t \t" << " E_fullDFT (Ha) = " << Total_E_full_
           << "\n \t \t \t"
-          << " E_fullDFT (Ha) = " << Total_E_full_ << "\n \t \t \t"
           << " E_initial_trunc(Ha) = " << Initial_truncated_energy
-          << "\n \t \t \t"
-          << " E_embedding_correction(Ha) = "
+          << "\n \t \t \t" << " E_embedding_correction(Ha) = "
           << ((TruncatedDensityMatrix - InitialActiveDmat_trunc_)
                   .cwiseProduct(v_embedding_trunc_)
                   .sum())
@@ -464,8 +499,7 @@ bool DFTEngine::EvaluateTruncatedActiveRegion(Orbitals& trunc_orb) {
 
       XTP_LOG(Log::error, *pLog_)
           << " Truncated Energy of the system: E_trunc + E_fullDFT - "
-          << "\n \t \t"
-          << " E_initial_trunc + E_embedding_correction = "
+          << "\n \t \t" << " E_initial_trunc + E_embedding_correction = "
           << TruncatedTotalEnergy << std::flush;
 
       PrintMOs(MOs_trunc.eigenvalues(), Log::info);

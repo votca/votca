@@ -17,6 +17,11 @@
  *
  */
 
+// Standard includes
+#include <map>
+#include <queue>
+#include <set>
+
 // Third party includes
 #include <boost/lexical_cast.hpp>
 
@@ -39,10 +44,20 @@ Topology::Topology(const Topology &top) {
   time_ = top.time_;
   step_ = top.step_;
   this->setBox(top.getBox());
+  CopyPairs(top);
+}
+
+void Topology::CopyPairs(const Topology &top) {
+  // the pairs point to the segments of their topology: re-create them for
+  // the copied segments and copy their data (couplings, outer-sphere
+  // reorganization energies, pair type) through the checkpoint record
   for (const QMPair *pair : top.NBList()) {
     const Segment &seg1 = segments_[pair->Seg1()->getId()];
     const Segment &seg2 = segments_[pair->Seg2()->getId()];
-    nblist_.Add(seg1, seg2, pair->R());
+    QMPair &copy = nblist_.Add(seg1, seg2, pair->R());
+    QMPair::data d;
+    pair->WriteData(d);  // allocates d.pair_type, ReadData frees it
+    copy.ReadData(d, segments_);
   }
 }
 
@@ -53,11 +68,7 @@ Topology &Topology::operator=(const Topology &top) {
     step_ = top.step_;
     this->setBox(top.getBox());
     nblist_.Cleanup();
-    for (const QMPair *pair : top.NBList()) {
-      const Segment &seg1 = segments_[pair->Seg1()->getId()];
-      const Segment &seg2 = segments_[pair->Seg2()->getId()];
-      nblist_.Add(seg1, seg2, pair->R());
-    }
+    CopyPairs(top);
   }
   return *this;
 }
@@ -164,6 +175,75 @@ std::vector<const Segment *> Topology::FindAllSegmentsOnMolecule(
                   molid) != seg.getMoleculeIds().end()) {
       results.push_back(&seg);
     }
+  }
+  return results;
+}
+
+std::vector<const Segment *> Topology::FindLinkingSegments(
+    const Segment &seg1, const Segment &seg2) const {
+  std::vector<const Segment *> results;
+
+  // Segment adjacency graph from Atom::getExternalBondPartnerSegmentId().
+  // Rebuilt on every call instead of cached: the function is called rarely
+  // (only for pairs with linkers) and a cache could become stale if
+  // segments_ changes.
+  std::map<Index, std::vector<Index>> segment_adjacency;
+  for (const Segment &seg : segments_) {
+    for (const Atom &atom : seg) {
+      if (!atom.hasExternalBond()) {
+        continue;
+      }
+      Index partner_segment_id = atom.getExternalBondPartnerSegmentId();
+      if (partner_segment_id == -1) {
+        continue;
+      }
+      segment_adjacency[seg.getId()].push_back(partner_segment_id);
+    }
+  }
+
+  // Breadth-first search, which yields the shortest bond path. predecessor
+  // stores for each visited segment the segment it was reached from.
+  std::map<Index, Index> predecessor;
+  std::set<Index> visited;
+  std::queue<Index> to_visit;
+  visited.insert(seg1.getId());
+  to_visit.push(seg1.getId());
+  bool found = false;
+  while (!to_visit.empty() && !found) {
+    Index current = to_visit.front();
+    to_visit.pop();
+    for (Index neighbor : segment_adjacency[current]) {
+      if (visited.count(neighbor) > 0) {
+        continue;
+      }
+      visited.insert(neighbor);
+      predecessor[neighbor] = current;
+      if (neighbor == seg2.getId()) {
+        found = true;
+        break;
+      }
+      to_visit.push(neighbor);
+    }
+  }
+
+  if (!found) {
+    // Not connected by bonds; empty result as in FindAllSegmentsOnMolecule.
+    return results;
+  }
+
+  // Walk back from seg2 to seg1 via predecessor, excluding both ends, and
+  // reverse to get the segments in seg1-to-seg2 chain order (needed for a
+  // planned PBC correction that follows the chain bond by bond).
+  std::vector<Index> path_segment_ids;
+  Index current = predecessor.at(seg2.getId());
+  while (current != seg1.getId()) {
+    path_segment_ids.push_back(current);
+    current = predecessor.at(current);
+  }
+  std::reverse(path_segment_ids.begin(), path_segment_ids.end());
+
+  for (Index segment_id : path_segment_ids) {
+    results.push_back(&getSegment(segment_id));
   }
   return results;
 }

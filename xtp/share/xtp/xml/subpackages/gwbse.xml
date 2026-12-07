@@ -1,12 +1,22 @@
 <gwbse help="options excited state calculations via GWBSE">
-  <tasks help="tasks to do" default="all" choices="[gw,singlets,triplets,excitons,exciton_uks,all]" />
+  <tasks help="tasks to do: all (GW + BSE), gw, and the BSE on the QP data of an earlier GW run (from the .orb if gw is not given): singlets, triplets (closed shell) or exciton_uks / excitons (open shell)" default="all" choices="[gw,singlets,triplets,excitons,exciton_uks,all]" />
   <ranges help="default: all levels in RPA, 1:2*HOMO in QP and all in BSE; other options: factor,explicit" default="default" choices="default,factor,explicit,full" />
   <rpamax help="only needed, if ranges is factor or explicit, number of levels in rpa" default="" />
   <qpmin help="only needed, if ranges is factor or explicit, lowest MO to be used in GW" default="" />
   <qpmax help="only needed, if ranges is factor or explicit, highest MO to be used in GW" default="" />
   <bsemin help="only needed, if ranges is factor or explicit, lowest MO to be used in BSE" default="" />
   <bsemax help="only needed, if ranges is factor or explicit, highest MO to be used in BSE" default="" />
+  <qp_emax help="cap on the GW window: highest QP level at most this many eV above the DFT LUMO (a degenerate set is kept whole); applied on top of ranges, 0 = off" unit="eV" default="0" choices="float+" />
+  <qp_emin help="cap on the GW window: lowest QP level at most this many eV below the DFT HOMO; 0 = off" unit="eV" default="0" choices="float+" />
+  <bse_emax help="cap on the BSE window: highest virtual level at most this many eV above the DFT LUMO; 0 = off" unit="eV" default="0" choices="float+" />
+  <bse_emin help="cap on the BSE window: lowest occupied level at most this many eV below the DFT HOMO; 0 = off" unit="eV" default="0" choices="float+" />
   <ignore_corelevels help="exclude core MO level from calculation on RPA,GW or BSE level" default="none" choices="RPA,GW,BSE,none" />
+  <inactive_screening help="projection-based embedding (dft_in_dft) only: let the inactive region screen W. Its response enters the plasmon-pole model (sigma_integrator ppm) or, fitted by poles at the same two frequencies, the RPA of exact and cda Sigma; the BSE uses it statically. Works together with a polarizable environment. exact: full minus active response (W of the full calculation at the fitting frequencies); block: response of the semicanonical inactive orbitals alone (misses the active-inactive Fock coupling; cheaper, allows inactive_screening_radius); none: the inactive region does not screen. Not for QSGW, UKS or dynamical BSE screening" default="none" choices="none,block,exact" />
+  <inactive_screening_complete_g help="with inactive_screening: the inactive occupied orbitals also enter G (Sigma_x, Sigma_c) and Vxc is taken from the full density, so that W and G are both those of the full system; GW and BSE windows stay in the active region. Needed when the cut goes through a conjugated system" default="false" choices="bool" />
+  <inactive_screening_memory help="three-center integrals held at once while building the inactive-region response (occupied orbitals are streamed in chunks of this size; each chunk recomputes the AO integrals). 0: what the --memory budget leaves after the stored integrals, at least 1 GB (4 GB without --memory)" unit="GB" default="0" choices="float+" />
+  <stream_rpa help="Do not store the three-center integrals of the occupied levels below the QP and BSE windows: their part of the RPA response is built in chunks (size from --memory) and not kept. Saves memory roughly in proportion to the number of such levels; costs one more pass over the AO integrals per chunk, for GW and again for the BSE. G0W0 and evGW (one stream per screening build) with sigma_integrator ppm, RKS and UKS; not with dynamical BSE screening (bse.dyn_screen_max_iter > 0)" default="false" choices="bool" />
+  <inactive_screening_radius help="inactive_screening block: only inactive LMOs whose centroid lies within this distance of an active LMO's centroid enter the response (semicanonical among themselves); 0: all. Needs the localize step" unit="Angstrom" default="0" choices="float+" />
+  <inactive_screening_virtual_cutoff help="inactive_screening: only virtual levels up to this energy above the LUMO enter the inactive response (both terms in exact mode); 0: all" unit="eV" default="0" choices="float+" />
   <auxbasisset help="Auxiliary basis set for RI, only used if DFT has no auxiliary set" default="OPTIONAL" />
 
   <gw>
@@ -19,7 +29,7 @@
     <quadrature_order help="Quadrature order if CDA is used for sigma integration" default="12" choices="8,10,12,14,16,18,20,40,100" />
     <qp_solver help="QP equation solve method" default="grid" choices="fixedpoint,grid" />
     <qp_grid_search_mode help="grid-search backend for QP root detection" default="adaptive_with_dense_fallback" choices="adaptive,dense,adaptive_with_dense_fallback" />
-    <qp_root_finder help="rootfinder used to refine a sign-change interval" default="bisection" choices="bisection,brent"/>
+    <qp_root_finder help="method to refine a sign-change interval of the QP equation to a root: brent (inverse quadratic interpolation with bisection safeguard, fewer Sigma evaluations) or bisection; both stop when the QP residual is below qp_sc_limit" default="brent" choices="bisection,brent"/>
 
     <qp_full_window_half_width help="half-width of the full QP search window around the reference energy" unit="Hartree" default="OPTIONAL" choices="float+" />
     <qp_dense_spacing help="spacing of the dense QP scan used for robust sign-change detection" unit="Hartree" default="OPTIONAL" choices="float+" />
@@ -30,22 +40,49 @@
     <qp_grid_spacing help="DEPRECATED: legacy QP grid spacing; maps to qp_dense_spacing and contributes to qp_full_window_half_width together with qp_grid_steps" unit="Hartree" default="OPTIONAL" choices="float+" />
 
     <qp_restrict_search help="restrict occupied and virtual QP scans away from the zero-energy crossing region before retrying the full window" default="true" choices="bool" />
+    <qp_root_continuity help="evGW: from the second iteration on keep each QP level on the root closest to its previous solution instead of choosing the root with the largest weight again (stabilises levels with two roots of comparable weight)" default="true" choices="bool" />
+    <core_exchange help="with ignore_corelevels=RPA (frozen core): include the exchange with the core levels in Sigma_x, which Vxc also contains through the core density. Without it the occupied QP energies are shifted up by the missing core exchange (0.6 eV on average for a QM9 molecule)" default="true" choices="bool" />
+    <qp_root_tracking help="evGW: from the second iteration on search each QP level only near its root of the previous iteration (window of a few times its last change, 0.01 to 0.1 Ha) and keep the closest accepted root unless its weight drops below half; otherwise, and for levels without such a root, the full search is used. After convergence one QP solve with the full search checks the roots, so the result is a fixed point of the full search. If a level has several such fixed points (strong satellites), tracking may end on another one than iterating with the full search does" default="false" choices="bool" />
+    <screening_update help="evGW: when the screening W is rebuilt. every: in every iteration. adaptive: the energies in G are iterated with W fixed and W is rebuilt once their last change is below screening_update_ratio times their change since W was built (or after screening_update_max_inner iterations); converged when the energies change by less than gw_sc_limit and differ from those of the last W by less than gw_sc_limit, the same evGW solution" default="adaptive" choices="every,adaptive" />
+    <screening_update_ratio help="adaptive screening_update: rebuild W once the last change of the energies is below this fraction of their change since W was built" default="0.1" choices="float+" />
+    <screening_update_max_inner help="adaptive screening_update: rebuild W at the latest after this many iterations with the same W" default="10" choices="int+" />
     <qp_zero_margin help="margin below zero used as upper bound for occupied restricted scans" unit="Hartree" default="1e-6" choices="float+" />
     <qp_virtual_min_energy help="lower bound for virtual restricted scans" unit="Hartree" default="-0.1" choices="float" />  
     <qp_sc_max_iter help="maximum number of iterations for quasiparticle equation solution" default="100" choices="int+" />
-    <qp_sc_limit help="quasiparticle equation solver convergence" unit="Hartree" default="1e-5" choices="float+" />
+    <qp_sc_limit help="quasiparticle equation solver convergence" unit="Hartree" default="1e-6" choices="float+" />
     <sc_max_iter help="Maximum number of iterations in eVGW" default="50" choices="int+" />
-    <mixing_order help="Mixing of QP energies in evGW - 0: plain, 1: linear, &gt;1: Anderson" default="20" choices="int+" />
+    <mixing_order help="Mixing of QP energies in evGW - 0: plain, 1: linear, &gt;1: Anderson" default="3" choices="int+" />
     <sc_limit help="evGW convergence criteria" unit="Hartree" default="1e-5" choices="float+" />
     <mixing_alpha help="mixing alpha, also linear mixing" default="0.7" choices="float+" />
-
-    <rebuild_3c_freq help="how often the 3c integrals in iterate should be rebuilt" default="5" choices="int+" />
+    <do_qsgw help="Run Quasiparticle self-consistent GW after evGW or G0W0" choices="bool" default="false" />
+    <qsgw_max_iterations help="maximum number of iterations is QSGW" default="50" choices="int+" />
+    <qsgw_sc_limit help="QSGW convergence threshold on QP energies" default="1e-5" choices="float+" />
+    <qsgw_max_virt_correction help="QSGW: pertGW energy threshold for inclusion of virtual states" unit="Hartree" default="0.5" choices="float+"/>
+    <qsgw_hartree_update help="QSGW: update the Hartree potential with the QP density of the active occupied levels (false: keep J of the DFT density, the behaviour before)" default="true" choices="bool" />
+    <qsgw_regularization help="QSGW static self-energy: eta = symmetrised 1/2 Re[Sigma(e_p) + Sigma(e_q)] with the broadening eta; srg = similarity-renormalization-group form (Marie and Loos), Hermitian by construction, terms damped by 1 - exp(-s (D_p^2 + D_q^2)) with D the distance from their pole (exact and ppm Sigma)" default="eta" choices="eta,srg" />
+    <qsgw_srg_s help="QSGW with qsgw_regularization=srg: flow parameter s; s = 1/(2 eta^2) matches the eta form to first order (s = 200 for eta = 0.05 Ha); Marie and Loos recommend 500 to 1000" unit="1/Hartree^2" default="500" choices="float+" />
+    <qsgw_hartree_screened help="QSGW with environment screening: the Hartree update uses u = v + v_reac, so the dipoles induced in the environment follow the QP density (false: bare v, the environment keeps the response to the DFT density). No effect without environment screening or with qsgw_hartree_update=false" default="true" choices="bool" />
+    <reaction_shift_in_g help="Environment screening with G0W0: the poles of G in Sigma_c are placed at the starting energies plus the static Sigma_reac shifts (W unchanged), so the QP energies follow Sigma_reac fully instead of Z Sigma_reac, as they do in evGW. No effect without environment screening or with evGW/QSGW; false restores the earlier G0W0 behaviour" default="true" choices="bool" />
+    <out_of_window_shift help="Shift of the RPA energies of levels outside the GW window (evGW, QSGW): max - largest correction of the occupied/virtual window levels; nearest - correction of the window boundary level; linear - linear fit of the corrections near the boundary, extrapolated at most over the fitted energy span" default="max" choices="max,nearest,linear" />
+    <out_of_window_fit_fraction help="linear out_of_window_shift: fraction of the occupied/virtual window levels next to the boundary used in the fit (at least 2 levels)" default="0.3" choices="float+" />
+    <rebuild_3c_freq help="rebuild the 3c integrals from scratch every this many evGW iterations; 0 (default) never. The integrals are only rotated by orthogonal matrices between iterations, so a rebuild resets rounding at the 1e-12 Ha level" default="0" choices="int+" />
     <sigma_plot help="Plotting of self-energy" default="OPTIONAL">
       <states help="plot sigma(omega) for the following states, e.g 1 3 5" />
-      <steps help="points to plot" default="201" choices="int+" />
+      <steps help="points to plot, centred on the DFT energy of each state" default="201" choices="int+" />
       <spacing help="spacing of points units" default="1e-2" unit="Hartree" choices="float+" />
-      <filename hep="File with the sigma plot data" default="QPenergies_sigma.dat" />
+      <filename help="File with the sigma plot data" default="QPenergies_sigma.dat" />
     </sigma_plot>
+    <sigma_dump help="Write self-energy and screening data (static parts, Sigma_c and derivatives and Z at the QP solution, pole spectrum and imaginary-axis Sigma_c per level, W_c in modes and in the plasmon-pole frame) to a separate HDF5 file; ppm and exact, G0W0 and evGW. UKS writes /sigma_alpha and /sigma_beta in place of /sigma (no /sigma_reac) and both spin channels' modes in /screening" default="OPTIONAL">
+      <filename help="HDF5 output file" default="sigma_dump.h5" />
+      <levels_emax help="pole spectra and imaginary-axis Sigma_c only for levels up to this energy above the DFT LUMO; 0 = all QP levels" unit="eV" default="20" choices="float+" />
+      <imag_points help="number of Gauss-Legendre points on the imaginary axis" default="24" choices="int+" />
+      <imag_scale help="scale s of the imaginary grid nu = s(1+x)/(1-x)" default="0.5" unit="hartree" choices="float+" />
+      <spectral_min help="lower edge of the pole histogram (absolute energy)" default="-3.0" unit="hartree" choices="float" />
+      <spectral_max help="upper edge of the pole histogram (absolute energy)" default="3.0" unit="hartree" choices="float" />
+      <spectral_binwidth help="bin width of the pole histogram" default="0.02" unit="hartree" choices="float+" />
+      <plot_steps help="Sigma_c(omega) of all QP levels on this many points around their DFT energies (as sigma_plot, stored as float32); 0 = off" default="201" choices="int+" />
+      <plot_spacing help="spacing of the Sigma_c(omega) grid" default="0.01" unit="hartree" choices="float+" />
+    </sigma_dump>
   </gw>
 
   <bse>
@@ -61,6 +98,7 @@
     </davidson>
     <use_Hqp_offdiag help="Using symmetrized off-diagonal elements of QP Hamiltonian in BSE" default="false" choices="bool" />
     <print_weight help="print exciton WF composition weight larger than minimum" default="0.5" choices="float+" />
+    <exciton_dipoles help="dipoles between the lowest N singlets and N triplets (UKS: N excitons): state-to-state transition dipoles and oscillator strengths for excited-state absorption, and the unrelaxed dipole change of each state; printed and added to the output summary; 0 = off" default="0" choices="int+" />
 
     <fragments help="fragment definitions for bse analysis" default="OPTIONAL" list="">
       <fragment>

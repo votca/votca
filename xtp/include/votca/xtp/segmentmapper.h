@@ -69,7 +69,16 @@ class SegmentMapper {
     std::vector<double> weights;
     std::vector<atom_id> mapatoms;
     std::map<std::string, std::string> coordfiles;
+    // chargeresponse_<state>: .crm files of the charge-response model
+    // (polar segments only), next to multipoles_<state>
+    std::map<std::string, std::string> crfiles;
   };
+
+  // Attaches the charge-response matrix of the state, if the mapping file
+  // has one, in the atom order of the mapped segment. No-op except for
+  // PolarSegment (specialized in segmentmapper.cc).
+  void AttachChargeResponse(AtomContainer&, const Seginfo&,
+                            const QMState&) const {}
   std::map<std::string, std::string> mapatom_xml_;
   std::map<std::string, Seginfo> segment_info_;
 
@@ -88,6 +97,25 @@ class SegmentMapper {
   void MapMapAtomonMD(const FragInfo& frag,
                       const std::vector<mapAtom*>& fragment_mapatoms,
                       const std::vector<const Atom*>& fragment_mdatoms) const;
+
+  // Transfers the external-bond direction of the MD atom, rotated by rot
+  // (no translation, a direction is translation invariant), and the ID of
+  // the segment the bond crosses into. No-op by default; only QMAtom has
+  // this interface (see the QMMolecule specialization below).
+  void TransferExternalBondDirection(mapAtom*, const Atom*,
+                                     const Eigen::Matrix3d&) const {}
+
+  // Translates the MD-level bonded-partner IDs of md_atom into mapped IDs
+  // via the segment-wide lookup MD atom ID -> mapped atom, and adds them to
+  // map_atom. Partners outside the segment are skipped. No-op by default;
+  // specialized for QMMolecule below.
+  void TransferBondedPartners(mapAtom*, const Atom*,
+                              const std::map<Index, mapAtom*>&) const {}
+
+  // Rewrites the bonded-partner IDs of atom from template atom IDs to the
+  // IDs of the returned container (old_to_new). No-op by default;
+  // specialized for QMMolecule below.
+  void RemapBondedPartners(mapAtom&, const std::map<Index, Index>&) const {}
 
   Logger& log_;
   std::pair<Index, Index> CalcAtomIdRange(const Segment& seg) const;
@@ -132,6 +160,54 @@ template <>
 inline Index SegmentMapper<QMMolecule>::getRank(const QMAtom&) const {
   return 0;
 }
+
+template <>
+inline void SegmentMapper<QMMolecule>::TransferExternalBondDirection(
+    QMAtom* map_atom, const Atom* md_atom, const Eigen::Matrix3d& rot) const {
+  if (md_atom->hasExternalBond()) {
+    map_atom->setExternalBondDirection(rot *
+                                       md_atom->getExternalBondDirection());
+    map_atom->setExternalBondPartnerSegmentId(
+        md_atom->getExternalBondPartnerSegmentId());
+  }
+}
+
+template <>
+inline void SegmentMapper<QMMolecule>::TransferBondedPartners(
+    QMAtom* map_atom, const Atom* md_atom,
+    const std::map<Index, QMAtom*>& md_id_to_map_atom) const {
+  for (Index i = 0; i < Atom::kMaxBondedPartners; i++) {
+    Index partner_md_id = md_atom->getBondedPartnerIds()[i];
+    if (partner_md_id == -1) {
+      continue;
+    }
+    auto it = md_id_to_map_atom.find(partner_md_id);
+    if (it != md_id_to_map_atom.end()) {
+      map_atom->AddBondedPartner(it->second->getId());
+    }
+  }
+}
+
+template <>
+inline void SegmentMapper<QMMolecule>::RemapBondedPartners(
+    QMAtom& atom, const std::map<Index, Index>& old_to_new) const {
+  Index ids[QMAtom::kMaxBondedPartners];
+  Index n = 0;
+  for (Index i = 0; i < QMAtom::kMaxBondedPartners; i++) {
+    auto it = old_to_new.find(atom.getBondedPartnerIds()[i]);
+    if (it != old_to_new.end()) {
+      ids[n++] = it->second;
+    }
+  }
+  for (Index i = n; i < QMAtom::kMaxBondedPartners; i++) {
+    ids[i] = -1;
+  }
+  atom.setBondedPartnerIds(ids);
+}
+
+template <>
+void SegmentMapper<PolarSegment>::AttachChargeResponse(
+    PolarSegment& result, const Seginfo& seginfo, const QMState& state) const;
 
 using QMMapper = SegmentMapper<QMMolecule>;
 using StaticMapper = SegmentMapper<StaticSegment>;

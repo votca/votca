@@ -20,11 +20,13 @@
 // Local VOTCA includes
 #include "votca/xtp/rpa.h"
 #include "votca/xtp/aomatrix.h"
-#include "votca/xtp/openmp_cuda.h"
+#include "votca/xtp/screening_kernels.h"
 #include "votca/xtp/threecenter.h"
 #include "votca/xtp/vc2index.h"
+#include <algorithm>
 #include <iomanip>
 #include <sstream>
+#include <stdexcept>
 
 namespace votca {
 namespace xtp {
@@ -41,77 +43,70 @@ void RPA::UpdateRPAInputEnergies(const Eigen::VectorXd& dftenergies,
   ShiftUncorrectedEnergies(dftenergies, qpmin, gwsize);
 }
 
-// Shifts energies of levels that are not QP corrected but
-// used in the RPA:
-// between rpamin and qpmin: by maximum abs of explicit QP corrections
-//                           from qpmin to HOMO
-// between qpmax and rpamax: by maximum abs of explicit QP corrections
-//                           from LUMO to qpmax
+// Shifts the energies of levels in the RPA but outside the QP window, see
+// OutOfWindowShift.
 void RPA::ShiftUncorrectedEnergies(const Eigen::VectorXd& dftenergies,
                                    Index qpmin, Index gwsize) {
-
-  Index lumo = homo_ + 1;
-  Index qpmax = qpmin + gwsize - 1;
-
-  // get max abs QP corrections for occupied/virtual levels
-  double max_correction_occ = getMaxCorrection(dftenergies, qpmin, homo_);
-  double max_correction_virt = getMaxCorrection(dftenergies, lumo, qpmax);
-
-  // shift energies
-  energies_.head(qpmin).array() -= max_correction_occ;
-  energies_.tail(rpamax_ - qpmax).array() += max_correction_virt;
+  out_of_window_.Apply(energies_, dftenergies, rpamin_, rpamax_, homo_, qpmin,
+                       qpmin + gwsize - 1);
 }
 
-double RPA::getMaxCorrection(const Eigen::VectorXd& dftenergies, Index min,
-                             Index max) const {
+void RPA::VisitHoleVirtualRows(Index m_level,
+                               const WeightedGram::RowsVisitor& use) const {
+  const Index n_unocc = rpamax_ - homo_;
+  use(Mmn_[m_level].bottomRows(n_unocc));
+}
 
-  Index range = max - min + 1;
-  Eigen::VectorXd corrections =
-      energies_.segment(min, range) - dftenergies.segment(min - rpamin_, range);
-
-  return (corrections.cwiseAbs()).maxCoeff();
+Eigen::MatrixXd RPA::ResponseSum(const WeightedGram::WeightsFn& weights) const {
+  const Index size = Mmn_.auxsize();
+  const Index n_occ = homo_ + 1 - rpamin_;
+  // holes left out of the response (TCMatrix_gwbse::ExcludedHoles)
+  const Index skip = std::min(Mmn_.ExcludedHoles(), n_occ);
+  OptionalTiming timing(timings_, "screening: epsilon (RPA)");
+  return WeightedGram::Compute(
+      n_occ - skip, size,
+      [&weights, skip](Index m, Eigen::VectorXd& w) { weights(m + skip, w); },
+      [this, skip](Index m, const WeightedGram::RowsVisitor& use) {
+        VisitHoleVirtualRows(m + skip, use);
+      });
 }
 
 template <bool imag>
 Eigen::MatrixXd RPA::calculate_epsilon(double frequency) const {
-  const Index size = Mmn_.auxsize();
-
-  const Index lumo = homo_ + 1;
-  const Index n_occ = lumo - rpamin_;
-  const Index n_unocc = rpamax_ - lumo + 1;
+  const Index n_unocc = rpamax_ - homo_;
   const double freq2 = frequency * frequency;
   const double eta2 = eta_ * eta_;
-
-  OpenMP_CUDA transform;
-  transform.createTemporaries(n_unocc, size);
-
-#pragma omp parallel
-  {
-    Index threadid = OPENMP::getThreadId();
-#pragma omp for schedule(dynamic)
-    for (Index m_level = 0; m_level < n_occ; m_level++) {
-      const double qp_energy_m = energies_(m_level);
-
-      Eigen::MatrixXd Mmn_RPA = Mmn_[m_level].bottomRows(n_unocc);
-      transform.PushMatrix(Mmn_RPA, threadid);
-      const Eigen::ArrayXd deltaE =
-          energies_.tail(n_unocc).array() - qp_energy_m;
-      Eigen::VectorXd denom;
-      if (imag) {
-        denom = 4 * deltaE / (deltaE.square() + freq2);
-      } else {
-        Eigen::ArrayXd deltEf = deltaE - frequency;
-        Eigen::ArrayXd sum = deltEf / (deltEf.square() + eta2);
-        deltEf = deltaE + frequency;
-        sum += deltEf / (deltEf.square() + eta2);
-        denom = 2 * sum;
-      }
-
-      transform.A_TDA(denom, threadid);
-    }
-  }
-  Eigen::MatrixXd result = transform.getReductionVar();
+  Eigen::MatrixXd result =
+      ResponseSum([&](Index m_level, Eigen::VectorXd& denom) {
+        const Eigen::ArrayXd deltaE =
+            energies_.tail(n_unocc).array() - energies_(m_level);
+        if (imag) {
+          denom = 4 * deltaE / (deltaE.square() + freq2);
+        } else {
+          Eigen::ArrayXd deltEf = deltaE - frequency;
+          Eigen::ArrayXd sum = deltEf / (deltEf.square() + eta2);
+          deltEf = deltaE + frequency;
+          sum += deltEf / (deltEf.square() + eta2);
+          denom = 2 * sum;
+        }
+      });
   result.diagonal().array() += 1.0;
+  if (Mmn_.HasAdditionalResponse()) {
+    result += Mmn_.AdditionalResponse(imag, frequency);
+  }
+  if (Mmn_.AdditionalPoleCount() > 0) {
+    // the poles as transitions, with the weights above
+    const Eigen::ArrayXd& W = Mmn_.AdditionalPoleEnergies().array();
+    Eigen::ArrayXd w;
+    if (imag) {
+      w = 4 * W / (W.square() + freq2);
+    } else {
+      w = 2 * ((W - frequency) / ((W - frequency).square() + eta2) +
+               (W + frequency) / ((W + frequency).square() + eta2));
+    }
+    const Eigen::MatrixXd C = Mmn_.AdditionalPoleVectors();
+    result.noalias() += C * w.matrix().asDiagonal() * C.transpose();
+  }
   return result;
 }
 
@@ -119,51 +114,44 @@ template Eigen::MatrixXd RPA::calculate_epsilon<true>(double frequency) const;
 template Eigen::MatrixXd RPA::calculate_epsilon<false>(double frequency) const;
 
 Eigen::MatrixXd RPA::calculate_epsilon_r(std::complex<double> frequency) const {
-
-  const Index size = Mmn_.auxsize();
-
-  const Index lumo = homo_ + 1;
-  const Index n_occ = lumo - rpamin_;
-  const Index n_unocc = rpamax_ - lumo + 1;
-  OpenMP_CUDA transform;
-  transform.createTemporaries(n_unocc, size);
-#pragma omp parallel
-  {
-    Index threadid = OPENMP::getThreadId();
-#pragma omp for schedule(dynamic)
-    for (Index m_level = 0; m_level < n_occ; m_level++) {
-
-      const double qp_energy_m = energies_(m_level);
-      Eigen::MatrixXd Mmn_RPA = Mmn_[m_level].bottomRows(n_unocc);
-      transform.PushMatrix(Mmn_RPA, threadid);
-      const Eigen::ArrayXd deltaE =
-          energies_.tail(n_unocc).array() - qp_energy_m;
-
-      Eigen::ArrayXd deltaEm = frequency.real() - deltaE;
-      Eigen::ArrayXd deltaEp = frequency.real() + deltaE;
-
-      double sigma_1 = std::pow(frequency.imag() + eta_, 2);
-      double sigma_2 = std::pow(frequency.imag() - eta_, 2);
-
-      Eigen::VectorXd chi =
-          deltaEm * (deltaEm.cwiseAbs2() + sigma_1).cwiseInverse() -
-          deltaEp * (deltaEp.cwiseAbs2() + sigma_2).cwiseInverse();
-      transform.A_TDA(chi, threadid);
-    }
+  if (Mmn_.HasAdditionalResponse()) {
+    throw std::runtime_error(
+        "RPA: an additional response (inactive_screening with the "
+        "plasmon-pole model) is only available at the plasmon-pole fitting "
+        "points, not for complex frequencies (sigma_integrator cda).");
   }
-  Eigen::MatrixXd result = -2 * transform.getReductionVar();
+  const Index n_unocc = rpamax_ - homo_;
+  const double sigma_1 = std::pow(frequency.imag() + eta_, 2);
+  const double sigma_2 = std::pow(frequency.imag() - eta_, 2);
+  Eigen::MatrixXd result =
+      ResponseSum([&](Index m_level, Eigen::VectorXd& chi) {
+        const Eigen::ArrayXd deltaE =
+            energies_.tail(n_unocc).array() - energies_(m_level);
+        const Eigen::ArrayXd deltaEm = frequency.real() - deltaE;
+        const Eigen::ArrayXd deltaEp = frequency.real() + deltaE;
+        // the factor -2 of the response is folded into the weights
+        chi = -2.0 * (deltaEm * (deltaEm.abs2() + sigma_1).inverse() -
+                      deltaEp * (deltaEp.abs2() + sigma_2).inverse());
+      });
+  if (Mmn_.AdditionalPoleCount() > 0) {
+    const Eigen::ArrayXd W = Mmn_.AdditionalPoleEnergies().array();
+    const Eigen::ArrayXd deltaEm = frequency.real() - W;
+    const Eigen::ArrayXd deltaEp = frequency.real() + W;
+    const Eigen::VectorXd chi =
+        -2.0 * (deltaEm * (deltaEm.square() + sigma_1).inverse() -
+                deltaEp * (deltaEp.square() + sigma_2).inverse());
+    const Eigen::MatrixXd C = Mmn_.AdditionalPoleVectors();
+    result.noalias() += C * chi.asDiagonal() * C.transpose();
+  }
   result.diagonal().array() += 1.0;
   return result;
 }
 
 RPA::rpa_eigensolution RPA::Diagonalize_H2p() const {
-  const Index lumo = homo_ + 1;
-  const Index n_occ = lumo - rpamin_;
-  const Index n_unocc = rpamax_ - lumo + 1;
-  const Index rpasize = n_occ * n_unocc;
-
+  // transitions of M, then the additional poles (TCMatrix_gwbse)
   Eigen::VectorXd AmB = Calculate_H2p_AmB();
   Eigen::MatrixXd ApB = Calculate_H2p_ApB();
+  const Index rpasize = AmB.size();
 
   RPA::rpa_eigensolution sol;
   sol.ERPA_correlation = -0.25 * (ApB.trace() + AmB.sum());
@@ -173,11 +161,11 @@ RPA::rpa_eigensolution RPA::Diagonalize_H2p() const {
   C.applyOnTheLeft(AmB.cwiseSqrt().asDiagonal());
   C.applyOnTheRight(AmB.cwiseSqrt().asDiagonal());
 
-  Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es = Diagonalize_H2p_C(C);
+  const SymmetricEigenSystem es = Diagonalize_H2p_C(C);
 
   // Do not remove this line! It has to be there for MKL to not crash
-  sol.omega = Eigen::VectorXd::Zero(es.eigenvalues().size());
-  sol.omega = es.eigenvalues().cwiseSqrt();
+  sol.omega = Eigen::VectorXd::Zero(es.values.size());
+  sol.omega = es.values.cwiseSqrt();
   sol.ERPA_correlation += 0.5 * sol.omega.sum();
 
   {
@@ -212,7 +200,7 @@ RPA::rpa_eigensolution RPA::Diagonalize_H2p() const {
   Eigen::VectorXd Omega_sqrt_inv = sol.omega.cwiseSqrt().cwiseInverse();
   for (int s = 0; s < rpasize; s++) {
     sol.XpY.col(s) =
-        Omega_sqrt_inv(s) * AmB_sqrt.cwiseProduct(es.eigenvectors().col(s));
+        Omega_sqrt_inv(s) * AmB_sqrt.cwiseProduct(es.vectors.col(s));
   }
 
   return sol;
@@ -222,14 +210,18 @@ Eigen::VectorXd RPA::Calculate_H2p_AmB() const {
   const Index lumo = homo_ + 1;
   const Index n_occ = lumo - rpamin_;
   const Index n_unocc = rpamax_ - lumo + 1;
-  const Index rpasize = n_occ * n_unocc;
-  vc2index vc = vc2index(0, 0, n_unocc);
-  Eigen::VectorXd AmB = Eigen::VectorXd::Zero(rpasize);
-  for (Index v = 0; v < n_occ; v++) {
+  // excluded holes (TCMatrix_gwbse::ExcludedHoles) have no transitions
+  const Index skip = std::min(Mmn_.ExcludedHoles(), n_occ);
+  const Index rpasize = (n_occ - skip) * n_unocc;
+  const Index npoles = Mmn_.AdditionalPoleCount();
+  vc2index vc = vc2index(skip, 0, n_unocc);
+  Eigen::VectorXd AmB = Eigen::VectorXd::Zero(rpasize + npoles);
+  for (Index v = skip; v < n_occ; v++) {
     Index i = vc.I(v, 0);
     AmB.segment(i, n_unocc) =
         energies_.segment(n_occ, n_unocc).array() - energies_(v);
   }
+  AmB.tail(npoles) = Mmn_.AdditionalPoleEnergies();
   return AmB;
 }
 
@@ -237,11 +229,14 @@ Eigen::MatrixXd RPA::Calculate_H2p_ApB() const {
   const Index lumo = homo_ + 1;
   const Index n_occ = lumo - rpamin_;
   const Index n_unocc = rpamax_ - lumo + 1;
-  const Index rpasize = n_occ * n_unocc;
-  vc2index vc = vc2index(0, 0, n_unocc);
-  Eigen::MatrixXd ApB = Eigen::MatrixXd::Zero(rpasize, rpasize);
+  const Index skip = std::min(Mmn_.ExcludedHoles(), n_occ);
+  const Index rpasize = (n_occ - skip) * n_unocc;
+  const Index npoles = Mmn_.AdditionalPoleCount();
+  vc2index vc = vc2index(skip, 0, n_unocc);
+  Eigen::MatrixXd ApB =
+      Eigen::MatrixXd::Zero(rpasize + npoles, rpasize + npoles);
 #pragma omp parallel for schedule(guided)
-  for (Index v2 = 0; v2 < n_occ; v2++) {
+  for (Index v2 = skip; v2 < n_occ; v2++) {
     Index i2 = vc.I(v2, 0);
     const Eigen::MatrixXd Mmn_v2T =
         Mmn_[v2].middleRows(n_occ, n_unocc).transpose();
@@ -252,19 +247,28 @@ Eigen::MatrixXd RPA::Calculate_H2p_ApB() const {
           2 * 2 * Mmn_[v1].middleRows(n_occ, n_unocc) * Mmn_v2T;
     }
   }
+  if (npoles > 0) {
+    // the poles couple like transitions with integrals c_k (same factor 4)
+    const Eigen::MatrixXd C = Mmn_.AdditionalPoleVectors();
+    ApB.bottomRightCorner(npoles, npoles) = 4 * C.transpose() * C;
+#pragma omp parallel for schedule(dynamic)
+    for (Index v = skip; v < n_occ; v++) {
+      ApB.block(rpasize, vc.I(v, 0), npoles, n_unocc) =
+          4 * C.transpose() * Mmn_[v].middleRows(n_occ, n_unocc).transpose();
+    }
+  }
   ApB.diagonal() += Calculate_H2p_AmB();
   return ApB;
 }
 
-Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> RPA::Diagonalize_H2p_C(
-    const Eigen::MatrixXd& C) const {
+SymmetricEigenSystem RPA::Diagonalize_H2p_C(const Eigen::MatrixXd& C) const {
   XTP_LOG(Log::error, log_)
       << TimeStamp() << " Diagonalizing two-particle Hamiltonian "
       << std::flush;
-  Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(C);  // Uses lower triangle
+  const SymmetricEigenSystem es = SymmetricEigen(C);
   XTP_LOG(Log::error, log_)
       << TimeStamp() << " Diagonalization done " << std::flush;
-  double minCoeff = es.eigenvalues().minCoeff();
+  double minCoeff = es.values.minCoeff();
   if (minCoeff <= 0.0) {
     XTP_LOG(Log::error, log_)
         << TimeStamp() << " Detected non-positive eigenvalue: " << minCoeff

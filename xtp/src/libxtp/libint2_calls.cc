@@ -17,11 +17,17 @@
  *
  */
 
+// Standard includes
+#include <algorithm>
+#include <chrono>
+#include <numeric>
+
 // Local VOTCA includes
 #include "votca/xtp/ERIs.h"
 #include "votca/xtp/aobasis.h"
+#include "votca/xtp/aogaussiansites.h"
 #include "votca/xtp/aomatrix.h"
-#include "votca/xtp/openmp_cuda.h"
+#include "votca/xtp/environmentscreening.h"
 #include "votca/xtp/threecenter.h"
 
 // include libint last otherwise it overrides eigen
@@ -42,6 +48,8 @@
 #elif defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
+
+#include "gaussiansiteshells.h"
 
 namespace votca {
 namespace xtp {
@@ -145,6 +153,44 @@ std::array<MatrixLibInt, libint2::operator_traits<obtype>::nopers>
           result[op].block(bf2, bf1, n2, n1) = buf_mat.transpose();
         }
       }
+    }
+  }
+  return result;
+}
+
+/***********************************
+ * OVERLAP BETWEEN TWO BASES
+ ***********************************/
+Eigen::MatrixXd ComputeMixedOverlap(const AOBasis& row, const AOBasis& col) {
+  libint2::Shell::do_enforce_unit_normalization(false);
+  const std::vector<libint2::Shell> sa = row.GenerateLibintBasis();
+  const std::vector<libint2::Shell> sb = col.GenerateLibintBasis();
+  const std::vector<Index> ba = row.getMapToBasisFunctions();
+  const std::vector<Index> bb = col.getMapToBasisFunctions();
+  Eigen::MatrixXd result =
+      Eigen::MatrixXd::Zero(row.AOBasisSize(), col.AOBasisSize());
+  const Index nthreads = OPENMP::getMaxThreads();
+  std::vector<libint2::Engine> engines(nthreads);
+  engines[0] = libint2::Engine(
+      libint2::Operator::overlap,
+      std::max(row.getMaxNprim(), col.getMaxNprim()),
+      static_cast<int>(std::max(row.getMaxL(), col.getMaxL())), 0);
+  for (Index i = 1; i < nthreads; ++i) {
+    engines[i] = engines[0];
+  }
+#pragma omp parallel for schedule(dynamic)
+  for (Index s1 = 0; s1 < Index(sa.size()); ++s1) {
+    libint2::Engine& engine = engines[OPENMP::getThreadId()];
+    const libint2::Engine::target_ptr_vec& buf = engine.results();
+    const Index n1 = Index(sa[s1].size());
+    for (Index s2 = 0; s2 < Index(sb.size()); ++s2) {
+      engine.compute(sa[s1], sb[s2]);
+      if (buf[0] == nullptr) {
+        continue;
+      }
+      const Index n2 = Index(sb[s2].size());
+      Eigen::Map<const MatrixLibInt> m(buf[0], n1, n2);
+      result.block(ba[s1], bb[s2], n1, n2) = m;
     }
   }
   return result;
@@ -448,23 +494,109 @@ template std::array<Eigen::MatrixXd, 2> ERIs::Compute4c<true>(
 template std::array<Eigen::MatrixXd, 2> ERIs::Compute4c<false>(
     const Eigen::MatrixXd& dmat, double error) const;
 
-void TCMatrix_dft::Fill(const AOBasis& auxbasis, const AOBasis& dftbasis) {
+std::vector<std::vector<Index>> TCMatrix_dft::SignificantPairs(
+    const AOBasis& dftbasis, const Eigen::MatrixXd& metric,
+    double pair_threshold) const {
+  const Index nshells = dftbasis.getNumofShells();
+  std::vector<std::vector<Index>> kept(nshells);
+  if (pair_threshold <= 0.0) {
+    for (Index a = 0; a < nshells; ++a) {
+      kept[a].resize(a + 1);
+      std::iota(kept[a].begin(), kept[a].end(), Index(0));
+    }
+    return kept;
+  }
+  // |(P|ab)| <= sqrt((P|P)) sqrt((ab|ab))
+  const double max_aux = std::sqrt(metric.diagonal().cwiseAbs().maxCoeff());
+  const Index nthreads = OPENMP::getMaxThreads();
+  std::vector<libint2::Engine> engines(nthreads);
+  engines[0] =
+      libint2::Engine(libint2::Operator::coulomb, dftbasis.getMaxNprim(),
+                      static_cast<int>(dftbasis.getMaxL()), 0, 0.0);
+  for (Index i = 1; i < nthreads; ++i) {
+    engines[i] = engines[0];
+  }
+  const std::vector<libint2::Shell> shells = dftbasis.GenerateLibintBasis();
+#pragma omp parallel for schedule(dynamic)
+  for (Index a = nshells - 1; a >= 0; --a) {
+    libint2::Engine& engine = engines[OPENMP::getThreadId()];
+    const libint2::Engine::target_ptr_vec& buf = engine.results();
+    for (Index b = 0; b < a; ++b) {
+      engine.compute2<libint2::Operator::coulomb, libint2::BraKet::xx_xx, 0>(
+          shells[a], shells[b], shells[a], shells[b]);
+      if (buf[0] == nullptr) {
+        continue;
+      }
+      const Index n = Index(shells[a].size() * shells[b].size());
+      const double schwarz =
+          std::sqrt(Eigen::Map<const Eigen::MatrixXd>(buf[0], n, n)
+                        .cwiseAbs()
+                        .maxCoeff());
+      if (max_aux * schwarz >= pair_threshold) {
+        kept[a].push_back(b);
+      }
+    }
+    kept[a].push_back(a);  // diagonal shell pairs are always kept
+  }
+  return kept;
+}
+
+void TCMatrix_dft::Fill(const AOBasis& auxbasis, const AOBasis& dftbasis,
+                        double pair_threshold, Index build_columns) {
+  std::vector<std::vector<Index>> kept;
   {
+    auto metric_start = std::chrono::steady_clock::now();
     AOCoulomb auxAOcoulomb;
     auxAOcoulomb.Fill(auxbasis);
     inv_sqrt_ = auxAOcoulomb.Pseudo_InvSqrt(1e-8);
     removedfunctions_ = auxAOcoulomb.Removedfunctions();
+    metric_seconds_ = std::chrono::duration<double>(
+                          std::chrono::steady_clock::now() - metric_start)
+                          .count();
+    kept = SignificantPairs(dftbasis, auxAOcoulomb.Matrix(), pair_threshold);
   }
-  matrix_ = std::vector<Symmetric_Matrix>(auxbasis.AOBasisSize());
+  SetupLayout(dftbasis, kept);
+  const Index naux = auxbasis.AOBasisSize();
+  // every stored entry is written below
+  data_.resize(
+      Index(runs_.empty() ? 0 : runs_.back().offset + runs_.back().length),
+      naux);
 
-#pragma omp parallel for schedule(dynamic, 4)
-  for (Index i = 0; i < auxbasis.AOBasisSize(); i++) {
-    matrix_[i] = Symmetric_Matrix(dftbasis.AOBasisSize());
+  const std::vector<Index> shell2bf = dftbasis.getMapToBasisFunctions();
+  const std::vector<Index> auxshell2bf = auxbasis.getMapToBasisFunctions();
+  const std::vector<libint2::Shell> dftshells = dftbasis.GenerateLibintBasis();
+  const std::vector<libint2::Shell> auxshells = auxbasis.GenerateLibintBasis();
+
+  // Work unit: shell a with the kept shells kept[a][first, last). Its pair
+  // columns are built for all aux functions at once, at most about
+  // build_columns of them, which bounds the scratch memory per thread.
+  struct Unit {
+    Index a;
+    Index first;
+    Index last;
+  };
+  std::vector<Unit> units;
+  Index max_rows = 0;
+  for (Index a = dftbasis.getNumofShells() - 1; a >= 0; --a) {
+    const Index na = Index(dftshells[a].size());
+    Index first = 0;
+    while (first < Index(kept[a].size())) {
+      Index last = first;
+      Index rows = 0;
+      while (last < Index(kept[a].size()) &&
+             (last == first ||
+              rows + na * Index(dftshells[kept[a][last]].size()) <=
+                  build_columns)) {
+        rows += na * Index(dftshells[kept[a][last]].size());
+        ++last;
+      }
+      max_rows = std::max(max_rows, rows);
+      units.push_back({a, first, last});
+      first = last;
+    }
   }
 
-  Index nthreads = OPENMP::getMaxThreads();
-  std::vector<libint2::Shell> dftshells = dftbasis.GenerateLibintBasis();
-  std::vector<libint2::Shell> auxshells = auxbasis.GenerateLibintBasis();
+  const Index nthreads = OPENMP::getMaxThreads();
   std::vector<libint2::Engine> engines(nthreads);
   engines[0] = libint2::Engine(
       libint2::Operator::coulomb,
@@ -475,65 +607,84 @@ void TCMatrix_dft::Fill(const AOBasis& auxbasis, const AOBasis& dftbasis) {
     engines[i] = engines[0];
   }
 
-  std::vector<Index> shell2bf = dftbasis.getMapToBasisFunctions();
-  std::vector<Index> auxshell2bf = auxbasis.getMapToBasisFunctions();
-
-#pragma omp parallel for schedule(dynamic)
-  for (Index is = dftbasis.getNumofShells() - 1; is >= 0; is--) {
-
+#pragma omp parallel
+  {
     libint2::Engine& engine = engines[OPENMP::getThreadId()];
     const libint2::Engine::target_ptr_vec& buf = engine.results();
-    const libint2::Shell& dftshell = dftshells[is];
-    Index start = shell2bf[is];
-    std::vector<Eigen::MatrixXd> block(dftshell.size());
-    for (Index i = 0; i < Index(dftshell.size()); i++) {
-      Index size = start + i + 1;
-      block[i] = Eigen::MatrixXd::Zero(auxbasis.AOBasisSize(), size);
-    }
+    // rows: pair columns (nu, mu) of the unit, columns: aux functions
+    Eigen::MatrixXd raw(max_rows, naux);
+    Eigen::MatrixXd transformed(max_rows, naux);
+    std::vector<Index> row_start;
+    std::vector<Index> chunk_pos;
 
-    for (Index aux = 0; aux < auxbasis.getNumofShells(); aux++) {
-      const libint2::Shell& auxshell = auxshells[aux];
-      Index aux_start = auxshell2bf[aux];
+#pragma omp for schedule(dynamic)
+    for (Index u = 0; u < Index(units.size()); ++u) {
+      const Unit& unit = units[u];
+      const libint2::Shell& shell_a = dftshells[unit.a];
+      const Index na = Index(shell_a.size());
+      const Index start_a = shell2bf[unit.a];
+      const bool has_diagonal = kept[unit.a][unit.last - 1] == unit.a;
 
-      for (Index dis = 0; dis <= is; dis++) {
+      // position of each kept shell in the unit's part of a column
+      chunk_pos.assign(1, 0);
+      for (Index k = unit.first; k < unit.last; ++k) {
+        chunk_pos.push_back(chunk_pos.back() +
+                            Index(dftshells[kept[unit.a][k]].size()));
+      }
+      const Index width = chunk_pos.back();
+      // column mu = start_a + i holds width rows, fewer on the diagonal
+      row_start.assign(1, 0);
+      for (Index i = 0; i < na; ++i) {
+        const Index len = has_diagonal ? width - (na - i - 1) : width;
+        row_start.push_back(row_start.back() + len);
+      }
+      const Index rows = row_start.back();
+      raw.topRows(rows).setZero();
 
-        const libint2::Shell& shell_col = dftshells[dis];
-        Index col_start = shell2bf[dis];
-        engine.compute2<libint2::Operator::coulomb, libint2::BraKet::xs_xx, 0>(
-            auxshell, libint2::Shell::unit(), dftshell, shell_col);
-
-        if (buf[0] == nullptr) {
-          continue;
-        }
-        Eigen::TensorMap<Eigen::Tensor<const double, 3, Eigen::RowMajor> const>
-            result(buf[0], auxshell.size(), dftshell.size(), shell_col.size());
-
-        for (size_t left = 0; left < dftshell.size(); left++) {
-          for (size_t auxf = 0; auxf < auxshell.size(); auxf++) {
-            for (size_t col = 0; col < shell_col.size(); col++) {
-              // symmetry
-              if ((col_start + col) > (start + left)) {
-                break;
+      for (Index aux = 0; aux < Index(auxshells.size()); ++aux) {
+        const libint2::Shell& auxshell = auxshells[aux];
+        const Index aux_start = auxshell2bf[aux];
+        for (Index k = unit.first; k < unit.last; ++k) {
+          const Index b = kept[unit.a][k];
+          const libint2::Shell& shell_b = dftshells[b];
+          engine
+              .compute2<libint2::Operator::coulomb, libint2::BraKet::xs_xx, 0>(
+                  auxshell, libint2::Shell::unit(), shell_a, shell_b);
+          if (buf[0] == nullptr) {
+            continue;
+          }
+          Eigen::TensorMap<
+              Eigen::Tensor<const double, 3, Eigen::RowMajor> const>
+              result(buf[0], auxshell.size(), shell_a.size(), shell_b.size());
+          const Index nb = Index(shell_b.size());
+          const Index pos = chunk_pos[k - unit.first];
+          for (Index i = 0; i < na; ++i) {
+            // nu <= mu
+            const Index ncol = (b == unit.a) ? std::min(nb, i + 1) : nb;
+            for (Index c = 0; c < ncol; ++c) {
+              for (Index f = 0; f < Index(auxshell.size()); ++f) {
+                raw(row_start[i] + pos + c, aux_start + f) = result(f, i, c);
               }
-              block[left](aux_start + auxf, col_start + col) =
-                  result(auxf, left, col);
             }
           }
         }
       }
-    }
 
-    for (Index i = 0; i < Index(block.size()); ++i) {
-      Eigen::MatrixXd temp = inv_sqrt_ * block[i];
-      for (Index mu = 0; mu < temp.rows(); ++mu) {
-        for (Index j = 0; j < temp.cols(); ++j) {
-          matrix_[mu](i + start, j) = temp(mu, j);
-        }
+      // B_P = sum_Q V^-1/2_PQ (Q|..)
+      transformed.topRows(rows).noalias() =
+          raw.topRows(rows) * inv_sqrt_.transpose();
+      // unit rows of column mu continue the column after the shells before
+      Index before = 0;
+      for (Index k = 0; k < unit.first; ++k) {
+        before += Index(dftshells[kept[unit.a][k]].size());
+      }
+      for (Index i = 0; i < na; ++i) {
+        const Index len = row_start[i + 1] - row_start[i];
+        data_.block(col_offset_[start_a + i] + before, 0, len, naux) =
+            transformed.middleRows(row_start[i], len);
       }
     }
   }
-
-  return;
 }
 
 /*
@@ -592,15 +743,166 @@ std::vector<Eigen::MatrixXd> ComputeAO3cBlock(const libint2::Shell& auxshell,
   return ao3c;
 }
 
+GaussianSiteShells::GaussianSiteShells(const Eigen::Vector3d& pos,
+                                       double width) {
+  const double beta = 1.0 / (width * width);
+  const std::array<double, 3> O = {pos.x(), pos.y(), pos.z()};
+  s = libint2::Shell{{beta}, {{0, false, {1.0}}}, O};
+  p = libint2::Shell{{beta}, {{1, false, {1.0}}}, O};
+  d = libint2::Shell{{beta}, {{2, false, {1.0}}}, O};
+  const double n_s = std::pow(2.0 * beta / M_PI, 0.75);
+  s_factor = 1.0 / (n_s * std::pow(M_PI / beta, 1.5));
+  const double n_p = n_s * 2.0 * std::sqrt(beta);
+  p_factor = 2.0 * beta * std::pow(beta / M_PI, 1.5) / n_p;
+  // c sum_ij Theta_ij d_i d_j g = c 4 beta^2 sum_ij Theta_ij x_i x_j g for
+  // a traceless Theta
+  const double n_d = n_s * 4.0 * beta / std::sqrt(3.0);
+  d_factor =
+      kQuadrupoleScale * 4.0 * beta * beta * std::pow(beta / M_PI, 1.5) / n_d;
+}
+
+std::array<double, 6> GaussianSiteShells::QuadrupoleWeights(
+    const Eigen::Matrix3d& Q) {
+  return {Q(0, 0), Q(0, 1) + Q(1, 0), Q(0, 2) + Q(2, 0),
+          Q(1, 1), Q(1, 2) + Q(2, 1), Q(2, 2)};
+}
+
+namespace {
+
+std::vector<libint2::Engine> GaussianSiteEngines(const AOBasis& basis) {
+  std::vector<libint2::Engine> engines(OPENMP::getMaxThreads());
+  engines[0] = libint2::Engine(libint2::Operator::coulomb,
+                               int(std::max<Index>(basis.getMaxNprim(), 1)),
+                               int(std::max<Index>(basis.getMaxL(), 2)), 0);
+  engines[0].set(libint2::BraKet::xs_xx);
+  for (std::size_t i = 1; i < engines.size(); ++i) {
+    engines[i] = engines[0];
+  }
+  return engines;
+}
+}  // namespace
+
+Eigen::MatrixXd AOGaussianSites::Potential(const AOBasis& basis,
+                                           const std::vector<Source>& sources) {
+  const Index nao = basis.AOBasisSize();
+  Eigen::MatrixXd V = Eigen::MatrixXd::Zero(nao, nao);
+  for (const Source& src : sources) {
+    if (!(src.width > 0.0)) {
+      throw std::runtime_error(
+          "AOGaussianSites: Gaussian sites need a positive width");
+    }
+  }
+  std::vector<libint2::Engine> engines = GaussianSiteEngines(basis);
+#pragma omp parallel for schedule(dynamic) reduction(+ : V)
+  for (Index k = 0; k < Index(sources.size()); ++k) {
+    const Source& src = sources[std::size_t(k)];
+    const GaussianSiteShells sh(src.pos, src.width);
+    libint2::Engine& engine = engines[OPENMP::getThreadId()];
+    if (src.charge != 0.0) {
+      V +=
+          (src.charge * sh.s_factor) * ComputeAO3cBlock(sh.s, basis, engine)[0];
+    }
+    if (src.dipole.squaredNorm() > 0.0) {
+      std::vector<Eigen::MatrixXd> p = ComputeAO3cBlock(sh.p, basis, engine);
+      for (Index c = 0; c < 3; ++c) {
+        V += (src.dipole(c) * sh.p_factor) * p[std::size_t(c)];
+      }
+    }
+    if (src.quadrupole.squaredNorm() > 0.0) {
+      std::vector<Eigen::MatrixXd> d = ComputeAO3cBlock(sh.d, basis, engine);
+      const std::array<double, 6> w =
+          GaussianSiteShells::QuadrupoleWeights(src.quadrupole);
+      for (Index c = 0; c < 6; ++c) {
+        V += (w[std::size_t(c)] * sh.d_factor) * d[std::size_t(c)];
+      }
+    }
+  }
+  return V;
+}
+
+Eigen::MatrixXd AOGaussianSites::PointGradient(const AOBasis& basis,
+                                               std::vector<Source> sources,
+                                               const Eigen::MatrixXd& D,
+                                               Eigen::MatrixXd& site_gradient) {
+  for (Source& s : sources) {
+    s.width = kPointWidth;
+  }
+  Eigen::MatrixXd site_w;
+  const Eigen::MatrixXd grad_w = Gradient(basis, sources, D, site_w);
+  for (Source& s : sources) {
+    s.width = 2.0 * kPointWidth;
+  }
+  Eigen::MatrixXd site_2w;
+  const Eigen::MatrixXd grad_2w = Gradient(basis, sources, D, site_2w);
+  site_gradient = (4.0 * site_w - site_2w) / 3.0;
+  return (4.0 * grad_w - grad_2w) / 3.0;
+}
+
+Eigen::MatrixXd AOGaussianSites::PotentialAndGradientAt(
+    const AOBasis& basis, const Eigen::MatrixXd& D,
+    const std::vector<Eigen::Vector3d>& points,
+    const std::vector<double>& widths) {
+  if (widths.size() != points.size()) {
+    throw std::runtime_error(
+        "AOGaussianSites: " + std::to_string(widths.size()) + " widths for " +
+        std::to_string(points.size()) + " points");
+  }
+  const Index n = Index(points.size());
+  for (double w : widths) {
+    if (!(w > 0.0)) {
+      throw std::runtime_error(
+          "AOGaussianSites: Gaussian sites need a positive width");
+    }
+  }
+  Eigen::MatrixXd result = Eigen::MatrixXd::Zero(n, 4);
+  std::vector<libint2::Engine> engines = GaussianSiteEngines(basis);
+#pragma omp parallel for schedule(dynamic)
+  for (Index k = 0; k < n; ++k) {
+    const GaussianSiteShells sh(points[std::size_t(k)], widths[std::size_t(k)]);
+    libint2::Engine& engine = engines[OPENMP::getThreadId()];
+    result(k, 0) =
+        sh.s_factor *
+        ComputeAO3cBlock(sh.s, basis, engine)[0].cwiseProduct(D).sum();
+    // d/dR (mn|g_R) = (mn| 2 beta (r - R) g_R): the dipole density
+    std::vector<Eigen::MatrixXd> p = ComputeAO3cBlock(sh.p, basis, engine);
+    for (Index c = 0; c < 3; ++c) {
+      result(k, 1 + c) = sh.p_factor * p[std::size_t(c)].cwiseProduct(D).sum();
+    }
+  }
+  return result;
+}
+
+namespace {
+// L * A * R evaluated in the cheaper order. For the AO->MO transformation of
+// the three-centre integrals L = C_n^T (n x N), A = (mu nu|P) (N x N) and
+// R = C_m (N x m) with m < n, so A * R first saves a factor of about n/m on
+// the dominant product.
+Eigen::MatrixXd MultiplyLeftRight(const Eigen::MatrixXd& L,
+                                  const Eigen::MatrixXd& A,
+                                  const Eigen::MatrixXd& R) {
+  const double left_first =
+      double(L.rows()) * double(A.rows()) * double(A.cols()) +
+      double(L.rows()) * double(A.cols()) * double(R.cols());
+  const double right_first =
+      double(A.rows()) * double(A.cols()) * double(R.cols()) +
+      double(L.rows()) * double(A.rows()) * double(R.cols());
+  if (right_first < left_first) {
+    return L * (A * R);
+  }
+  return (L * A) * R;
+}
+}  // namespace
+
 void TCMatrix_gwbse::Fill3cMO(const AOBasis& auxbasis, const AOBasis& dftbasis,
                               const Eigen::MatrixXd& dft_orbitals) {
 
-  const Eigen::MatrixXd dftm = dft_orbitals.middleCols(mmin_, mtotal_);
+  // excluded holes (TCMatrix_gwbse::setExcludedHoles) have no slices
+  const Index skip = std::min(excluded_holes_, mtotal_);
+  const Eigen::MatrixXd dftm =
+      dft_orbitals.middleCols(mmin_ + skip, mtotal_ - skip);
   const Eigen::MatrixXd dftn =
       dft_orbitals.middleCols(nmin_, ntotal_).transpose();
 
-  OpenMP_CUDA transform;
-  transform.setOperators(dftn, dftm);
   Index nthreads = OPENMP::getMaxThreads();
 
   std::vector<libint2::Shell> auxshells = auxbasis.GenerateLibintBasis();
@@ -625,29 +927,237 @@ void TCMatrix_gwbse::Fill3cMO(const AOBasis& auxbasis, const AOBasis& dftbasis,
       std::vector<Eigen::MatrixXd> ao3c =
           ComputeAO3cBlock(auxshell, dftbasis, engines[threadid]);
 
-      // this is basically a transpose of AO3c and at the same time the ao->mo
-      // transformation
-      // we do not want to put it into  matrix_ straight away is because,
-      //  matrix_ is shared between all threads and we want a nice clean access
-      // pattern to it
-      std::vector<Eigen::MatrixXd> block = std::vector<Eigen::MatrixXd>(
-          mtotal_, Eigen::MatrixXd::Zero(ntotal_, ao3c.size()));
-
-      Index dim = static_cast<Index>(ao3c.size());
+      // AO->MO transformation of each function of the aux shell, written
+      // straight into its column of every m-slice. Each aux function is a
+      // different column, so the threads write to disjoint memory.
+      const Index dim = static_cast<Index>(ao3c.size());
+      const Index aux0 = auxshell2bf[aux];
       for (Index k = 0; k < dim; ++k) {
-        transform.MultiplyLeftRight(ao3c[k], threadid);
-        for (Index i = 0; i < ao3c[k].cols(); ++i) {
-          block[i].col(k) = ao3c[k].col(i);
+        ao3c[k] = MultiplyLeftRight(dftn, ao3c[k], dftm);
+        for (Index m_level = skip; m_level < mtotal_; m_level++) {
+          matrix_[m_level].col(aux0 + k) = ao3c[k].col(m_level - skip);
         }
+        ao3c[k].resize(0, 0);
       }
-
-      // put into correct position
-      for (Index m_level = 0; m_level < mtotal_; m_level++) {
-        matrix_[m_level].middleCols(auxshell2bf[aux], auxshell.size()) =
-            block[m_level];
-      }  // m-th DFT orbital
     }  // shells of GW basis set
   }
+}
+
+// EnvironmentScreening: the two functions that need libint2 engines live
+// here, so that environmentscreening.cc does not include libint2.hpp (a
+// single include of it takes 2-5 GB to compile, depending on the libint2
+// version).
+
+Eigen::MatrixXd EnvironmentScreening::AuxFieldAtPoints(
+    const AOBasis& auxbasis, const std::vector<Eigen::Vector3d>& points,
+    const std::vector<double>& widths) {
+  if (!widths.empty() && widths.size() != points.size()) {
+    throw std::runtime_error("EnvironmentScreening::AuxFieldAtPoints: " +
+                             std::to_string(widths.size()) + " widths for " +
+                             std::to_string(points.size()) + " points.");
+  }
+
+  // Same shells, same function offsets, same normalization as
+  // TCMatrix_gwbse::Fill3cMO -- which is what makes the rows of F line up
+  // with the auxiliary index of the stored three-centre integrals.
+  const std::vector<libint2::Shell> shells = auxbasis.GenerateLibintBasis();
+  const std::vector<Index> shell2bf = auxbasis.getMapToBasisFunctions();
+  const Index n_points = Index(points.size());
+
+  Eigen::MatrixXd F =
+      Eigen::MatrixXd::Zero(auxbasis.AOBasisSize(), 3 * n_points);
+  if (n_points == 0 || shells.empty()) {
+    return F;
+  }
+
+  const Index nthreads = OPENMP::getMaxThreads();
+  std::vector<libint2::Engine> engines(nthreads);
+  engines[0] =
+      libint2::Engine(libint2::Operator::nuclear, int(auxbasis.getMaxNprim()),
+                      int(auxbasis.getMaxL()), 0);
+  for (Index i = 1; i < nthreads; ++i) {
+    engines[i] = engines[0];
+  }
+  // Smeared sites: (chi_Q | g) with g a single s primitive, as the
+  // auxiliary metric is computed (xs_xs, unit shells on the other side).
+  std::vector<libint2::Engine> coulomb(nthreads);
+  coulomb[0] =
+      libint2::Engine(libint2::Operator::coulomb, int(auxbasis.getMaxNprim()),
+                      int(auxbasis.getMaxL()), 0);
+  coulomb[0].set(libint2::BraKet::xs_xs);
+  for (Index i = 1; i < nthreads; ++i) {
+    coulomb[i] = coulomb[0];
+  }
+
+  // Four-point central difference for d/dC, error O(h^4):
+  //   f'(C) = [-f(C+2h) + 8 f(C+h) - 8 f(C-h) + f(C-2h)] / (12 h)
+  const double h = 1e-3;
+  const std::array<double, 4> offset = {2.0 * h, h, -h, -2.0 * h};
+  const std::array<double, 4> weight = {-1.0 / (12.0 * h), 8.0 / (12.0 * h),
+                                        -8.0 / (12.0 * h), 1.0 / (12.0 * h)};
+
+  // Sign. libint2's nuclear operator with a unit charge at C is
+  // -1/|r - C|, so the integral against Shell::unit() is -phi_P(C), minus
+  // the potential of the density chi_P at C (verified against the closed
+  // form for an s-Gaussian). The field is E = -grad_C phi = +grad_C of
+  // that integral, so the stencil is applied to the raw integral as is.
+#pragma omp parallel for schedule(dynamic)
+  for (Index p = 0; p < n_points; ++p) {
+    const double width = widths.empty() ? 0.0 : widths[std::size_t(p)];
+    if (width > 0.0) {
+      // Field of chi_Q averaged over g: E = -grad_C (chi_Q | g_C), with
+      // (chi_Q | g_C) the potential of chi_Q averaged over g (positive
+      // for a positive chi_Q), so the stencil is applied with a minus.
+      // libint2 normalizes the primitive to unit L2 norm, N = (2b/pi)^3/4;
+      // dividing by its charge N (pi/b)^3/2 makes it a unit charge.
+      libint2::Engine& engine = coulomb[OPENMP::getThreadId()];
+      const libint2::Engine::target_ptr_vec& buf = engine.results();
+      const double beta = 1.0 / (width * width);
+      const double charge =
+          std::pow(2.0 * beta / M_PI, 0.75) * std::pow(M_PI / beta, 1.5);
+      for (Index k = 0; k < 3; ++k) {
+        for (std::size_t s = 0; s < offset.size(); ++s) {
+          Eigen::Vector3d C = points[std::size_t(p)];
+          C(k) += offset[s];
+          const libint2::Shell g{
+              {beta}, {{0, false, {1.0}}}, {{C.x(), C.y(), C.z()}}};
+          for (std::size_t sh = 0; sh < shells.size(); ++sh) {
+            engine.compute2<libint2::Operator::coulomb, libint2::BraKet::xs_xs,
+                            0>(shells[sh], libint2::Shell::unit(), g,
+                               libint2::Shell::unit());
+            if (buf[0] == nullptr) {
+              continue;
+            }
+            const Index start = shell2bf[sh];
+            for (std::size_t f = 0; f < shells[sh].size(); ++f) {
+              F(start + Index(f), 3 * p + k) -= weight[s] * buf[0][f] / charge;
+            }
+          }
+        }
+      }
+      continue;
+    }
+    libint2::Engine& engine = engines[OPENMP::getThreadId()];
+    const libint2::Engine::target_ptr_vec& buf = engine.results();
+    for (Index k = 0; k < 3; ++k) {
+      for (std::size_t s = 0; s < offset.size(); ++s) {
+        Eigen::Vector3d C = points[std::size_t(p)];
+        C(k) += offset[s];
+        std::vector<std::pair<double, std::array<double, 3>>> charge{
+            {1.0, {C.x(), C.y(), C.z()}}};
+        engine.set_params(charge);
+        for (std::size_t sh = 0; sh < shells.size(); ++sh) {
+          engine.compute(shells[sh], libint2::Shell::unit());
+          if (buf[0] == nullptr) {
+            continue;  // screened out by libint2: exactly zero
+          }
+          const Index start = shell2bf[sh];
+          for (std::size_t f = 0; f < shells[sh].size(); ++f) {
+            F(start + Index(f), 3 * p + k) += weight[s] * buf[0][f];
+          }
+        }
+      }
+    }
+  }
+  return F;
+}
+
+// Net charge of every auxiliary function, integral chi_Q d^3r: an overlap
+// integral against the unit shell, in the order and normalization of the
+// three-centre integrals (same shells, same offsets).
+Eigen::MatrixXd EnvironmentScreening::AuxPotentialAtPoints(
+    const AOBasis& auxbasis, const std::vector<Eigen::Vector3d>& points,
+    const std::vector<double>& widths) {
+  if (widths.size() != points.size()) {
+    throw std::runtime_error("EnvironmentScreening::AuxPotentialAtPoints: " +
+                             std::to_string(widths.size()) + " widths for " +
+                             std::to_string(points.size()) + " points.");
+  }
+  const std::vector<libint2::Shell> shells = auxbasis.GenerateLibintBasis();
+  const std::vector<Index> shell2bf = auxbasis.getMapToBasisFunctions();
+  const Index n_points = Index(points.size());
+  Eigen::MatrixXd P = Eigen::MatrixXd::Zero(auxbasis.AOBasisSize(), n_points);
+  if (n_points == 0 || shells.empty()) {
+    return P;
+  }
+  const Index nthreads = OPENMP::getMaxThreads();
+  std::vector<libint2::Engine> engines(nthreads);
+  engines[0] =
+      libint2::Engine(libint2::Operator::nuclear, int(auxbasis.getMaxNprim()),
+                      int(auxbasis.getMaxL()), 0);
+  std::vector<libint2::Engine> coulomb(nthreads);
+  coulomb[0] =
+      libint2::Engine(libint2::Operator::coulomb, int(auxbasis.getMaxNprim()),
+                      int(auxbasis.getMaxL()), 0);
+  coulomb[0].set(libint2::BraKet::xs_xs);
+  for (Index i = 1; i < nthreads; ++i) {
+    engines[i] = engines[0];
+    coulomb[i] = coulomb[0];
+  }
+  // Signs and normalization as in AuxFieldAtPoints: the nuclear integral
+  // against Shell::unit() with a unit charge at C is -phi_Q(C); (chi_Q|g_C)
+  // divided by the charge of libint2's L2-normalized primitive is +phi_Q
+  // averaged over the unit Gaussian g_C.
+#pragma omp parallel for schedule(dynamic)
+  for (Index p = 0; p < n_points; ++p) {
+    const Eigen::Vector3d& C = points[std::size_t(p)];
+    const double width = widths[std::size_t(p)];
+    if (width > 0.0) {
+      libint2::Engine& engine = coulomb[OPENMP::getThreadId()];
+      const libint2::Engine::target_ptr_vec& buf = engine.results();
+      const double beta = 1.0 / (width * width);
+      const double charge =
+          std::pow(2.0 * beta / M_PI, 0.75) * std::pow(M_PI / beta, 1.5);
+      const libint2::Shell g{
+          {beta}, {{0, false, {1.0}}}, {{C.x(), C.y(), C.z()}}};
+      for (std::size_t sh = 0; sh < shells.size(); ++sh) {
+        engine.compute2<libint2::Operator::coulomb, libint2::BraKet::xs_xs, 0>(
+            shells[sh], libint2::Shell::unit(), g, libint2::Shell::unit());
+        if (buf[0] == nullptr) {
+          continue;
+        }
+        for (std::size_t f = 0; f < shells[sh].size(); ++f) {
+          P(shell2bf[sh] + Index(f), p) = buf[0][f] / charge;
+        }
+      }
+      continue;
+    }
+    libint2::Engine& engine = engines[OPENMP::getThreadId()];
+    const libint2::Engine::target_ptr_vec& buf = engine.results();
+    std::vector<std::pair<double, std::array<double, 3>>> charge{
+        {1.0, {C.x(), C.y(), C.z()}}};
+    engine.set_params(charge);
+    for (std::size_t sh = 0; sh < shells.size(); ++sh) {
+      engine.compute(shells[sh], libint2::Shell::unit());
+      if (buf[0] == nullptr) {
+        continue;
+      }
+      for (std::size_t f = 0; f < shells[sh].size(); ++f) {
+        P(shell2bf[sh] + Index(f), p) = -buf[0][f];
+      }
+    }
+  }
+  return P;
+}
+
+Eigen::VectorXd EnvironmentScreening::AuxCharges(const AOBasis& auxbasis) {
+  const std::vector<libint2::Shell> shells = auxbasis.GenerateLibintBasis();
+  const std::vector<Index> shell2bf = auxbasis.getMapToBasisFunctions();
+  Eigen::VectorXd q = Eigen::VectorXd::Zero(auxbasis.AOBasisSize());
+  libint2::Engine engine(libint2::Operator::overlap,
+                         int(auxbasis.getMaxNprim()), int(auxbasis.getMaxL()),
+                         0);
+  const libint2::Engine::target_ptr_vec& buf = engine.results();
+  for (std::size_t sh = 0; sh < shells.size(); ++sh) {
+    engine.compute(shells[sh], libint2::Shell::unit());
+    if (buf[0] == nullptr) {
+      continue;
+    }
+    for (std::size_t f = 0; f < shells[sh].size(); ++f) {
+      q(shell2bf[sh] + Index(f)) = buf[0][f];
+    }
+  }
+  return q;
 }
 
 }  // namespace xtp

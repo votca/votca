@@ -19,14 +19,22 @@
 
 #include <chrono>
 #include <iostream>
+#include <sstream>
 
 #include <votca/tools/linalg.h>
 
+#include "votca/xtp/IndexParser.h"
+#include "votca/xtp/bse.h"
+#include "votca/xtp/bse_fullsolver.h"
 #include "votca/xtp/bse_initialization.h"
 #include "votca/xtp/bse_operator_uks.h"
+#include "votca/xtp/bse_screening_densities.h"
 #include "votca/xtp/bse_uks.h"
 #include "votca/xtp/bseoperator_btda.h"
 #include "votca/xtp/davidsonsolver.h"
+#include "votca/xtp/environmentscreening.h"
+#include "votca/xtp/memorybudget.h"
+#include "votca/xtp/populationanalysis.h"
 #include "votca/xtp/rpa_uks.h"
 
 using std::flush;
@@ -47,6 +55,21 @@ Eigen::VectorXd ExpValue(const Eigen::MatrixXd& state1,
 
 namespace votca {
 namespace xtp {
+
+namespace {
+double DavidsonToleranceValue(const std::string& tol) {
+  if (tol == "loose") {
+    return 1e-3;
+  } else if (tol == "normal") {
+    return 1e-4;
+  } else if (tol == "strict") {
+    return 1e-5;
+  } else if (tol == "lapack") {
+    return 1e-9;
+  }
+  throw std::runtime_error(tol + " is not a valid Davidson tolerance");
+}
+}  // namespace
 
 void BSE_UKS::configure_with_precomputed_screening(
     const options& opt, Index homo_alpha, Index homo_beta,
@@ -81,12 +104,47 @@ void BSE_UKS::configure_with_precomputed_screening(
                     .asDiagonal();
   }
 
-  // Store the statically screened interaction in the working copy Mmn_.
-  Mmn_ = Mmn_raw_;
+  // the integrals in the eigenframe of the static screening (in place)
+  ReleaseDirectCaches();
   Mmn_.alpha.MultiplyRightWithAuxMatrix(epsilon_eigenvectors);
   Mmn_.beta.MultiplyRightWithAuxMatrix(epsilon_eigenvectors);
 
   epsilon_0_inv_ = epsilon_0_inv;
+}
+
+void BSE_UKS::DecideDirectCaches(bool coupling) const {
+  const double need_a = SymmetricTiles::Bytes(alpha_size_);
+  const double need_b = SymmetricTiles::Bytes(beta_size_);
+  double available = MemoryBudget::AvailableBytes();
+  std::ostringstream msg;
+  msg.precision(3);
+  msg << " UKS BSE direct terms (lower triangles, alpha " << need_a * 1e-9
+      << " GB, beta " << need_b * 1e-9 << " GB each):";
+  auto decide = [&](std::shared_ptr<SymmetricTiles>& a,
+                    std::shared_ptr<SymmetricTiles>& b, bool& decided,
+                    const char* name) {
+    if (decided) {
+      msg << " " << name << (a ? " kept (reused)" : " not kept") << ";";
+      return;
+    }
+    decided = true;
+    if (need_a + need_b <= available) {
+      a = std::make_shared<SymmetricTiles>();
+      b = std::make_shared<SymmetricTiles>();
+      available -= need_a + need_b;
+      msg << " " << name << " kept;";
+    } else {
+      msg << " " << name << " not kept;";
+    }
+  };
+  decide(direct_caches_.hd_alpha, direct_caches_.hd_beta,
+         direct_caches_.hd_decided, "Hd");
+  if (coupling) {
+    decide(direct_caches_.hd2_alpha, direct_caches_.hd2_beta,
+           direct_caches_.hd2_decided, "Hd2");
+  }
+  msg << " " << MemoryBudget::Describe();
+  XTP_LOG(Log::error, log_) << TimeStamp() << msg.str() << flush;
 }
 
 Eigen::MatrixXd BSE_UKS::AdjustHqpSize(const Eigen::MatrixXd& Hqp,
@@ -130,29 +188,6 @@ Eigen::MatrixXd BSE_UKS::AdjustHqpSize(const Eigen::MatrixXd& Hqp,
   }
 
   return Hqp_BSE;
-}
-
-void BSE_UKS::SetupDirectInteractionOperator(
-    const Eigen::VectorXd& RPAInputEnergiesAlpha,
-    const Eigen::VectorXd& RPAInputEnergiesBeta, double energy) {
-
-  RPA_UKS rpa(log_, Mmn_raw_);
-  rpa.configure(homo_alpha_, homo_beta_, opt_.rpamin, opt_.rpamax);
-  rpa.setRPAInputEnergies(RPAInputEnergiesAlpha, RPAInputEnergiesBeta);
-
-  Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(
-      rpa.calculate_epsilon_r(energy));
-
-  Mmn_ = Mmn_raw_;
-  Mmn_.alpha.MultiplyRightWithAuxMatrix(es.eigenvectors());
-  Mmn_.beta.MultiplyRightWithAuxMatrix(es.eigenvectors());
-
-  epsilon_0_inv_ = Eigen::VectorXd::Zero(es.eigenvalues().size());
-  for (Index i = 0; i < es.eigenvalues().size(); ++i) {
-    if (es.eigenvalues()(i) > 1e-8) {
-      epsilon_0_inv_(i) = 1.0 / es.eigenvalues()(i);
-    }
-  }
 }
 
 template <typename BSE_OPERATOR>
@@ -216,7 +251,9 @@ BSE_UKS::ExpectationValues BSE_UKS::ExpectationValue_Operator_State(
 }
 
 tools::EigenSystem BSE_UKS::Solve_excitons_uks_TDA() const {
+  DecideDirectCaches(false);
   ExcitonUKSOperator_TDA H(epsilon_0_inv_, Mmn_, Hqp_alpha_, Hqp_beta_);
+  H.set_direct_caches(direct_caches_.hd_alpha, direct_caches_.hd_beta);
   BSEOperatorUKS_Options opt;
   opt.homo_alpha = homo_alpha_;
   opt.homo_beta = homo_beta_;
@@ -231,66 +268,12 @@ tools::EigenSystem BSE_UKS::Solve_excitons_uks_TDA() const {
   return solve_hermitian(H);
 }
 
-/* tools::EigenSystem BSE_UKS::Solve_excitons_uks_BTDA() const {
-  ExcitonUKSOperator_TDA A(epsilon_0_inv_, Mmn_, Hqp_alpha_, Hqp_beta_);
-  ExcitonUKSOperator_BTDA_B B(epsilon_0_inv_, Mmn_, Hqp_alpha_, Hqp_beta_);
-
-  BSEOperatorUKS_Options opt;
-  opt.homo_alpha = homo_alpha_;
-  opt.homo_beta = homo_beta_;
-  opt.rpamin = opt_.rpamin;
-  opt.qpmin = opt_.qpmin;
-  opt.vmin = opt_.vmin;
-  opt.cmax = opt_.cmax;
-
-  A.configure(opt);
-  B.configure(opt);
-
-  XTP_LOG(Log::error, log_)
-      << TimeStamp() << " Setup combined UKS full BSE exciton hamiltonian "
-      << flush;
-
-  // Cheap production initial guess:
-  // rank excitations by local diagonal full-BSE estimate
-  //   omega_i = sqrt(max(0, A_ii^2 - B_ii^2))
-  // but keep the actual start vectors X-only for robustness with the
-  // current HAM Davidson implementation.
-  const Eigen::VectorXd adiag = A.diagonal();
-  const Eigen::VectorXd bdiag = B.diagonal();
-  Eigen::MatrixXd initial_guess =
-      BuildFullBSEXRankedInitialGuess(adiag, bdiag, opt_.nmax);
-
-  HamiltonianOperator<ExcitonUKSOperator_TDA, ExcitonUKSOperator_BTDA_B> Hop(A,
-                                                                             B);
-
-  DavidsonSolver DS(log_);
-  DS.set_correction(opt_.davidson_correction);
-  DS.set_tolerance(opt_.davidson_tolerance);
-  DS.set_size_update(opt_.davidson_update);
-  DS.set_iter_max(opt_.davidson_maxiter);
-  DS.set_max_search_space(10 * opt_.nmax);
-  DS.set_matrix_type("HAM");
-  DS.solve(Hop, opt_.nmax, initial_guess);
-
-  tools::EigenSystem result;
-  result.eigenvalues() = DS.eigenvalues();
-
-  Eigen::MatrixXd tmpX = DS.eigenvectors().topRows(A.rows());
-  Eigen::MatrixXd tmpY = DS.eigenvectors().bottomRows(B.rows());
-
-  Eigen::VectorXd normX = tmpX.colwise().squaredNorm();
-  Eigen::VectorXd normY = tmpY.colwise().squaredNorm();
-  Eigen::ArrayXd sqinvnorm = (normX - normY).array().inverse().cwiseSqrt();
-
-  result.eigenvectors() = tmpX * sqinvnorm.matrix().asDiagonal();
-  result.eigenvectors2() = tmpY * sqinvnorm.matrix().asDiagonal();
-
-  return result;
-}*/
-
 tools::EigenSystem BSE_UKS::Solve_excitons_uks_BTDA() const {
+  DecideDirectCaches(true);
   ExcitonUKSOperator_TDA A(epsilon_0_inv_, Mmn_, Hqp_alpha_, Hqp_beta_);
+  A.set_direct_caches(direct_caches_.hd_alpha, direct_caches_.hd_beta);
   ExcitonUKSOperator_BTDA_B B(epsilon_0_inv_, Mmn_, Hqp_alpha_, Hqp_beta_);
+  B.set_direct_caches(direct_caches_.hd2_alpha, direct_caches_.hd2_beta);
 
   BSEOperatorUKS_Options opt;
   opt.homo_alpha = homo_alpha_;
@@ -307,105 +290,85 @@ tools::EigenSystem BSE_UKS::Solve_excitons_uks_BTDA() const {
       << TimeStamp() << " Setup combined UKS full BSE exciton hamiltonian "
       << flush;
 
-  // Dense fallback for small systems:
-  // this avoids architecture-sensitive Davidson/HAM behavior in tiny
-  // regression tests while keeping the iterative solver for production sizes.
+  // Small problems: dense solve of the Hermitian form
+  //   C = (A-B)^1/2 (A+B) (A-B)^1/2,  C T = Omega^2 T,
+  //   X+Y = Omega^-1/2 (A-B)^1/2 T,  X-Y = Omega^1/2 (A-B)^-1/2 T,
+  // which gives X^T X - Y^T Y = 1 and orthogonal vectors within degenerate
+  // roots (the iterative solver below needs a search space well below the
+  // dimension). Falls through to the iterative solvers if A-B is not
+  // positive definite.
   constexpr Index dense_threshold = 128;
 
   if (A.rows() <= dense_threshold) {
-    XTP_LOG(Log::error, log_)
-        << TimeStamp()
-        << " Using dense full UKS-BSE solve for small system (dim=" << A.rows()
-        << ")" << flush;
     std::chrono::time_point<std::chrono::system_clock> start =
         std::chrono::system_clock::now();
-
     const Eigen::MatrixXd Ad = A.dense_matrix();
     const Eigen::MatrixXd Bd = B.dense_matrix();
-    const Index n = Ad.rows();
-
-    Eigen::MatrixXd Hfull = Eigen::MatrixXd::Zero(2 * n, 2 * n);
-    Hfull.topLeftCorner(n, n) = Ad;
-    Hfull.topRightCorner(n, n) = Bd;
-    Hfull.bottomLeftCorner(n, n) = -Bd;
-    Hfull.bottomRightCorner(n, n) = -Ad;
-
-    Eigen::EigenSolver<Eigen::MatrixXd> es(Hfull, true);
-    if (es.info() != Eigen::Success) {
-      throw std::runtime_error("Dense full UKS-BSE diagonalization failed.");
-    }
-
-    using RootInfo =
-        std::tuple<double, Index, double>;  // (eval, col, imag_abs)
-    std::vector<RootInfo> positive_roots;
-    positive_roots.reserve(2 * n);
-
-    for (Index i = 0; i < 2 * n; ++i) {
-      const std::complex<double> ev = es.eigenvalues()(i);
-      if (std::abs(ev.imag()) < 1e-8 && ev.real() > 0.0) {
-        positive_roots.emplace_back(ev.real(), i, std::abs(ev.imag()));
+    const Eigen::MatrixXd AmB = 0.5 * (Ad - Bd + (Ad - Bd).transpose());
+    const Eigen::MatrixXd ApB = 0.5 * (Ad + Bd + (Ad + Bd).transpose());
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es_amb(AmB);
+    if (es_amb.info() == Eigen::Success &&
+        es_amb.eigenvalues().minCoeff() > 0) {
+      XTP_LOG(Log::error, log_)
+          << TimeStamp()
+          << " Using dense full UKS-BSE solve for small system (dim="
+          << A.rows() << ")" << flush;
+      const Eigen::MatrixXd root = es_amb.operatorSqrt();
+      const Eigen::MatrixXd root_inv = es_amb.operatorInverseSqrt();
+      Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(root * ApB * root);
+      if (es.info() == Eigen::Success && es.eigenvalues().minCoeff() > 0) {
+        const Index nroots = std::min<Index>(opt_.nmax, A.rows());
+        tools::EigenSystem result;
+        result.eigenvalues() = es.eigenvalues().head(nroots).cwiseSqrt();
+        result.eigenvectors() = Eigen::MatrixXd::Zero(A.rows(), nroots);
+        result.eigenvectors2() = Eigen::MatrixXd::Zero(A.rows(), nroots);
+        for (Index i = 0; i < nroots; ++i) {
+          const double omega = result.eigenvalues()(i);
+          const Eigen::VectorXd t = es.eigenvectors().col(i);
+          const Eigen::VectorXd XpY = root * t / std::sqrt(omega);
+          const Eigen::VectorXd XmY = std::sqrt(omega) * (root_inv * t);
+          Eigen::VectorXd X = 0.5 * (XpY + XmY);
+          Eigen::VectorXd Y = 0.5 * (XpY - XmY);
+          // deterministic phase: the largest |X_k| positive
+          Eigen::Index imax = 0;
+          X.cwiseAbs().maxCoeff(&imax);
+          if (X(imax) < 0.0) {
+            X *= -1.0;
+            Y *= -1.0;
+          }
+          result.eigenvectors().col(i) = X;
+          result.eigenvectors2().col(i) = Y;
+        }
+        std::chrono::duration<double> elapsed_time =
+            std::chrono::system_clock::now() - start;
+        XTP_LOG(Log::info, log_)
+            << TimeStamp() << " Dense full UKS-BSE diagonalization done in "
+            << elapsed_time.count() << " secs" << flush;
+        return result;
       }
     }
-
-    std::sort(positive_roots.begin(), positive_roots.end(),
-              [](const RootInfo& a, const RootInfo& b) {
-                return std::get<0>(a) < std::get<0>(b);
-              });
-
-    if (positive_roots.empty()) {
-      throw std::runtime_error(
-          "Dense full UKS-BSE diagonalization produced no positive real "
-          "roots.");
-    }
-
-    const Index nroots =
-        std::min<Index>(opt_.nmax, static_cast<Index>(positive_roots.size()));
-
-    tools::EigenSystem result;
-    result.eigenvalues() = Eigen::VectorXd::Zero(nroots);
-    result.eigenvectors() = Eigen::MatrixXd::Zero(n, nroots);
-    result.eigenvectors2() = Eigen::MatrixXd::Zero(n, nroots);
-
-    for (Index iroot = 0; iroot < nroots; ++iroot) {
-      const Index col = std::get<1>(positive_roots[iroot]);
-      Eigen::VectorXd vec = es.eigenvectors().col(col).real();
-
-      Eigen::VectorXd X = vec.head(n);
-      Eigen::VectorXd Y = vec.tail(n);
-
-      // Deterministic phase convention: make the largest |X_k| positive.
-      Eigen::Index imax = 0;
-      X.cwiseAbs().maxCoeff(&imax);
-      if (X(imax) < 0.0) {
-        X *= -1.0;
-        Y *= -1.0;
-      }
-
-      const double norm = X.squaredNorm() - Y.squaredNorm();
-      if (std::abs(norm) < 1e-12) {
-        throw std::runtime_error(
-            "Dense full UKS-BSE eigenvector has near-zero (X^2-Y^2) norm.");
-      }
-
-      const double invnorm = 1.0 / std::sqrt(std::abs(norm));
-
-      result.eigenvalues()(iroot) = std::get<0>(positive_roots[iroot]);
-      result.eigenvectors().col(iroot) = X * invnorm;
-      result.eigenvectors2().col(iroot) = Y * invnorm;
-    }
-
-    std::chrono::time_point<std::chrono::system_clock> end =
-        std::chrono::system_clock::now();
-    std::chrono::duration<double> elapsed_time = end - start;
-
-    XTP_LOG(Log::info, log_)
-        << TimeStamp() << " Dense full UKS-BSE diagonalization done in "
-        << elapsed_time.count() << " secs" << flush;
-
-    return result;
+    XTP_LOG(Log::error, log_)
+        << TimeStamp()
+        << " A-B or (A-B)^1/2 (A+B) (A-B)^1/2 not positive definite; "
+           "iterative solver"
+        << flush;
   }
 
-  // Default Davidson/HAM path for larger systems
+  // Hermitian (A-B)(A+B) form for larger systems; the non-Hermitian
+  // Davidson below if A-B or A+B is not positive definite.
+  try {
+    FullBSEDavidson::Options fopt;
+    fopt.tolerance = DavidsonToleranceValue(opt_.davidson_tolerance);
+    fopt.max_iterations = opt_.davidson_maxiter;
+    fopt.max_subspace = 10 * opt_.nmax;
+    FullBSEDavidson solver(log_, fopt);
+    return solver.Solve(A, B, opt_.nmax);
+  } catch (const std::runtime_error& error) {
+    XTP_LOG(Log::error, log_)
+        << TimeStamp() << " " << error.what()
+        << "; using the non-Hermitian Davidson solver" << flush;
+  }
+
   const Eigen::VectorXd adiag = A.diagonal();
   const Eigen::VectorXd bdiag = B.diagonal();
   Eigen::MatrixXd initial_guess =
@@ -429,13 +392,87 @@ tools::EigenSystem BSE_UKS::Solve_excitons_uks_BTDA() const {
   Eigen::MatrixXd tmpX = DS.eigenvectors().topRows(A.rows());
   Eigen::MatrixXd tmpY = DS.eigenvectors().bottomRows(B.rows());
 
-  Eigen::VectorXd normX = tmpX.colwise().squaredNorm();
-  Eigen::VectorXd normY = tmpY.colwise().squaredNorm();
-  Eigen::ArrayXd sqinvnorm = (normX - normY).array().inverse().cwiseSqrt();
+  if (const Index bad = NormalizeExcitationVectors(tmpX, tmpY); bad > 0) {
+    XTP_LOG(Log::error, log_)
+        << TimeStamp() << " WARNING: " << bad
+        << " BSE root(s) without positive X^2 - Y^2 norm (not converged?)"
+        << flush;
+  }
+  result.eigenvectors() = tmpX;
+  result.eigenvectors2() = tmpY;
 
-  result.eigenvectors() = tmpX * sqinvnorm.matrix().asDiagonal();
-  result.eigenvectors2() = tmpY * sqinvnorm.matrix().asDiagonal();
+  return result;
+}
 
+void BSE_UKS::setReactionField(const Eigen::MatrixXd& R, bool include_kreac) {
+  reaction_field_ = R;
+  include_kreac_ = include_kreac;
+  dressing_ = (R.size() > 0) ? EnvironmentScreening::DressingMatrix(R)
+                             : Eigen::MatrixXd();
+}
+
+void BSE_UKS::MatchDressingToRoute() {
+  if (reaction_field_.size() == 0) {
+    return;
+  }
+  ReleaseDirectCaches();
+  for (TCMatrix_gwbse* M : {&Mmn_.alpha, &Mmn_.beta}) {
+    if (DressedRoute() && !M->Dressed()) {
+      M->DressAuxIndex(dressing_);
+    } else if (!DressedRoute() && M->Dressed()) {
+      M->UndressAuxIndex();
+    }
+  }
+}
+
+SymmetricEigenSystem BSE_UKS::ScreenedInteraction(
+    const Eigen::MatrixXd& epsilon, Index* n_negative) const {
+  if (reaction_field_.size() > 0 && !include_kreac_) {
+    // as BSE::ScreenedInteraction: diagonalize W_tot, not eps, so that
+    // Kx = M U U^T M^T stays v
+    if (n_negative != nullptr) {
+      *n_negative = 0;
+    }
+    const Index n = epsilon.rows();
+    const Eigen::MatrixXd I = Eigen::MatrixXd::Identity(n, n);
+    const Eigen::MatrixXd u_inv =
+        InverseSPD(I + Mmn_.alpha.ToCurrentAuxFrame(reaction_field_));
+    Eigen::MatrixXd W = InverseSPD(u_inv + epsilon - I);
+    W = 0.5 * (W + W.transpose()).eval();
+    return SymmetricEigen(W);
+  }
+  return bse_screening::InverseDielectric(epsilon, n_negative);
+}
+
+Eigen::VectorXd BSE_UKS::ReactionFieldExchange(const tools::EigenSystem& es,
+                                               bool tda) const {
+  const Eigen::MatrixXd Rc = Mmn_.alpha.ToCurrentAuxFrame(reaction_field_);
+  const Index vmin = opt_.vmin - opt_.rpamin;
+  const Index nstates = es.eigenvalues().size();
+  Eigen::VectorXd result = Eigen::VectorXd::Zero(nstates);
+#pragma omp parallel for schedule(dynamic)
+  for (Index s = 0; s < nstates; ++s) {
+    Eigen::VectorXd coeffs = es.eigenvectors().col(s);
+    if (!tda) {
+      coeffs += es.eigenvectors2().col(s);
+    }
+    Eigen::VectorXd d = Eigen::VectorXd::Zero(Mmn_.alpha.auxsize());
+    auto add = [&](const TCMatrix_gwbse& M, Index offset, Index vtotal,
+                   Index ctotal, Index homo) {
+      if (vtotal * ctotal == 0) {
+        return;
+      }
+      const Eigen::Map<const Eigen::MatrixXd> mat(coeffs.data() + offset,
+                                                  ctotal, vtotal);
+      const Index cmin = homo + 1 - opt_.rpamin;
+      for (Index v = 0; v < vtotal; ++v) {
+        d += M[v + vmin].middleRows(cmin, ctotal).transpose() * mat.col(v);
+      }
+    };
+    add(Mmn_.alpha, 0, alpha_vtotal_, alpha_ctotal_, homo_alpha_);
+    add(Mmn_.beta, alpha_size_, beta_vtotal_, beta_ctotal_, homo_beta_);
+    result(s) = d.dot(Rc * d);
+  }
   return result;
 }
 
@@ -447,6 +484,24 @@ void BSE_UKS::Solve_excitons_uks(Orbitals& orb) const {
     orb.BSEUKS() = Solve_excitons_uks_BTDA();
   }
   orb.CalcCoupledTransition_Dipoles(QMStateType(QMStateType::ExcitonUKS));
+
+  if (reaction_field_.size() > 0) {
+    const Eigen::VectorXd kreac =
+        ReactionFieldExchange(orb.BSEUKS(), opt_.useTDA);
+    XTP_LOG(Log::error, log_)
+        << TimeStamp() << " Environment K_reac (linear-response part), "
+        << (include_kreac_ ? "included" : "NOT included, estimate only")
+        << ", first order [eV]:" << flush;
+    for (Index i = 0; i < kreac.size(); ++i) {
+      XTP_LOG(Log::error, log_)
+          << (boost::format("  XU = %1$4d Omega = %2$+1.4f eV  <K_reac> = "
+                            "%3$+1.4f eV") %
+              (i + 1) % (orb.BSEUKS().eigenvalues()(i) * tools::conv::hrt2ev) %
+              (kreac(i) * tools::conv::hrt2ev))
+                 .str()
+          << flush;
+    }
+  }
 }
 
 template <typename BSE_OPERATOR>
@@ -466,46 +521,6 @@ tools::EigenSystem BSE_UKS::solve_hermitian(BSE_OPERATOR& h) const {
 
   result.eigenvalues() = DS.eigenvalues();
   result.eigenvectors() = DS.eigenvectors();
-
-  std::chrono::time_point<std::chrono::system_clock> end =
-      std::chrono::system_clock::now();
-  std::chrono::duration<double> elapsed_time = end - start;
-
-  XTP_LOG(Log::info, log_) << TimeStamp() << " Diagonalization done in "
-                           << elapsed_time.count() << " secs" << flush;
-
-  return result;
-}
-
-template <typename BSE_OPERATOR_A, typename BSE_OPERATOR_B>
-tools::EigenSystem BSE_UKS::Solve_nonhermitian_Davidson(
-    BSE_OPERATOR_A& Aop, BSE_OPERATOR_B& Bop) const {
-  std::chrono::time_point<std::chrono::system_clock> start =
-      std::chrono::system_clock::now();
-
-  HamiltonianOperator<BSE_OPERATOR_A, BSE_OPERATOR_B> Hop(Aop, Bop);
-
-  DavidsonSolver DS(log_);
-  DS.set_correction(opt_.davidson_correction);
-  DS.set_tolerance(opt_.davidson_tolerance);
-  DS.set_size_update(opt_.davidson_update);
-  DS.set_iter_max(opt_.davidson_maxiter);
-  DS.set_max_search_space(10 * opt_.nmax);
-  DS.set_matrix_type("HAM");
-  DS.solve(Hop, opt_.nmax);
-
-  tools::EigenSystem result;
-  result.eigenvalues() = DS.eigenvalues();
-
-  Eigen::MatrixXd tmpX = DS.eigenvectors().topRows(Aop.rows());
-  Eigen::MatrixXd tmpY = DS.eigenvectors().bottomRows(Bop.rows());
-
-  Eigen::VectorXd normX = tmpX.colwise().squaredNorm();
-  Eigen::VectorXd normY = tmpY.colwise().squaredNorm();
-  Eigen::ArrayXd sqinvnorm = (normX - normY).array().inverse().cwiseSqrt();
-
-  result.eigenvectors() = tmpX * sqinvnorm.matrix().asDiagonal();
-  result.eigenvectors2() = tmpY * sqinvnorm.matrix().asDiagonal();
 
   std::chrono::time_point<std::chrono::system_clock> end =
       std::chrono::system_clock::now();
@@ -597,11 +612,71 @@ void BSE_UKS::PrintWeightsUKS(const Eigen::VectorXd& weights) const {
 void BSE_UKS::Analyze_excitons_uks(
     std::vector<QMFragment<BSE_Population>> fragments,
     const Orbitals& orb) const {
-  (void)fragments;
+  if (fragments.size() > 0) {
+    // Loewdin hole and electron populations per fragment, from the
+    // (alpha + beta) excited-state densities as for closed shells
+    Lowdin low;
+    low.CalcChargeperFragment(fragments, orb,
+                              QMStateType(QMStateType::ExcitonUKS));
+  }
 
   const tools::EigenSystem& es = orb.BSEUKS();
   const Eigen::VectorXd oscs =
       orb.Oscillatorstrengths(QMStateType(QMStateType::ExcitonUKS));
+  // <FT>, <K_x>, <K_d> as in BSE::Analyze_eh_interaction; the direct terms
+  // of the solve are reused if they were kept
+  auto built = [](const std::shared_ptr<SymmetricTiles>& c) {
+    return (c && c->built()) ? c : std::shared_ptr<SymmetricTiles>();
+  };
+  const bool full = !orb.getTDAApprox();
+  Eigen::VectorXd ft, kx, kd;
+  {
+    QpUKSOperator hqp(epsilon_0_inv_, Mmn_, Hqp_alpha_, Hqp_beta_);
+    configureBSEOperator(hqp);
+    ft = ExpectationValue_Operator(orb, hqp).direct_term;
+  }
+  {
+    HxUKSOperator hx(epsilon_0_inv_, Mmn_, Hqp_alpha_, Hqp_beta_);
+    configureBSEOperator(hx);
+    const ExpectationValues ev = ExpectationValue_Operator(orb, hx);
+    kx = ev.direct_term;
+    if (full) {
+      kx += ev.cross_term;
+    }
+  }
+  {
+    HdUKSOperator hd(epsilon_0_inv_, Mmn_, Hqp_alpha_, Hqp_beta_);
+    hd.set_direct_caches(built(direct_caches_.hd_alpha),
+                         built(direct_caches_.hd_beta));
+    configureBSEOperator(hd);
+    kd = ExpectationValue_Operator(orb, hd).direct_term;
+    if (full) {
+      Hd2UKSOperator hd2(epsilon_0_inv_, Mmn_, Hqp_alpha_, Hqp_beta_);
+      hd2.set_direct_caches(built(direct_caches_.hd2_alpha),
+                            built(direct_caches_.hd2_beta));
+      configureBSEOperator(hd2);
+      // only the cross term 2 Y.Hd2.X
+      kd += 2.0 * ExpValue(es.eigenvectors2(), hd2 * es.eigenvectors());
+    }
+  }
+
+  // spin contamination: <S^2> of the reference and of each exciton
+  const double s2_ground = orb.GroundStateSpinSquared();
+  const Eigen::VectorXd s2 = orb.ExcitonUKSSpinSquared();
+  {
+    const double S = 0.5 * double(orb.getNumberOfAlphaElectrons() -
+                                  orb.getNumberOfBetaElectrons());
+    XTP_LOG(Log::error, log_)
+        << boost::format(
+               "  Reference%4$s <S^2> = %1$.4f (exact %2$.4f); exciton "
+               "<S^2>%3$s") %
+               s2_ground % (S * (S + 1.0)) %
+               (orb.getTDAApprox()
+                    ? ""
+                    : " from the X part (full BSE, approximate)") %
+               (orb.isQSGW() ? " (QSGW orbitals)" : "")
+        << flush;
+  }
 
   if (orb.getTDAApprox()) {
     XTP_LOG(Log::error, log_)
@@ -614,9 +689,15 @@ void BSE_UKS::Analyze_excitons_uks(
 
   for (Index i = 0; i < std::min<Index>(opt_.nmax, es.eigenvalues().size());
        ++i) {
-    XTP_LOG(Log::error, log_) << boost::format("  XU%-4d %+1.6f") % (i + 1) %
-                                     (es.eigenvalues()(i) * tools::conv::hrt2ev)
-                              << flush;
+    XTP_LOG(Log::error, log_)
+        << boost::format(
+               "  XU%1$-4d %2$+1.6f  <S^2> = %3$.4f  <FT> = %4$+1.4f "
+               "%7$s = %5$+1.4f <K_d> = %6$+1.4f") %
+               (i + 1) % (es.eigenvalues()(i) * tools::conv::hrt2ev) % s2(i) %
+               (ft(i) * tools::conv::hrt2ev) % (kx(i) * tools::conv::hrt2ev) %
+               (kd(i) * tools::conv::hrt2ev) %
+               (DressedRoute() ? "<K_x+K_reac>" : "<K_x>")
+        << flush;
 
     const Eigen::Vector3d& trdip = orb.TransitionDipoles()[i];
     const double osc = (i < oscs.size()) ? oscs(i) : 0.0;
@@ -634,65 +715,98 @@ void BSE_UKS::Analyze_excitons_uks(
     }
 
     PrintWeightsUKS(weights);
+    for (const QMFragment<BSE_Population>& frag : fragments) {
+      const double dq = frag.value().H[i] + frag.value().E[i];
+      XTP_LOG(Log::error, log_)
+          << boost::format(
+                 "           Fragment %1$4d -- hole: %2$5.1f%%  electron: "
+                 "%3$5.1f%%  dQ: %4$+5.2f  Qeff: %5$+5.2f") %
+                 int(frag.getId()) % (100.0 * frag.value().H[i]) %
+                 (-100.0 * frag.value().E[i]) % dq % (dq + frag.value().Gs)
+          << flush;
+    }
   }
 }
 
+// Perturbative dynamical screening, as BSE::Perturbative_DynamicalScreening:
+// the integrals stay in the frame of the static screening, where
+// W(0) = diag(epsilon_0_inv_). The screened direct terms act within each
+// spin block, so per state the matrices G (DirectTermDensity,
+// CouplingTermDensity) are summed over the two spins; W(w) at the next
+// frequency then costs one (spin-summed) dielectric matrix and its
+// eigenvectors, no pass over the BSE Hamiltonian and no rotation.
 void BSE_UKS::Perturbative_DynamicalScreening(Orbitals& orb) {
-
+  ReleaseDirectCaches();
   const tools::EigenSystem& BSECoefs = orb.BSEUKS();
   const Eigen::VectorXd& BSEenergies = BSECoefs.eigenvalues();
+  const bool full = !orb.getTDAApprox();
+  const double bytes = BSE::StateMatrixMemory();
 
-  const Eigen::VectorXd& RPAInputEnergiesAlpha = orb.RPAInputEnergiesAlpha();
-  const Eigen::VectorXd& RPAInputEnergiesBeta = orb.RPAInputEnergiesBeta();
+  // the spin blocks as windows of the alpha and beta integrals
+  const BSEWindow wa{opt_.vmin - opt_.rpamin, homo_alpha_ + 1 - opt_.rpamin,
+                     alpha_vtotal_, alpha_ctotal_};
+  const BSEWindow wb{opt_.vmin - opt_.rpamin, homo_beta_ + 1 - opt_.rpamin,
+                     beta_vtotal_, beta_ctotal_};
 
-  // Static reference contribution of the direct kernel.
-  SetupDirectInteractionOperator(RPAInputEnergiesAlpha, RPAInputEnergiesBeta,
-                                 0.0);
-
-  HdUKSOperator Hd_static(epsilon_0_inv_, Mmn_, Hqp_alpha_, Hqp_beta_);
-  configureBSEOperator(Hd_static);
-
-  ExpectationValues expectation_values =
-      ExpectationValue_Operator(orb, Hd_static);
-  Eigen::VectorXd Hd_static_contribution = expectation_values.direct_term;
-
-  if (!orb.getTDAApprox()) {
-    Hd2UKSOperator Hd2_static(epsilon_0_inv_, Mmn_, Hqp_alpha_, Hqp_beta_);
-    configureBSEOperator(Hd2_static);
-    expectation_values = ExpectationValue_Operator(orb, Hd2_static);
-    Hd_static_contribution += expectation_values.cross_term;
-  }
+  // the dielectric matrix at frequency w, spin summed, in the current frame
+  RPA_UKS rpa(log_, Mmn_);
+  rpa.configure(homo_alpha_, homo_beta_, opt_.rpamin, opt_.rpamax);
+  rpa.setRPAInputEnergies(orb.RPAInputEnergiesAlpha(),
+                          orb.RPAInputEnergiesBeta());
 
   Eigen::VectorXd BSEenergies_dynamic = BSEenergies;
+  // states whose last W(Omega) dropped negative eigenvalues of epsilon
+  std::vector<Index> above_pole;
+  Index n_negative = 0;
 
   for (Index i_exc = 0; i_exc < BSEenergies.size(); ++i_exc) {
     XTP_LOG(Log::info, log_)
         << "Dynamical Screening UKS BSE, Excitation " << i_exc << " static "
         << BSEenergies(i_exc) << flush;
 
+    const Eigen::VectorXd Xa =
+        BSECoefs.eigenvectors().col(i_exc).head(alpha_size_);
+    const Eigen::VectorXd Xb =
+        BSECoefs.eigenvectors().col(i_exc).segment(alpha_size_, beta_size_);
+    Eigen::VectorXd Ya, Yb;
+    std::vector<std::pair<const Eigen::VectorXd*, const Eigen::VectorXd*>>
+        pairs_a{{&Xa, &Xa}}, pairs_b{{&Xb, &Xb}};
+    if (full) {
+      Ya = BSECoefs.eigenvectors2().col(i_exc).head(alpha_size_);
+      Yb = BSECoefs.eigenvectors2().col(i_exc).segment(alpha_size_, beta_size_);
+      pairs_a.emplace_back(&Ya, &Ya);
+      pairs_b.emplace_back(&Yb, &Yb);
+    }
+    Eigen::MatrixXd Gd =
+        bse_screening::DirectTermDensity(Mmn_.alpha, wa, pairs_a, bytes);
+    if (beta_size_ > 0) {
+      Gd += bse_screening::DirectTermDensity(Mmn_.beta, wb, pairs_b, bytes);
+    }
+    Eigen::MatrixXd G2;
+    if (full) {
+      G2 = bse_screening::CouplingTermDensity(Mmn_.alpha, wa, Ya, Xa, bytes);
+      if (beta_size_ > 0) {
+        G2 += bse_screening::CouplingTermDensity(Mmn_.beta, wb, Yb, Xb, bytes);
+      }
+    }
+    // screened direct contribution for W(w), or for the static W(0)
+    auto Hd = [&](const SymmetricEigenSystem* W) {
+      double value = (W != nullptr) ? bse_screening::ContractScreened(*W, Gd)
+                                    : epsilon_0_inv_.dot(Gd.diagonal());
+      if (full) {
+        value += 2 * ((W != nullptr) ? bse_screening::ContractScreened(*W, G2)
+                                     : epsilon_0_inv_.dot(G2.diagonal()));
+      }
+      return -value;
+    };
+    const double Hd_static_contribution = Hd(nullptr);
+
     for (Index iter = 0; iter < opt_.max_dyn_iter; ++iter) {
       const double old_energy = BSEenergies_dynamic(i_exc);
-
-      SetupDirectInteractionOperator(RPAInputEnergiesAlpha,
-                                     RPAInputEnergiesBeta, old_energy);
-
-      HdUKSOperator Hd_dyn(epsilon_0_inv_, Mmn_, Hqp_alpha_, Hqp_beta_);
-      configureBSEOperator(Hd_dyn);
-
-      expectation_values = ExpectationValue_Operator_State(i_exc, orb, Hd_dyn);
-      Eigen::VectorXd Hd_dynamic_contribution = expectation_values.direct_term;
-
-      if (!orb.getTDAApprox()) {
-        Hd2UKSOperator Hd2_dyn(epsilon_0_inv_, Mmn_, Hqp_alpha_, Hqp_beta_);
-        configureBSEOperator(Hd2_dyn);
-        expectation_values =
-            ExpectationValue_Operator_State(i_exc, orb, Hd2_dyn);
-        Hd_dynamic_contribution += expectation_values.cross_term;
-      }
-
-      BSEenergies_dynamic(i_exc) = BSEenergies(i_exc) +
-                                   Hd_static_contribution(i_exc) -
-                                   Hd_dynamic_contribution(0);
+      const SymmetricEigenSystem W =
+          ScreenedInteraction(rpa.calculate_epsilon_r(old_energy), &n_negative);
+      BSEenergies_dynamic(i_exc) =
+          BSEenergies(i_exc) + Hd_static_contribution - Hd(&W);
 
       XTP_LOG(Log::info, log_) << "Dynamical Screening UKS BSE, excitation "
                                << i_exc << " iteration " << iter << " dynamic "
@@ -703,6 +817,18 @@ void BSE_UKS::Perturbative_DynamicalScreening(Orbitals& orb) {
         break;
       }
     }
+    if (n_negative > 0) {
+      above_pole.push_back(i_exc + 1);
+    }
+  }
+  if (!above_pole.empty()) {
+    IndexParser rp;
+    XTP_LOG(Log::error, log_)
+        << TimeStamp() << " Warning: dynamical screening of UKS excitons "
+        << rp.CreateIndexString(above_pole)
+        << " is unreliable: epsilon(Omega) has negative eigenvalues (Omega "
+           "above the first RPA pole), which W(Omega) leaves out"
+        << flush;
   }
 
   orb.BSEUKS_dynamic() = BSEenergies_dynamic;
@@ -748,10 +874,6 @@ void BSE_UKS::Perturbative_DynamicalScreening(Orbitals& orb) {
 
 template tools::EigenSystem BSE_UKS::solve_hermitian<ExcitonUKSOperator_TDA>(
     ExcitonUKSOperator_TDA&) const;
-
-template tools::EigenSystem BSE_UKS::Solve_nonhermitian_Davidson<
-    ExcitonUKSOperator_TDA, ExcitonUKSOperator_BTDA_B>(
-    ExcitonUKSOperator_TDA&, ExcitonUKSOperator_BTDA_B&) const;
 
 template void BSE_UKS::configureBSEOperator<ExcitonUKSOperator_TDA>(
     ExcitonUKSOperator_TDA&) const;

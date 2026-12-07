@@ -64,6 +64,10 @@ class AOOverlap : public AOMatrix {
   Eigen::MatrixXd aomatrix_;
 };
 
+// overlap <chi_m|chi_k> between the functions of two bases (e.g. the same
+// basis at two geometries), rows from row, columns from col
+Eigen::MatrixXd ComputeMixedOverlap(const AOBasis& row, const AOBasis& col);
+
 // derived class for atomic orbital Coulomb interaction
 class AOCoulomb : public AOMatrix {
  public:
@@ -101,7 +105,6 @@ class AODipole : public AOMatrix {
   std::array<Eigen::MatrixXd, 3> aomatrix_;
   std::array<libint2::Shell::real_t, 3> r_ = {0, 0, 0};
 };
-
 }  // namespace xtp
 }  // namespace votca
 

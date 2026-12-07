@@ -1,6 +1,6 @@
 set(XTP_RST_FILES)
 set(XTP_SCRIPTS)
-foreach(_pkg lxml h5py rdkit scipy)
+foreach(_pkg lxml h5py rdkit scipy numpy ase xmltodict)
   if(NOT PY${_pkg}_FOUND)
     execute_process(COMMAND ${Python_EXECUTABLE} -c "import ${_pkg}" RESULT_VARIABLE IMPORT_py${_pkg})
     if(IMPORT_py${_pkg} EQUAL 0)
@@ -20,6 +20,18 @@ if(PYh5py_FOUND)
 endif()
 if(PYscipy_FOUND AND PYlxml_FOUND AND PYh5py_FOUND)
   list(APPEND XTP_SCRIPTS xtp_tightbinding)
+endif()
+# xtp_excited_dipoles runs on pyxtp, so it is installed only when pyxtp is:
+# the same conditions as in xtp/src/pyxtp (bindings: pybind11 and the Python
+# development files; pip install: the python modules below)
+find_package(Python 3.5 COMPONENTS Interpreter Development QUIET)
+find_package(pybind11 QUIET)
+if(pybind11_FOUND AND Python_Development_FOUND AND PYase_FOUND AND PYxmltodict_FOUND
+   AND PYh5py_FOUND AND PYlxml_FOUND AND PYrdkit_FOUND)
+  list(APPEND XTP_SCRIPTS xtp_excited_dipoles xtp_vibronic xtp_qmmm_optimize)
+else()
+  message(STATUS "Skipping xtp_excited_dipoles, xtp_vibronic and xtp_qmmm_optimize (needs pyxtp: pybind11, the Python "
+                 "development files and the python modules ase, xmltodict, h5py, lxml, rdkit)")
 endif()
 
 if(SPHINX_FOUND)
@@ -44,6 +56,9 @@ set_property(TARGET VOTCA::votca_compare_pdb PROPERTY IMPORTED_LOCATION "${CMAKE
 
 add_executable(VOTCA::votca_compare_mps IMPORTED GLOBAL)
 set_property(TARGET VOTCA::votca_compare_mps PROPERTY IMPORTED_LOCATION "${CMAKE_CURRENT_SOURCE_DIR}/votca_compare_mps")
+
+add_executable(VOTCA::votca_compare_crm IMPORTED GLOBAL)
+set_property(TARGET VOTCA::votca_compare_crm PROPERTY IMPORTED_LOCATION "${CMAKE_CURRENT_SOURCE_DIR}/votca_compare_crm")
 
 foreach(SCRIPT ${XTP_SCRIPTS}) 
   configure_file(${SCRIPT} ${CMAKE_CURRENT_BINARY_DIR}/${SCRIPT}.in2 @ONLY)

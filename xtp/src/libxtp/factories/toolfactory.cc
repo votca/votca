@@ -23,18 +23,24 @@
 // Local private VOTCA includes
 #include "tools/apdft.h"
 #include "tools/coupling.h"
+#include "tools/crfit.h"
 #include "tools/densityanalysis.h"
 #include "tools/dftgwbse.h"
 #include "tools/diabatization.h"
 #include "tools/excitoncoupling.h"
+#include "tools/excitondipoles.h"
 #include "tools/gencube.h"
-#include "tools/gpu_benchmark.h"
+#include "tools/latticegen.h"
 #include "tools/log2mps.h"
 #include "tools/mol2orb.h"
 #include "tools/molpol.h"
+#include "tools/networkfit.h"
+#include "tools/networkgen.h"
+#include "tools/orb2diabat.h"
 #include "tools/orb2fchk.h"
 #include "tools/orb2mol.h"
 #include "tools/partialcharges.h"
+#include "tools/podcouplingtool.h"
 #include "tools/spectrum.h"
 
 namespace votca {
@@ -51,12 +57,18 @@ void QMToolFactory::RegisterAll() {
   this->Register<DensityAnalysis>("densityanalysis");
   this->Register<Coupling>("coupling");
   this->Register<MolPol>("molpol");
+  this->Register<CRFit>("crfit");
   this->Register<APDFT>("apdft");
   this->Register<Mol2Orb>("mol2orb");
   this->Register<Orb2Mol>("orb2mol");
   this->Register<Diabatization>("diabatization");
+  this->Register<PodCouplingTool>("podcoupling");
   this->Register<Orb2Fchk>("orb2fchk");
-  this->Register<GPUBenchmark>("gpu_benchmark");
+  this->Register<Orb2Diabat>("orb2diabat");
+  this->Register<ExcitonDipoles>("excitondipoles");
+  this->Register<LatticeGen>("latticegen");
+  this->Register<NetworkGen>("networkgen");
+  this->Register<NetworkFit>("networkfit");
 }
 
 }  // namespace xtp

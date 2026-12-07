@@ -79,6 +79,11 @@ class StaticSite {
   const std::string& getElement() const { return element_; }
   const Eigen::Vector3d& getPos() const { return pos_; }
 
+  // Used by SegmentMapper::map() to renumber copied sites while keeping
+  // their multipole data. Named setID() like QMAtom::setID() for use in
+  // generic template code.
+  void setID(Index id) { id_ = id; }
+
   void setMultipole(const Vector9d& multipole, Index rank) {
     Q_ = multipole;
     rank_ = rank;
@@ -87,6 +92,12 @@ class StaticSite {
   void setCharge(double q) {
     Q_(0) = q;
     rank_ = 0;
+  }
+
+  // reset dipole and rank if necessary
+  void setStaticDipole(const Eigen::Vector3d& dipole) {
+    Q_.segment<3>(1) = dipole;
+    if (rank_ == 0) rank_ = 1;
   }
 
   void setPos(const Eigen::Vector3d& position) { pos_ = position; }
@@ -103,6 +114,10 @@ class StaticSite {
      // order for dipoles]
 
   virtual Eigen::Vector3d getDipole() const { return Q_.segment<3>(1); }
+  virtual Eigen::Vector3d getStaticDipole() const { return Q_.segment<3>(1); };
+  virtual Eigen::Vector3d getInducedDipole() const {
+    return Eigen::Vector3d::Zero();
+  };
 
   Eigen::Matrix3d CalculateCartesianMultipole() const;
 
