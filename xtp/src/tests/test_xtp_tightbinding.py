@@ -693,7 +693,7 @@ class TestTransportModel:
 TEST_XML_SF = os.path.join(_here, "iqm_out_sf.xml")
 
 
-def _toy_pair(h_ct_tt, e_tt=2.0):
+def _toy_pair(h_ct_tt, e_tt=2.0, j_diag=0.012):
     """One FE state per fragment, one CT state, one TT state, orthogonal."""
     PairData = _mod.PairData
     return PairData(
@@ -704,7 +704,8 @@ def _toy_pair(h_ct_tt, e_tt=2.0):
         H_FE_CT=np.array([[0.05], [-0.04]]), S_FE_CT=np.zeros((2, 1)),
         H_CT_CT=np.array([[2.6]]), S_CT_CT=np.eye(1),
         n_TT=1, H_CT_TT=np.array([h_ct_tt]), E_TT=e_tt,
-        diagnostics=BSEDiagnostics(0.1, 0.0, True))
+        diagnostics=BSEDiagnostics(0.1, 0.0, True),
+        effective_couplings={("s1", "s1"): (j_diag, j_diag)})
 
 
 class TestSingletFission:
@@ -767,7 +768,7 @@ class TestSingletFission:
         """Assembled H of a 1 FE + 1 FE + 1 CT + 1 TT model, element by
         element, and its spectrum."""
         p = _toy_pair(0.03)
-        asm = TBAssembler([p], [0, 1], sf=True)
+        asm = TBAssembler([p], [0, 1], explicit_ct=True, sf=True)
         H, S = asm.assemble(sparse=False)
         ref = np.array([[2.2, 0.01, 0.05, 0.0],
                         [0.01, 2.3, -0.04, 0.0],
@@ -807,7 +808,7 @@ class TestSingletFission:
 
     def test_dynamics_tt_population(self):
         p = _toy_pair(0.03, e_tt=2.2)   # TT resonant with FE on A
-        asm = TBAssembler([p], [0, 1], sf=True)
+        asm = TBAssembler([p], [0, 1], explicit_ct=True, sf=True)
         H, S = asm.assemble(sparse=False)
         dyn = TBDynamics(H, S, asm)
         res = dyn.propagate_pure(dyn.site_excitation(0, 0), 2000.0, 10.0)
@@ -819,7 +820,7 @@ class TestSingletFission:
 
     def test_dynamics_uncoupled_tt_stays_empty(self):
         p = _toy_pair(0.0, e_tt=2.2)
-        asm = TBAssembler([p], [0, 1], sf=True)
+        asm = TBAssembler([p], [0, 1], explicit_ct=True, sf=True)
         H, S = asm.assemble(sparse=False)
         dyn = TBDynamics(H, S, asm)
         res = dyn.propagate_pure(dyn.site_excitation(0, 0), 500.0, 10.0)
@@ -854,3 +855,99 @@ class TestSingletFission:
         ct = asm.CT_idx[(0, 1, 0)]
         assert H[asm.state_idx[(0, 0)], ct] == pytest.approx(0.05)
         assert H[asm.state_idx[(1, 0)], ct] == pytest.approx(-0.04)
+
+
+# =============================================================================
+# Downfolded pairs: effective FE-FE (j_diag) and FE-TT couplings
+# =============================================================================
+
+def _overlap_pair():
+    """Two FE states, two CT states (non-orthogonal to the FE states), TT
+    near-degenerate with the FE states, CT 0.7-0.9 eV above."""
+    PairData = _mod.PairData
+    return PairData(
+        frag_A=0, frag_B=1, model="singlet", n_A=1, n_B=1, n_CT=2,
+        monomer_energies_A=np.array([2.20]),
+        monomer_energies_B=np.array([2.25]),
+        H_AA=np.array([[2.20]]), S_AA=np.eye(1), H_BB=np.array([[2.25]]),
+        S_BB=np.eye(1), H_AB=np.array([[0.012]]), S_AB=np.array([[0.004]]),
+        H_FE_CT=np.array([[0.060, -0.030], [0.040, 0.050]]),
+        S_FE_CT=np.array([[0.010, -0.004], [0.006, 0.008]]),
+        H_CT_CT=np.array([[2.95, 0.01], [0.01, 3.10]]),
+        S_CT_CT=np.array([[1.0, 0.002], [0.002, 1.0]]),
+        n_TT=1, H_CT_TT=np.array([0.050, 0.040]), E_TT=2.15,
+        diagnostics=BSEDiagnostics(0.05, 0.0, True),
+        effective_couplings={("s1", "s1"): (0.0105, 0.0104)})
+
+
+class TestDownfolding:
+
+    def test_safe_pair_uses_j_diag(self):
+        """Downfolded BSE pair: FE-FE coupling = j_diag, orthogonal FE states
+        (the raw H_AB block was used before)."""
+        p = _toy_pair(0.03, j_diag=0.0123)
+        asm = TBAssembler([p], [0, 1])
+        assert not asm.CT_idx
+        H, S = asm.assemble(sparse=False)
+        assert H[0, 1] == pytest.approx(0.0123)
+        assert S[0, 1] == 0.0
+
+    def test_tt_downfolded_basis(self):
+        p = _toy_pair(0.03)
+        asm = TBAssembler([p], [0, 1], sf=True)
+        assert not asm.CT_idx                  # CT folded in
+        assert (0, 1) in asm.TT_idx
+        assert asm.total_dim == 3
+        assert asm.xi_TT[(0, 1)] == pytest.approx(0.03 / 0.6)
+
+    def test_tt_effective_coupling_formula(self):
+        """Orthogonal toy: J_i = 1/2 V_iC V_CT [1/(E_i-E_C) + 1/(E_T-E_C)]."""
+        p = _toy_pair(0.03, e_tt=2.0)
+        asm = TBAssembler([p], [0, 1], sf=True)
+        H, S = asm.assemble(sparse=False)
+        tt = asm.TT_idx[(0, 1)]
+        for i, (E_i, V_i) in enumerate([(2.2, 0.05), (2.3, -0.04)]):
+            ref = 0.5 * V_i * 0.03 * (1 / (E_i - 2.6) + 1 / (2.0 - 2.6))
+            assert H[i, tt] == pytest.approx(ref, rel=1e-12)
+            assert S[i, tt] == 0.0
+        assert np.allclose(asm.tt_effective[(0, 1)], H[:2, tt])
+
+    def test_tt_effective_coupling_vs_exact(self):
+        """Non-orthogonal pair with two CT states: the effective FE-TT coupling
+        agrees with the exact effective Hamiltonian of the explicit model
+        (des Cloizeaux, P = FE_A, FE_B, TT) to third order in V/gap."""
+        p = _overlap_pair()
+        fe = np.array([2.20, 2.25])
+        J = _mod.effective_fe_tt_coupling(p, fe)
+        Ho, n_fe, n_ct, _ = _mod.pair_local_orthogonal(p, fe)
+        P = [0, 1, n_fe + n_ct]
+        w, C = np.linalg.eigh(Ho)
+        weight = np.sum(C[P, :] ** 2, axis=0)
+        sel = np.argsort(weight)[-3:]
+        X = C[np.ix_(P, sel)]
+        lam = np.diag(w[sel])
+        ev, U = np.linalg.eigh(X @ X.T)
+        Xm = U @ np.diag(ev ** -0.5) @ U.T
+        H_eff = Xm @ X @ lam @ X.T @ Xm
+        for i in range(2):
+            assert abs(H_eff[i, 2]) > 1e-3
+            assert J[i] == pytest.approx(H_eff[i, 2], rel=0.02)
+
+    def test_large_xi_tt_keeps_ct(self):
+        p = _toy_pair(0.3, e_tt=2.0)           # |V|/gap = 0.5
+        asm = TBAssembler([p], [0, 1], sf=True)
+        assert asm.xi_TT[(0, 1)] >= _mod.XI_DOWNFOLDING
+        assert (0, 1, 0) in asm.CT_idx
+        H, _ = asm.assemble(sparse=False)
+        assert H[asm.CT_idx[(0, 1, 0)], asm.TT_idx[(0, 1)]] == \
+            pytest.approx(0.3)
+        assert not asm.tt_effective
+
+    def test_downfolded_dynamics_tt_population(self):
+        p = _toy_pair(0.03, e_tt=2.2)          # TT resonant with FE on A
+        asm = TBAssembler([p], [0, 1], sf=True)
+        H, S = asm.assemble(sparse=False)
+        dyn = TBDynamics(H, S, asm)
+        res = dyn.propagate_pure(dyn.site_excitation(0, 0), 4000.0, 20.0)
+        assert res["TT_population"].max() > 0.05
+        assert np.allclose(res["populations"].sum(axis=0), 1.0, atol=1e-8)

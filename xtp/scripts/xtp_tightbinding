@@ -58,7 +58,8 @@ CT state treatment (singlet/triplet only)
 -----------------------------------------
 Adaptive (default): explicit CT basis for pairs where downfolding is unsafe
     (xi >= threshold or large PT/RM discrepancy); effective J_diag coupling
-    for safe pairs. Smaller basis.
+    of bsecoupling (CT folded in, orthogonalised FE basis: S_AB = 0) for
+    safe pairs. Smaller basis.
 --explicit-ct: keep CT states for ALL pairs regardless of the safety
     diagnostic. Avoids sign ambiguity of the scalar J_diag when CT states
     are near-resonant with FE states (xi ~ 1). Recommended when optical
@@ -96,9 +97,17 @@ TT site energy: E_T1(A) + E_T1(B) of the monomers (H_TT_TT; TT binding
 neglected). TT couples to the CT states of its own pair (H_CT_TT; the
 direct FE-TT coupling is not included, and TT states of different pairs
 are not coupled to each other). TT is orthogonal to all other basis
-states (S_CT_TT = 0). Pairs with a TT state always keep their CT states
-explicit (the effective FE-TT coupling of downfolded pairs is not yet
-implemented). TT has no transition dipole; in fragment populations it
+states (S_CT_TT = 0). Adaptive CT treatment: a pair keeps its CT states
+explicit if FE-CT downfolding is unsafe (bsecoupling diagnostics) or if
+xi_TT = max |<CT|H|TT>| / |E_TT - E_CT| >= 0.3; otherwise the CT states
+are folded into an effective FE-TT coupling, second-order quasi-degenerate
+perturbation theory (symmetric van Vleck) in the Loewdin-orthogonalised
+FE + CT + TT basis of the pair:
+    J_iT = H_iT + 1/2 V_iQ [(E_i - H_QQ)^-1 + (E_T - H_QQ)^-1] V_QT
+(full CT block H_QQ; H_iT is the direct term from the orthogonalisation).
+The second-order shifts of the FE and TT energies are not added, as for
+the FE-FE couplings. --explicit-ct keeps all CT states. TT has no
+transition dipole; in fragment populations it
 counts 0.5/0.5 for its two fragments like a CT state; the TT weight of
 eigenstates and the TT population in dynamics are reported separately.
 
@@ -566,6 +575,88 @@ def parse_jobs_xml(filepath: str, model: str) -> Tuple[List[PairData], List[int]
 # TB assembler
 # =============================================================================
 
+# Downfolding criterion, as in bsecoupling (BSECoupling::Diagnostics):
+# max |coupling| / |energy gap| to the CT states below this value
+XI_DOWNFOLDING = 0.3
+
+
+def _state_label(model: str, i: int) -> str:
+    return ('s' if model == 'singlet' else 't') + str(i + 1)
+
+
+def pair_local_orthogonal(p: PairData, fe_energies: np.ndarray):
+    """
+    The FE + CT (+ TT) basis of one BSE pair as the assembler builds it for
+    explicit CT states (FE diagonal = site energies, unit diagonal of S,
+    raw off-diagonal H and S from bsecoupling), Loewdin-orthogonalised.
+
+    Returns (H_orth, n_FE, n_CT, has_TT); order FE_A, FE_B, CT, TT.
+    """
+    n_fe = p.n_A + p.n_B
+    has_tt = p.n_TT > 0
+    dim = n_fe + p.n_CT + (1 if has_tt else 0)
+    H = np.zeros((dim, dim))
+    S = np.eye(dim)
+    H[np.arange(n_fe), np.arange(n_fe)] = fe_energies
+    H[:p.n_A, p.n_A:n_fe] = p.H_AB
+    S[:p.n_A, p.n_A:n_fe] = p.S_AB
+    q = slice(n_fe, n_fe + p.n_CT)
+    H[:n_fe, q] = p.H_FE_CT
+    S[:n_fe, q] = p.S_FE_CT
+    H[q, q] = p.H_CT_CT
+    S_cc = p.S_CT_CT.copy()
+    np.fill_diagonal(S_cc, 1.0)
+    S[q, q] = S_cc
+    if has_tt:
+        H[-1, -1] = p.E_TT
+        H[q, -1] = p.H_CT_TT
+    H = np.triu(H) + np.triu(H, 1).T
+    S = np.triu(S) + np.triu(S, 1).T
+    w, U = np.linalg.eigh(S)
+    if w.min() < 1e-8:
+        raise ValueError(f"Pair {p.frag_A}-{p.frag_B}: FE/CT overlap matrix "
+                         f"is near-singular ({w.min():.2e})")
+    Sm = U @ np.diag(w ** -0.5) @ U.T
+    return Sm @ H @ Sm, n_fe, p.n_CT, has_tt
+
+
+def tt_downfolding_xi(p: PairData, fe_energies: np.ndarray) -> float:
+    """max_k |<CT_k|H|TT>| / |E_TT - E_CT_k| in the orthogonalised basis."""
+    Ho, n_fe, n_ct, _ = pair_local_orthogonal(p, fe_energies)
+    v = np.abs(Ho[n_fe:n_fe + n_ct, -1])
+    gap = np.abs(Ho[-1, -1] - np.diag(Ho)[n_fe:n_fe + n_ct])
+    return float(np.max(v / np.maximum(gap, 1e-12))) if n_ct else 0.0
+
+
+def effective_fe_tt_coupling(p: PairData, fe_energies: np.ndarray) -> np.ndarray:
+    """
+    Effective coupling of the FE states of a pair to its triplet pair TT
+    with the CT states folded in (second-order quasi-degenerate
+    perturbation theory, symmetric van Vleck form), in the
+    Loewdin-orthogonalised FE + CT + TT basis of the pair:
+
+      J_iT = H_iT + 1/2 V_iQ [(E_i - H_QQ)^-1 + (E_T - H_QQ)^-1] V_QT
+
+    H_iT is the direct term that the orthogonalisation creates (TT itself
+    has no direct FE coupling), H_QQ the full CT block. Returns (n_A+n_B,)
+    in eV, FE_A first.
+    """
+    Ho, n_fe, n_ct, has_tt = pair_local_orthogonal(p, fe_energies)
+    if not has_tt:
+        raise ValueError(f"Pair {p.frag_A}-{p.frag_B} has no TT state")
+    q = slice(n_fe, n_fe + n_ct)
+    H_qq = Ho[q, q]
+    v_qt = Ho[q, -1]
+    e_t = Ho[-1, -1]
+    eye = np.eye(n_ct)
+    g_t = np.linalg.solve(e_t * eye - H_qq, v_qt)
+    J = np.zeros(n_fe)
+    for i in range(n_fe):
+        g_i = np.linalg.solve(Ho[i, i] * eye - H_qq, v_qt)
+        J[i] = Ho[i, -1] + 0.5 * Ho[i, q] @ (g_i + g_t)
+    return J
+
+
 class TBAssembler:
     """
     Assembles the TB Hamiltonian H and overlap S from pairwise data.
@@ -601,6 +692,9 @@ class TBAssembler:
         self.state_idx: Dict[Tuple[int, int], int] = {}  # (frag, i) -> global
         self.CT_idx: Dict[Tuple[int, int, int], int] = {}  # (fA,fB,k) -> global
         self.TT_idx: Dict[Tuple[int, int], int] = {}  # (fA,fB) -> global
+        self.xi_TT: Dict[Tuple[int, int], float] = {}
+        # effective FE-TT couplings of downfolded pairs, set by assemble()
+        self.tt_effective: Dict[Tuple[int, int], np.ndarray] = {}
         self.TT_pairs: List[PairData] = []
         self.explicit_CT_pairs: List[PairData] = []
         self.downfolded_pairs: List[PairData] = []
@@ -678,11 +772,19 @@ class TBAssembler:
             all_unsafe = list(self.pairs)
             all_safe = []
         else:
-            # pairs with a triplet pair state keep their CT states: TT
-            # couples to the FE states only through them
+            # with sf a pair also keeps its CT states when they cannot be
+            # folded into the FE-TT coupling (xi_TT >= XI_DOWNFOLDING)
+            self.xi_TT = {}
+            if self.sf:
+                for p in self.pairs:
+                    if p.n_TT > 0:
+                        fe = np.concatenate([np.diag(p.H_AA), np.diag(p.H_BB)])
+                        self.xi_TT[(p.frag_A, p.frag_B)] = \
+                            tt_downfolding_xi(p, fe)
             all_unsafe = [p for p in self.pairs
                           if is_bse and (not p.downfolding_safe or
-                                         (self.sf and p.n_TT > 0))]
+                                         self.xi_TT.get((p.frag_A, p.frag_B),
+                                                        0.0) >= XI_DOWNFOLDING)]
             all_safe = [p for p in self.pairs if p not in all_unsafe]
 
         self.explicit_CT_pairs = sorted(all_unsafe,
@@ -696,7 +798,8 @@ class TBAssembler:
                 idx += 1
 
         if self.sf:
-            self.TT_pairs = [p for p in self.explicit_CT_pairs if p.n_TT > 0]
+            self.TT_pairs = sorted([p for p in self.pairs if p.n_TT > 0],
+                                   key=lambda p: (p.frag_A, p.frag_B))
             missing = [(p.frag_A, p.frag_B) for p in self.pairs
                        if p.n_TT == 0]
             if missing:
@@ -921,12 +1024,29 @@ class TBAssembler:
                         S[kc, lc] = p.S_CT_CT[k, l]
 
         # --- triplet pair states (sf): orthogonal to all other states ---
+        # explicit CT: TT couples to the CT states of its pair; downfolded:
+        # effective FE-TT coupling (CT folded in, orthogonalised pair basis)
+        self.tt_effective = {}
         for p in self.TT_pairs:
-            tt = self.TT_idx[(p.frag_A, p.frag_B)]
+            key = (p.frag_A, p.frag_B)
+            tt = self.TT_idx[key]
             H[tt, tt] = p.E_TT
-            for k in range(p.n_CT):
-                kc = self.CT_idx[(p.frag_A, p.frag_B, k)]
-                H[kc, tt] = H[tt, kc] = p.H_CT_TT[k]
+            if (p.frag_A, p.frag_B, 0) in self.CT_idx:
+                for k in range(p.n_CT):
+                    kc = self.CT_idx[(p.frag_A, p.frag_B, k)]
+                    H[kc, tt] = H[tt, kc] = p.H_CT_TT[k]
+            else:
+                fe = np.array([site_energies.get((p.frag_A, i), 0.0)
+                               for i in range(p.n_A)] +
+                              [site_energies.get((p.frag_B, j), 0.0)
+                               for j in range(p.n_B)])
+                J = effective_fe_tt_coupling(p, fe)
+                self.tt_effective[key] = J
+                fe_idx = ([self.state_idx[(p.frag_A, i)] for i in range(p.n_A)]
+                          + [self.state_idx[(p.frag_B, j)]
+                             for j in range(p.n_B)])
+                for gi, Ji in zip(fe_idx, J):
+                    H[gi, tt] = H[tt, gi] = Ji
 
         # --- off-diagonal blocks ---
         # pairs whose CT states are in the basis get the FE-CT blocks; this
@@ -941,14 +1061,22 @@ class TBAssembler:
                     (p.frag_A, p.frag_B) not in explicit):
                 # DFT: always direct (no CT downfolding concept)
                 # BSE safe: use effective J_diag
-                if self.model in ('singlet', 'triplet') and p.downfolding_safe:
-                    # use J_diag from effective couplings
+                if self.model in ('singlet', 'triplet'):
+                    # downfolded pair: the effective coupling J_diag of
+                    # bsecoupling (CT folded in, Loewdin-orthogonalised FE
+                    # basis), so the FE states of the pair are orthogonal.
+                    # (H_AB is the raw projected block and contains no CT.)
                     for i, ia in enumerate(idx_A):
                         for j, jb in enumerate(idx_B):
-                            J = p.H_AB[i, j]  # already effective after Lowdin
+                            key = (_state_label(self.model, i),
+                                   _state_label(self.model, j))
+                            if key not in p.effective_couplings:
+                                raise ValueError(
+                                    f"Pair {p.frag_A}-{p.frag_B}: no "
+                                    f"effective coupling {key} in the XML")
+                            J = p.effective_couplings[key][0]  # j_diag
                             H[ia, jb] = H[jb, ia] = J
-                            H[ia, jb] = H[jb, ia] = J
-                            S[ia, jb] = S[jb, ia] = p.S_AB[i, j]
+                            S[ia, jb] = S[jb, ia] = 0.0
                 else:
                     # DFT hole/electron: raw H_AB
                     for i, ia in enumerate(idx_A):
@@ -2175,8 +2303,8 @@ def main():
     parser.add_argument("--sf", action="store_true",
                         help="Singlet fission: add the triplet pair state "
                              "T1(A)T1(B) of each pair (singlet model; needs "
-                             "bsecoupling with output_tb_sf). Pairs with a TT "
-                             "state keep their CT states explicit")
+                             "bsecoupling with output_tb_sf). Downfolded pairs "
+                             "get an effective FE-TT coupling (CT folded in)")
     parser.add_argument("--qp-energies", action="store_true",
                         help="Use GW QPpert energies as MO site energies "
                              "instead of KS eigenvalues (hole/electron/transport "
@@ -2302,8 +2430,17 @@ def main():
     if assembler.TT_idx:
         print(f"\nTriplet pair (TT) site energies [eV], max |<TT|H|CT>| [eV]:")
         for p in assembler.TT_pairs:
-            print(f"  TT f{p.frag_A}-f{p.frag_B}: {p.E_TT:.6f}   "
-                  f"{np.abs(p.H_CT_TT).max():.6f}")
+            key = (p.frag_A, p.frag_B)
+            line = (f"  TT f{p.frag_A}-f{p.frag_B}: {p.E_TT:.6f}   "
+                    f"{np.abs(p.H_CT_TT).max():.6f}   "
+                    f"xi_TT={assembler.xi_TT.get(key, 0.0):.3f}")
+            if key in assembler.tt_effective:
+                J = assembler.tt_effective[key]
+                line += ("   downfolded, J_FE,TT [meV]: " +
+                         " ".join(f"{1000*x:+.3f}" for x in J))
+            else:
+                line += "   explicit CT"
+            print(line)
 
     # check S
     S_dense = S.toarray() if sp.issparse(S) else S
