@@ -328,9 +328,8 @@ class TestTBSolver:
 
     def test_state_weights_S_normalised(self, singlet_H_S, singlet_evals_evecs,
                                         singlet_assembler, singlet_pairs_frags):
-        """S-normalised eigenvectors satisfy <v|S|v>=1 exactly.
-        state_weights returns |c_i|^2 in the identity metric which sums to
-        |v|^2 < 1 when S is non-diagonal -- this is expected behaviour."""
+        """S-normalised eigenvectors satisfy <v|S|v>=1 exactly, and the
+        Mulliken weights of state_weights sum to 1."""
         _, fragments = singlet_pairs_frags
         _, evecs = singlet_evals_evecs
         H, S = singlet_H_S
@@ -339,6 +338,11 @@ class TestTBSolver:
             s_norm = float(np.real(evec @ S @ evec))
             assert abs(s_norm - 1.0) < 1e-8, \
                 f"State {n}: <v|S|v> = {s_norm:.8f}, expected 1.0"
+            w = TBSolver(H, S).state_weights(
+                evec, singlet_assembler, fragments)
+            assert w["FE"] + w["CT"] == pytest.approx(1.0, abs=1e-8)
+            assert sum(w["fragments"].values()) == pytest.approx(1.0,
+                                                                 abs=1e-8)
 
 class TestOscillatorStrengths:
 
@@ -798,10 +802,10 @@ class TestSingletFission:
         H, S = asm.assemble(sparse=False)
         solver = TBSolver(H, S)
         evals, evecs = solver.solve()
-        TBDynamics(H, S, asm)  # attaches S for Mulliken weights
         for n in range(len(evals)):
             w = solver.state_weights(evecs[:, n], asm, fragments)
             assert sum(w["fragments"].values()) == pytest.approx(1.0, abs=1e-8)
+            assert w["FE"] + w["CT"] + w["TT"] == pytest.approx(1.0, abs=1e-8)
         tt_total = sum(solver.state_weights(evecs[:, n], asm, fragments)["TT"]
                        for n in range(len(evals)))
         assert tt_total > 1.0  # two TT states spread over the eigenstates
@@ -951,3 +955,86 @@ class TestDownfolding:
         res = dyn.propagate_pure(dyn.site_excitation(0, 0), 4000.0, 20.0)
         assert res["TT_population"].max() > 0.05
         assert np.allclose(res["populations"].sum(axis=0), 1.0, atol=1e-8)
+
+
+
+class TestNormalisation:
+
+    def test_parsed_states_normalised(self):
+        for xml in (TEST_XML, TEST_XML_SF):
+            pairs, _ = parse_jobs_xml(xml, "singlet")
+            for p in pairs:
+                assert np.allclose(np.diag(p.S_AA), 1.0)
+                assert np.allclose(np.diag(p.S_BB), 1.0)
+                assert np.allclose(np.diag(p.S_CT_CT), 1.0)
+
+    def test_spectrum_equals_raw_generalised_problem(self):
+        """Normalising the raw FE/CT states is a change of basis: the
+        explicit-CT spectrum equals that of the raw H, S of bsecoupling
+        with their own diagonal norms (FE diagonal = site energy x norm)."""
+        import xml.etree.ElementTree as ET
+        pairs, _ = parse_jobs_xml(TEST_XML_SF, "singlet")
+        p = pairs[0]
+        asm = TBAssembler([p], [p.frag_A, p.frag_B], explicit_ct=True)
+        H, S = asm.assemble(sparse=False)
+        ev = la.eigh(H, S, eigvals_only=True)
+
+        tb = ET.parse(TEST_XML_SF).getroot().find(
+            "job/output/bsecoupling/singlet/tb_matrices")
+        rd = lambda n: _mod.parse_matrix(tb.find(n))
+        Hr = np.block([[rd("H_FE_FE"), rd("H_FE_CT")],
+                       [rd("H_FE_CT").T, rd("H_CT_CT")]])
+        Sr = np.block([[rd("S_FE_FE"), rd("S_FE_CT")],
+                       [rd("S_FE_CT").T, rd("S_CT_CT")]])
+        n_fe = p.n_A + p.n_B
+        site = np.concatenate([p.monomer_energies_A, p.monomer_energies_B])
+        for i in range(n_fe):
+            Hr[i, i] = site[i] * Sr[i, i]
+        # the assembler has no intra-fragment FE-FE couplings
+        for blk in (slice(0, p.n_A), slice(p.n_A, n_fe)):
+            d = np.diag(Hr[blk, blk]).copy(); ds = np.diag(Sr[blk, blk]).copy()
+            Hr[blk, blk] = np.diag(d); Sr[blk, blk] = np.diag(ds)
+        ev_raw = la.eigh(Hr, Sr, eigvals_only=True)
+        assert np.allclose(ev, ev_raw, atol=1e-8)
+
+
+# =============================================================================
+# Tetracene dimers (PBEh/def2-SVP, G0W0 ppm, BSE TDA, QP/BSE window
+# HOMO-14..LUMO+14 per monomer, bsecoupling output_tb_sf with 2 singlets and
+# 3x3 CT orbitals per monomer): eclipsed cofacial at 3.5 A, and the same
+# slipped by (1.2, 0.6) A along the long/short axis.
+# =============================================================================
+
+TET_COF = os.path.join(_here, "iqm_out_tetracene_cof.xml")
+TET_SLIP = os.path.join(_here, "iqm_out_tetracene_slip.xml")
+
+
+class TestTetraceneDimers:
+
+    def test_cofacial_ct_tt_vanishes_by_symmetry(self):
+        """Eclipsed cofacial dimer: LUMO_A-HOMO_B has opposite parity, so
+        the CT-TT couplings and the effective FE-TT coupling vanish."""
+        p = parse_jobs_xml(TET_COF, "singlet")[0][0]
+        assert np.abs(p.H_CT_TT).max() < 1e-3
+        fe = np.concatenate([p.monomer_energies_A, p.monomer_energies_B])
+        assert np.abs(_mod.effective_fe_tt_coupling(p, fe)).max() < 1e-4
+
+    def test_slipped_ct_tt(self):
+        p = parse_jobs_xml(TET_SLIP, "singlet")[0][0]
+        assert p.E_TT == pytest.approx(1.849703, abs=1e-5)
+        assert np.abs(p.H_CT_TT).max() == pytest.approx(0.085556, rel=1e-3)
+
+    def test_slipped_keeps_ct_and_tt_lowest(self):
+        """FE-CT downfolding is unsafe for the slipped dimer (lowest CT state
+        0.14 eV below S1), so the CT states stay explicit; with E_TT 0.8 eV
+        below S1 the lowest eigenstate is the triplet pair."""
+        pairs, fragments = parse_jobs_xml(TET_SLIP, "singlet")
+        asm = TBAssembler(pairs, fragments, sf=True)
+        assert len(asm.CT_idx) == pairs[0].n_CT == 18
+        assert not asm.tt_effective
+        H, S = asm.assemble(sparse=False)
+        solver = TBSolver(H, S)
+        evals, evecs = solver.solve()
+        w = solver.state_weights(evecs[:, 0], asm, fragments)
+        assert w["TT"] > 0.95
+        assert evals[0] == pytest.approx(1.8283, abs=1e-3)

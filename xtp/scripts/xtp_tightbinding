@@ -429,6 +429,26 @@ def parse_bse_spin(node, frag_A: int, frag_B: int,
 
     H_FF = parse_matrix(tb.find("H_FE_FE"))
     S_FF = parse_matrix(tb.find("S_FE_FE"))
+    H_FC = parse_matrix(tb.find("H_FE_CT")) if nCT > 0 else None
+    S_FC = parse_matrix(tb.find("S_FE_CT")) if nCT > 0 else None
+    H_CC = parse_matrix(tb.find("H_CT_CT")) if nCT > 0 else None
+    S_CC = parse_matrix(tb.find("S_CT_CT")) if nCT > 0 else None
+
+    # bsecoupling writes the FE and CT states as raw projections onto the
+    # dimer, with norms S_ii slightly different from 1. The assembler uses
+    # a unit diagonal of S, so normalise the states here: H -> N H N,
+    # S -> N S N with N = diag(S)^-1/2 (the TT couplings H_CT_TT already
+    # refer to normalised CT states).
+    nF = H_FF.shape[0]
+    nF_ = 1.0 / np.sqrt(np.diag(S_FF))
+    H_FF = H_FF * np.outer(nF_, nF_)
+    S_FF = S_FF * np.outer(nF_, nF_)
+    if nCT > 0:
+        nC_ = 1.0 / np.sqrt(np.diag(S_CC))
+        H_FC = H_FC * np.outer(nF_, nC_)
+        S_FC = S_FC * np.outer(nF_, nC_)
+        H_CC = H_CC * np.outer(nC_, nC_)
+        S_CC = S_CC * np.outer(nC_, nC_)
 
     # Split the FE-FE block into AA, BB, AB sub-blocks
     H_AA = H_FF[:nA, :nA]
@@ -438,10 +458,7 @@ def parse_bse_spin(node, frag_A: int, frag_B: int,
     S_BB = S_FF[nA:, nA:]
     S_AB = S_FF[:nA, nA:]
 
-    H_FE_CT = parse_matrix(tb.find("H_FE_CT")) if nCT > 0 else None
-    S_FE_CT = parse_matrix(tb.find("S_FE_CT")) if nCT > 0 else None
-    H_CT_CT = parse_matrix(tb.find("H_CT_CT")) if nCT > 0 else None
-    S_CT_CT = parse_matrix(tb.find("S_CT_CT")) if nCT > 0 else None
+    H_FE_CT, S_FE_CT, H_CT_CT, S_CT_CT = H_FC, S_FC, H_CC, S_CC
 
     # triplet pair (bsecoupling output_tb_sf), singlet channel only
     nTT = int(tb.get("n_TT", 0)) if model == 'singlet' else 0
@@ -1258,63 +1275,38 @@ class TBSolver:
     def state_weights(self, evec: np.ndarray,
                       assembler: TBAssembler,
                       fragments: List[int]) -> Dict:
-        """Return per-fragment weight and total FE/CT weight.
+        """Mulliken weights of an S-normalised eigenvector,
+        w_i = Re[(S c)_i c_i*], summed per basis-state class (FE, CT, TT,
+        hole, electron) and per fragment (CT and TT states 0.5/0.5 to their
+        two fragments). All of them sum to <c|S|c> = 1 exactly (in the
+        identity metric |c_i|^2 they do not when S is not the identity).
+        Single Mulliken weights can be slightly negative for strongly
+        overlapping states."""
+        Sc = self.S @ evec
+        w = np.real(np.asarray(Sc).ravel() * np.conj(evec))
 
-        Fragment populations are computed via the _W matrix from TBDynamics
-        when available, which correctly distributes CT state weight 0.5/0.5
-        across their two parent fragments so that fragment populations sum
-        to 1 exactly.  When called without a TBDynamics instance (e.g. in
-        static analysis) the per-fragment FE weights are returned directly
-        and CT states are reported separately but not assigned to fragments
-        — callers should be aware that sum(frag_w.values()) < 1 in that case.
-        """
-        probs = np.abs(evec) ** 2
-
-        # FE and CT scalar weights (in identity metric)
-        fe_w  = sum(probs[idx] for idx in assembler.state_idx.values())
-        ct_w  = sum(probs[idx] for idx in assembler.CT_idx.values())
-        tt_w  = sum(probs[idx] for idx in assembler.TT_idx.values())
+        fe_w = float(sum(w[idx] for idx in assembler.state_idx.values()))
+        ct_w = float(sum(w[idx] for idx in assembler.CT_idx.values()))
+        tt_w = float(sum(w[idx] for idx in assembler.TT_idx.values()))
         hole_w = elec_w = 0.0
 
-        # Per-fragment weights: use _W if assembler has one (set by TBDynamics),
-        # otherwise fall back to FE-only fragment assignment.
-        if hasattr(assembler, '_S') and assembler._S is not None:
-            # Mulliken: P_f = Σ_{i∈f} Re[(Sc)_i c_i*], sums to 1 exactly
-            Sc = assembler._S @ evec
-            frag_to_fi = {f: i for i, f in enumerate(fragments)}
-            frag_pop_arr = np.zeros(len(fragments))
-            for key, idx in assembler.state_idx.items():
-                fi = frag_to_fi.get(key[0])
-                if fi is not None:
-                    frag_pop_arr[fi] += np.real(Sc[idx] * np.conj(evec[idx]))
-            for fA, fB, idx in assembler.pair_state_items():
-                val = 0.5 * np.real(Sc[idx] * np.conj(evec[idx]))
-                for frag in (fA, fB):
-                    fi = frag_to_fi.get(frag)
-                    if fi is not None: frag_pop_arr[fi] += val
-            frag_w = {frag: float(frag_pop_arr[fi])
-                      for fi, frag in enumerate(fragments)}
-        elif hasattr(assembler, '_W') and assembler._W is not None:
-            frag_pop = assembler._W @ probs
-            frag_w = {frag: float(frag_pop[fi])
-                      for fi, frag in enumerate(fragments)}
-        else:
-            frag_w = {f: 0.0 for f in fragments}
-            for key, idx in assembler.state_idx.items():
-                frag = key[0]
-                frag_w[frag] = frag_w.get(frag, 0.0) + probs[idx]
-            # CT states split 0.5/0.5 to their two parent fragments
-            for fA, fB, idx in assembler.pair_state_items():
-                frag_w[fA] = frag_w.get(fA, 0.0) + 0.5 * probs[idx]
-                frag_w[fB] = frag_w.get(fB, 0.0) + 0.5 * probs[idx]
+        frag_w = {f: 0.0 for f in fragments}
+        for key, idx in assembler.state_idx.items():
+            if key[0] in frag_w:
+                frag_w[key[0]] += w[idx]
+        for fA, fB, idx in assembler.pair_state_items():
+            for frag in (fA, fB):
+                if frag in frag_w:
+                    frag_w[frag] += 0.5 * w[idx]
+        frag_w = {f: float(v) for f, v in frag_w.items()}
 
         if assembler.model == 'transport':
             for key, idx in assembler.state_idx.items():
-                if key[2] == 'hole':   hole_w += probs[idx]
-                else:                  elec_w += probs[idx]
+                if key[2] == 'hole':   hole_w += w[idx]
+                else:                  elec_w += w[idx]
 
         return {'fragments': frag_w, 'FE': fe_w, 'CT': ct_w, 'TT': tt_w,
-                'hole': hole_w, 'electron': elec_w}
+                'hole': float(hole_w), 'electron': float(elec_w)}
 
 
 
