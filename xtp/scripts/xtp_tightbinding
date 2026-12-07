@@ -88,6 +88,20 @@ CT basis states contribute zero dipole (no direct ground-state coupling).
 Known limitations: cross-fragment dipole terms and CT brightness via charge
 separation (dQ * R_AB) are not yet included.
 
+Singlet fission (--sf, singlet model only)
+------------------------------------------
+Adds one triplet-pair state TT = T1(A) T1(B) (singlet-coupled) per pair
+that carries it in the XML (bsecoupling with output_tb and output_tb_sf).
+TT site energy: E_T1(A) + E_T1(B) of the monomers (H_TT_TT; TT binding
+neglected). TT couples to the CT states of its own pair (H_CT_TT; the
+direct FE-TT coupling is not included, and TT states of different pairs
+are not coupled to each other). TT is orthogonal to all other basis
+states (S_CT_TT = 0). Pairs with a TT state always keep their CT states
+explicit (the effective FE-TT coupling of downfolded pairs is not yet
+implemented). TT has no transition dipole; in fragment populations it
+counts 0.5/0.5 for its two fragments like a CT state; the TT weight of
+eigenstates and the TT population in dynamics are reported separately.
+
 HDF5 output
 -----------
 --output FILE.h5: write all static results (Hamiltonian, eigenstates, optical
@@ -145,6 +159,7 @@ Usage
     xtp_tightbinding --model transport --input iqm_out.xml
     xtp_tightbinding --model singlet --input iqm_out.xml --n-states 20
     xtp_tightbinding --model singlet --input iqm_out.xml --output results.h5
+    xtp_tightbinding --model singlet --input iqm_out.xml --sf
 
     # Noiseless dynamics
     xtp_tightbinding --model singlet --input iqm_out.xml --explicit-ct \
@@ -235,6 +250,11 @@ class PairData:
     S_FE_CT: Optional[np.ndarray] = None
     H_CT_CT: Optional[np.ndarray] = None
     S_CT_CT: Optional[np.ndarray] = None
+
+    # singlet fission (bsecoupling output_tb_sf): triplet pair T1(A) T1(B)
+    n_TT: int = 0
+    H_CT_TT: Optional[np.ndarray] = None   # (n_CT,) eV
+    E_TT: Optional[float] = None           # eV, E_T1(A) + E_T1(B)
 
     # transition dipole moments [e*bohr] per basis state
     # shape (n_A, 3) and (n_B, 3); None if not in XML (DFT, or old BSE output)
@@ -414,6 +434,24 @@ def parse_bse_spin(node, frag_A: int, frag_B: int,
     H_CT_CT = parse_matrix(tb.find("H_CT_CT")) if nCT > 0 else None
     S_CT_CT = parse_matrix(tb.find("S_CT_CT")) if nCT > 0 else None
 
+    # triplet pair (bsecoupling output_tb_sf), singlet channel only
+    nTT = int(tb.get("n_TT", 0)) if model == 'singlet' else 0
+    H_CT_TT = None
+    E_TT = None
+    if nTT > 0:
+        if nTT != 1:
+            raise ValueError(f"Pair {frag_A}-{frag_B}: n_TT={nTT}, only one "
+                             f"triplet pair per pair is supported")
+        H_CT_TT = parse_matrix(tb.find("H_CT_TT"))[:, 0]
+        E_TT = float(parse_matrix(tb.find("H_TT_TT"))[0, 0])
+        S_CT_TT = parse_matrix(tb.find("S_CT_TT"))
+        if np.abs(S_CT_TT).max() > 1e-12:
+            raise ValueError(f"Pair {frag_A}-{frag_B}: S_CT_TT is not zero; "
+                             f"a non-orthogonal TT state is not supported")
+        if H_CT_TT.shape[0] != nCT:
+            raise ValueError(f"Pair {frag_A}-{frag_B}: H_CT_TT has "
+                             f"{H_CT_TT.shape[0]} rows, n_CT={nCT}")
+
     return PairData(
         frag_A=frag_A, frag_B=frag_B, model=model,
         n_A=nA, n_B=nB, n_CT=nCT,
@@ -423,6 +461,7 @@ def parse_bse_spin(node, frag_A: int, frag_B: int,
         H_AB=H_AB, S_AB=S_AB,
         H_FE_CT=H_FE_CT, S_FE_CT=S_FE_CT,
         H_CT_CT=H_CT_CT, S_CT_CT=S_CT_CT,
+        n_TT=nTT, H_CT_TT=H_CT_TT, E_TT=E_TT,
         diagnostics=diag, effective_couplings=eff
     )
 
@@ -543,16 +582,26 @@ class TBAssembler:
     """
 
     def __init__(self, pairs: List[PairData], fragments: List[int],
-                 explicit_ct: bool = False):
+                 explicit_ct: bool = False, sf: bool = False):
         self.pairs = pairs
         self.fragments = fragments
         models = set(p.model for p in pairs)
         self.model = 'transport' if models == {'hole', 'electron'} else \
                      (pairs[0].model if pairs else None)
         self.explicit_ct = explicit_ct
+        self.sf = sf
+        if sf:
+            if self.model != 'singlet':
+                raise ValueError("sf (singlet fission) needs the singlet model")
+            if not any(p.n_TT > 0 for p in pairs):
+                raise ValueError(
+                    "sf: no pair carries a triplet pair state; run "
+                    "bsecoupling with output_tb and output_tb_sf true")
 
         self.state_idx: Dict[Tuple[int, int], int] = {}  # (frag, i) -> global
         self.CT_idx: Dict[Tuple[int, int, int], int] = {}  # (fA,fB,k) -> global
+        self.TT_idx: Dict[Tuple[int, int], int] = {}  # (fA,fB) -> global
+        self.TT_pairs: List[PairData] = []
         self.explicit_CT_pairs: List[PairData] = []
         self.downfolded_pairs: List[PairData] = []
         self.total_dim: int = 0
@@ -629,8 +678,11 @@ class TBAssembler:
             all_unsafe = list(self.pairs)
             all_safe = []
         else:
+            # pairs with a triplet pair state keep their CT states: TT
+            # couples to the FE states only through them
             all_unsafe = [p for p in self.pairs
-                          if is_bse and not p.downfolding_safe]
+                          if is_bse and (not p.downfolding_safe or
+                                         (self.sf and p.n_TT > 0))]
             all_safe = [p for p in self.pairs if p not in all_unsafe]
 
         self.explicit_CT_pairs = sorted(all_unsafe,
@@ -641,6 +693,17 @@ class TBAssembler:
         for p in self.explicit_CT_pairs:
             for k in range(p.n_CT):
                 self.CT_idx[(p.frag_A, p.frag_B, k)] = idx
+                idx += 1
+
+        if self.sf:
+            self.TT_pairs = [p for p in self.explicit_CT_pairs if p.n_TT > 0]
+            missing = [(p.frag_A, p.frag_B) for p in self.pairs
+                       if p.n_TT == 0]
+            if missing:
+                warnings.warn(f"sf: pairs without a triplet pair state "
+                              f"(no output_tb_sf): {missing}")
+            for p in self.TT_pairs:
+                self.TT_idx[(p.frag_A, p.frag_B)] = idx
                 idx += 1
 
         self.total_dim = idx
@@ -857,12 +920,25 @@ class TBAssembler:
                         H[kc, lc] = p.H_CT_CT[k, l]
                         S[kc, lc] = p.S_CT_CT[k, l]
 
+        # --- triplet pair states (sf): orthogonal to all other states ---
+        for p in self.TT_pairs:
+            tt = self.TT_idx[(p.frag_A, p.frag_B)]
+            H[tt, tt] = p.E_TT
+            for k in range(p.n_CT):
+                kc = self.CT_idx[(p.frag_A, p.frag_B, k)]
+                H[kc, tt] = H[tt, kc] = p.H_CT_TT[k]
+
         # --- off-diagonal blocks ---
+        # pairs whose CT states are in the basis get the FE-CT blocks; this
+        # is decided by the basis (unsafe pairs, --explicit-ct, sf), not by
+        # the downfolding diagnostic alone
+        explicit = {(p.frag_A, p.frag_B) for p in self.explicit_CT_pairs}
         for p in self.pairs:
             idx_A = [self.state_idx[(p.frag_A, i)] for i in range(p.n_A)]
             idx_B = [self.state_idx[(p.frag_B, j)] for j in range(p.n_B)]
 
-            if p.downfolding_safe or self.model in ('hole', 'electron'):
+            if (self.model in ('hole', 'electron') or
+                    (p.frag_A, p.frag_B) not in explicit):
                 # DFT: always direct (no CT downfolding concept)
                 # BSE safe: use effective J_diag
                 if self.model in ('singlet', 'triplet') and p.downfolding_safe:
@@ -914,7 +990,17 @@ class TBAssembler:
                 labels[idx] = f"{prefix}_f{frag}_{i+1}"
             for (fA, fB, k), idx in self.CT_idx.items():
                 labels[idx] = f"CT_f{fA}{fB}_k{k+1}"
+            for (fA, fB), idx in self.TT_idx.items():
+                labels[idx] = f"TT_f{fA}{fB}"
         return labels
+
+    def pair_state_items(self):
+        """(fA, fB, global index) of all states shared by two fragments
+        (CT and TT); they count 0.5/0.5 in fragment populations."""
+        for (fA, fB, k), idx in self.CT_idx.items():
+            yield fA, fB, idx
+        for (fA, fB), idx in self.TT_idx.items():
+            yield fA, fB, idx
 
 
 # =============================================================================
@@ -1059,6 +1145,7 @@ class TBSolver:
         # FE and CT scalar weights (in identity metric)
         fe_w  = sum(probs[idx] for idx in assembler.state_idx.values())
         ct_w  = sum(probs[idx] for idx in assembler.CT_idx.values())
+        tt_w  = sum(probs[idx] for idx in assembler.TT_idx.values())
         hole_w = elec_w = 0.0
 
         # Per-fragment weights: use _W if assembler has one (set by TBDynamics),
@@ -1072,7 +1159,7 @@ class TBSolver:
                 fi = frag_to_fi.get(key[0])
                 if fi is not None:
                     frag_pop_arr[fi] += np.real(Sc[idx] * np.conj(evec[idx]))
-            for (fA, fB, k), idx in assembler.CT_idx.items():
+            for fA, fB, idx in assembler.pair_state_items():
                 val = 0.5 * np.real(Sc[idx] * np.conj(evec[idx]))
                 for frag in (fA, fB):
                     fi = frag_to_fi.get(frag)
@@ -1089,7 +1176,7 @@ class TBSolver:
                 frag = key[0]
                 frag_w[frag] = frag_w.get(frag, 0.0) + probs[idx]
             # CT states split 0.5/0.5 to their two parent fragments
-            for (fA, fB, k), idx in assembler.CT_idx.items():
+            for fA, fB, idx in assembler.pair_state_items():
                 frag_w[fA] = frag_w.get(fA, 0.0) + 0.5 * probs[idx]
                 frag_w[fB] = frag_w.get(fB, 0.0) + 0.5 * probs[idx]
 
@@ -1098,7 +1185,7 @@ class TBSolver:
                 if key[2] == 'hole':   hole_w += probs[idx]
                 else:                  elec_w += probs[idx]
 
-        return {'fragments': frag_w, 'FE': fe_w, 'CT': ct_w,
+        return {'fragments': frag_w, 'FE': fe_w, 'CT': ct_w, 'TT': tt_w,
                 'hole': hole_w, 'electron': elec_w}
 
 
@@ -1202,7 +1289,7 @@ class TBDynamics:
                 if fi >= 0:
                     self._W[fi, idx] = 1.0
             # CT states: assign to frag_A by convention
-            for (fA, fB, k), idx in assembler.CT_idx.items():
+            for fA, fB, idx in assembler.pair_state_items():
                 fi = self.frag_to_idx.get(fA, -1)
                 if fi >= 0:
                     self._W[fi, idx] = 0.5  # split between A and B
@@ -1354,6 +1441,7 @@ class TBDynamics:
         n_t = len(t_steps)
 
         populations = np.zeros((self.n_frags, n_t))
+        tt_pop      = np.zeros(n_t)
         purity      = np.ones(n_t)   # always 1 for pure state
         entropy     = np.zeros(n_t)  # always 0 for pure state
         ipr_arr     = np.zeros(n_t)
@@ -1380,6 +1468,7 @@ class TBDynamics:
             psi_history[:, ti] = psi_site
 
             populations[:, ti] = self._mulliken_populations(psi_site)
+            tt_pop[ti] = self._tt_population(psi_site)
             probs = np.abs(psi_site)**2
             ipr_arr[ti] = 1.0 / np.sum(probs**2) if np.sum(probs**2) > 0 else 1.0
 
@@ -1398,6 +1487,8 @@ class TBDynamics:
         result = dict(t=t_steps, populations=populations,
                       purity=purity, entropy=entropy,
                       ipr=ipr_arr, psi_history=psi_history)
+        if self.assembler.TT_idx:
+            result['TT_population'] = tt_pop
         if msd_arr is not None:
             result['msd'] = msd_arr
         if coherences is not None:
@@ -1471,6 +1562,7 @@ class TBDynamics:
         # Accumulate ensemble averages of rho in SITE basis
         rho_avg = np.zeros((self.dim, self.dim), dtype=complex)
         pop_sum = np.zeros((self.n_frags, n_t))
+        tt_sum = np.zeros(n_t)
         ipr_sum = np.zeros(n_t)
         msd_sum = np.zeros(n_t) if self.fragment_positions is not None else None
 
@@ -1508,6 +1600,7 @@ class TBDynamics:
 
         # Temporary storage for this realisation's populations
         pop_r   = np.zeros((self.n_frags, n_t))
+        tt_r    = np.zeros(n_t)
         ipr_r   = np.zeros(n_t)
         msd_r   = np.zeros(n_t) if self.fragment_positions is not None else None
 
@@ -1550,6 +1643,7 @@ class TBDynamics:
                 # observables in site basis
                 psi_site = self._isqrt_S @ psi_current
                 pop_r[:, ti]  = self._mulliken_populations(psi_site)
+                tt_r[ti]      = self._tt_population(psi_site)
                 probs = np.abs(psi_site)**2
                 ipr_r[ti]     = 1.0 / np.sum(probs**2) if np.sum(probs**2) > 0 else 1.0
                 if msd_r is not None:
@@ -1578,6 +1672,7 @@ class TBDynamics:
                                 delta_coup[cj, ci] = v
 
             pop_sum  += pop_r
+            tt_sum   += tt_r
             ipr_sum  += ipr_r
             if msd_sum is not None:
                 msd_sum += msd_r
@@ -1633,6 +1728,8 @@ class TBDynamics:
         )
         if msd_sum is not None:
             result['msd'] = msd_sum / n_realisations
+        if self.assembler.TT_idx:
+            result['TT_population'] = tt_sum / n_realisations
         if coh_avg is not None:
             result['coherences'] = coh_avg
         return result
@@ -1727,13 +1824,22 @@ class TBDynamics:
             fi = self.frag_to_idx.get(frag)
             if fi is not None:
                 pop[fi] += np.real(Sc[idx] * np.conj(c[idx]))
-        for (fA, fB, k), idx in self.assembler.CT_idx.items():
+        for fA, fB, idx in self.assembler.pair_state_items():
             val = 0.5 * np.real(Sc[idx] * np.conj(c[idx]))
             for frag in (fA, fB):
                 fi = self.frag_to_idx.get(frag)
                 if fi is not None:
                     pop[fi] += val
         return pop
+
+    def _tt_population(self, c: np.ndarray) -> float:
+        """Mulliken weight of the triplet pair states (0 without sf). TT is
+        orthogonal to all other states, so this is sum |c_TT|^2."""
+        if not self.assembler.TT_idx:
+            return 0.0
+        idx = list(self.assembler.TT_idx.values())
+        Sc = self._sqrt_S @ (self._sqrt_S @ c)
+        return float(np.real(np.sum(Sc[idx] * np.conj(c[idx]))))
 
     def _normalise_site(self, psi: np.ndarray) -> np.ndarray:
         """Normalise psi w.r.t. the overlap matrix: <ψ|S|ψ> = 1."""
@@ -1775,6 +1881,7 @@ def write_dynamics_hdf5(filepath: str,
             entropy         (n_t,)
             ipr             (n_t,)
             msd             (n_t,)   if available
+            TT_population   (n_t,)   with sf
             coherences      (dim, dim, n_t)  if stored
             psi_history     (dim, n_t)  pure only
             decoherence_time  float    stochastic only
@@ -1799,7 +1906,7 @@ def write_dynamics_hdf5(filepath: str,
         grp.attrs['fragment_ids'] = np.array(assembler.fragments, dtype=np.int32)
         grp.attrs['model'] = assembler.model
 
-        for key in ('msd', 'coherences', 'psi_history'):
+        for key in ('msd', 'coherences', 'psi_history', 'TT_population'):
             if key in result:
                 grp.create_dataset(key, data=result[key])
 
@@ -1838,10 +1945,10 @@ def write_hdf5(filepath: str,
     /basis/
         labels          (dim,) str    — human-readable basis state labels
         fragment_ids    (dim,) int    — fragment index for each basis state
-        state_types     (dim,) str    — 'FE', 'CT', 'hole', 'electron'
+        state_types     (dim,) str    — 'FE', 'CT', 'TT', 'hole', 'electron'
         state_indices   (dim,) int    — state index within fragment
-        ct_frag_A       (dim,) int    — -1 for non-CT states
-        ct_frag_B       (dim,) int    — -1 for non-CT states
+        ct_frag_A       (dim,) int    — -1 for non-CT/TT states
+        ct_frag_B       (dim,) int    — -1 for non-CT/TT states
     /hamiltonian/
         H_data / H_indices / H_indptr / H_shape   CSR sparse H [eV]
         S_data / S_indices / S_indptr / S_shape   CSR sparse S
@@ -1851,6 +1958,7 @@ def write_hdf5(filepath: str,
         participation_ratios  (n_states,)
         FE_weights      (n_states,)
         CT_weights      (n_states,)
+        TT_weights      (n_states,)       — with sf
         fragment_weights  (n_states, n_fragments)
         dominant_basis  (n_states,) int   — index of largest |coeff|
     /optical/                           — only present for singlet model
@@ -1908,12 +2016,19 @@ def write_hdf5(filepath: str,
             basis_state_types[idx] = 'CT'
             ct_frag_A[idx] = fA
             ct_frag_B[idx] = fB
+        for (fA, fB), idx in assembler.TT_idx.items():
+            basis_fragment_ids[idx] = fA  # assign to fragment A by convention
+            basis_state_indices[idx] = 0
+            basis_state_types[idx] = 'TT'
+            ct_frag_A[idx] = fA
+            ct_frag_B[idx] = fB
 
     # per-eigenstate arrays
     iprs = np.array([solver.participation_ratio(evecs[:, n])
                      for n in range(n_states)])
     fe_w = np.zeros(n_states)
     ct_w = np.zeros(n_states)
+    tt_w = np.zeros(n_states)
     frag_w = np.zeros((n_states, n_frags))
     dominant = np.argmax(np.abs(evecs), axis=0)[:n_states]
 
@@ -1921,6 +2036,7 @@ def write_hdf5(filepath: str,
         w = solver.state_weights(evecs[:, n], assembler, fragments)
         fe_w[n] = w['FE']
         ct_w[n] = w['CT']
+        tt_w[n] = w['TT']
         for fi, frag in enumerate(fragments):
             frag_w[n, fi] = w['fragments'].get(frag, 0.0)
 
@@ -1975,6 +2091,8 @@ def write_hdf5(filepath: str,
         eig.create_dataset('participation_ratios', data=iprs)
         eig.create_dataset('FE_weights',          data=fe_w)
         eig.create_dataset('CT_weights',          data=ct_w)
+        if assembler.TT_idx:
+            eig.create_dataset('TT_weights',      data=tt_w)
         eig.create_dataset('fragment_weights',    data=frag_w)
         eig.create_dataset('dominant_basis',      data=dominant)
         eig.attrs['fragment_ids'] = np.array(fragments, dtype=np.int32)
@@ -2022,6 +2140,10 @@ def write_hdf5(filepath: str,
                     pg.create_dataset('S_FE_CT', data=p.S_FE_CT)
                     pg.create_dataset('H_CT_CT', data=p.H_CT_CT)
                     pg.create_dataset('S_CT_CT', data=p.S_CT_CT)
+                if p.n_TT > 0:
+                    pg.attrs['n_TT'] = p.n_TT
+                    pg.attrs['E_TT'] = p.E_TT
+                    pg.create_dataset('H_CT_TT', data=p.H_CT_TT)
             elif isinstance(p.diagnostics, DFTDiagnostics):
                 pg.attrs['min_S_eigenvalue'] = p.diagnostics.min_S_eigenvalue
                 pg.attrs['basis_ok'] = p.diagnostics.basis_ok
@@ -2050,6 +2172,11 @@ def main():
     parser.add_argument("--explicit-ct", action="store_true",
                         help="Keep CT states for ALL BSE pairs, never downfold "
                              "(recommended when optical spectra matter)")
+    parser.add_argument("--sf", action="store_true",
+                        help="Singlet fission: add the triplet pair state "
+                             "T1(A)T1(B) of each pair (singlet model; needs "
+                             "bsecoupling with output_tb_sf). Pairs with a TT "
+                             "state keep their CT states explicit")
     parser.add_argument("--qp-energies", action="store_true",
                         help="Use GW QPpert energies as MO site energies "
                              "instead of KS eigenvalues (hole/electron/transport "
@@ -2124,7 +2251,8 @@ def main():
     print("=" * 60)
 
     explicit_ct = getattr(args, 'explicit_ct', False)
-    assembler = TBAssembler(pairs, fragments, explicit_ct=explicit_ct)
+    sf = getattr(args, 'sf', False)
+    assembler = TBAssembler(pairs, fragments, explicit_ct=explicit_ct, sf=sf)
     labels = assembler.basis_labels()
 
     print(f"\nBasis: {assembler.total_dim} states total")
@@ -2135,6 +2263,8 @@ def main():
         print(f"  Hole states:     {n_hole}")
         print(f"  Electron states: {n_elec}")
     print(f"  Explicit CT:     {len(assembler.CT_idx)}")
+    if sf:
+        print(f"  Triplet pairs:   {len(assembler.TT_idx)}")
     if args.model in ('singlet', 'triplet'):
         ct_mode = "all pairs (--explicit-ct)" if explicit_ct else "adaptive"
         print(f"  CT strategy:     {ct_mode}")
@@ -2169,6 +2299,12 @@ def main():
             E = H[idx, idx] if not sp.issparse(H) else H.toarray()[idx, idx]
             print(f"  CT f{fA}-f{fB} k{k+1}: {E:.6f}")
 
+    if assembler.TT_idx:
+        print(f"\nTriplet pair (TT) site energies [eV], max |<TT|H|CT>| [eV]:")
+        for p in assembler.TT_pairs:
+            print(f"  TT f{p.frag_A}-f{p.frag_B}: {p.E_TT:.6f}   "
+                  f"{np.abs(p.H_CT_TT).max():.6f}")
+
     # check S
     S_dense = S.toarray() if sp.issparse(S) else S
     evals_S = np.linalg.eigvalsh(S_dense)
@@ -2191,6 +2327,8 @@ def main():
 
     if args.model == 'transport':
         header2 = f"{'hole':>6}  {'elec':>6}"
+    elif assembler.TT_idx:
+        header2 = f"{'FE':>6}  {'CT':>6}  {'TT':>6}"
     else:
         header2 = f"{'FE':>6}  {'CT':>6}"
     print(f"\n{'#':>4}  {'E (eV)':>10}  {'IPR':>6}  " + header2 + "  " +
@@ -2208,6 +2346,8 @@ def main():
                               for f in fragments)
         if args.model == 'transport':
             col2 = f"{w['hole']:>6.3f}  {w['electron']:>6.3f}"
+        elif assembler.TT_idx:
+            col2 = f"{w['FE']:>6.3f}  {w['CT']:>6.3f}  {w['TT']:>6.3f}"
         else:
             col2 = f"{w['FE']:>6.3f}  {w['CT']:>6.3f}"
         print(f"{n+1:>4}  {evals[n]:>10.4f}  {ipr:>6.2f}  "
@@ -2343,6 +2483,11 @@ def main():
                   '  '.join(f"{pop[fi,ti]:>6.3f}"
                             for fi in range(len(fragments)))
             print(row)
+        if 'TT_population' in dyn_result:
+            tt = dyn_result['TT_population']
+            print(f"\n  Triplet pair population:")
+            for ti in t_indices:
+                print(f"  {t_report[ti]:>8.1f}  {tt[ti]:>6.3f}")
         print(f"\n  Final purity: {dyn_result['purity'][-1]:.4f} "
               f"(1=pure, 1/N≈{1/len(fragments):.3f}=fully mixed)")
 

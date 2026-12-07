@@ -3,6 +3,7 @@
   <degeneracy help="Criterium for the degeneracy of two levels" unit="eV" default="0" choices="float"/>
   <use_perturbation help="Output coupling via perturbation theory as value" default="true" choices="bool"/>
   <output_tb help="Output Tight-Binding Hamiltonian matrix" default="false" choices="bool"/>
+  <output_tb_sf help="with output_tb: add the triplet pair TT = T1(A) T1(B) (singlet-coupled) to the singlet tb_matrices: H_CT_TT (coupling to the CT states, from the T1 amplitudes in the CT orbital window and the orthogonalised LUMO-HOMO couplings between the monomers), S_CT_TT (zero), H_TT_TT (E_T1(A) + E_T1(B)); details in triplet_pair. Needs the singlet channel and monomer triplets" default="false" choices="bool"/>
   <moleculeA help="Properties of molecule A">
     <states help="Number of excitons considered" default="5" choices="int+"/>
     <occLevels help="occupied levels for CTstates" default="5" choices="int+"/>

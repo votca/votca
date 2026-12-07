@@ -681,3 +681,176 @@ class TestTransportModel:
             e = H[idx, idx]
             assert e < 0, \
                 f"KS site energy for {key} should be negative (got {e:.3f} eV)"
+
+
+# =============================================================================
+# Singlet fission (sf): triplet pair states from bsecoupling output_tb_sf
+# =============================================================================
+
+# Slip-stacked ethylene dimer (PBEh/def2-SVP, G0W0, bsecoupling with
+# output_tb_sf, 2 singlets and 2x2 CT orbitals per monomer), used for the
+# pairs 0-1 and 1-2 of a chain.
+TEST_XML_SF = os.path.join(_here, "iqm_out_sf.xml")
+
+
+def _toy_pair(h_ct_tt, e_tt=2.0):
+    """One FE state per fragment, one CT state, one TT state, orthogonal."""
+    PairData = _mod.PairData
+    return PairData(
+        frag_A=0, frag_B=1, model="singlet", n_A=1, n_B=1, n_CT=1,
+        monomer_energies_A=np.array([2.2]), monomer_energies_B=np.array([2.3]),
+        H_AA=np.array([[2.2]]), S_AA=np.eye(1), H_BB=np.array([[2.3]]),
+        S_BB=np.eye(1), H_AB=np.array([[0.01]]), S_AB=np.zeros((1, 1)),
+        H_FE_CT=np.array([[0.05], [-0.04]]), S_FE_CT=np.zeros((2, 1)),
+        H_CT_CT=np.array([[2.6]]), S_CT_CT=np.eye(1),
+        n_TT=1, H_CT_TT=np.array([h_ct_tt]), E_TT=e_tt,
+        diagnostics=BSEDiagnostics(0.1, 0.0, True))
+
+
+class TestSingletFission:
+
+    def test_parse_tt(self):
+        pairs, fragments = parse_jobs_xml(TEST_XML_SF, "singlet")
+        assert fragments == [0, 1, 2]
+        for p in pairs:
+            assert p.n_TT == 1
+            assert p.H_CT_TT.shape == (p.n_CT,)
+            assert p.E_TT == pytest.approx(7.993226, abs=1e-5)
+            # the coupling sits on the HOMO->LUMO CT states of both
+            # directions (indices 2 and 6 for 2x2 CT orbitals)
+            big = np.argsort(np.abs(p.H_CT_TT))[-2:]
+            assert sorted(big) == [2, 6]
+
+    def test_triplet_model_has_no_tt(self):
+        pairs, _ = parse_jobs_xml(TEST_XML, "singlet")
+        assert all(p.n_TT == 0 for p in pairs)
+
+    def test_sf_needs_tt_data(self, singlet_pairs_frags):
+        pairs, fragments = singlet_pairs_frags
+        with pytest.raises(ValueError, match="output_tb_sf"):
+            TBAssembler(pairs, fragments, sf=True)
+
+    def test_basis_with_and_without_sf(self):
+        pairs, fragments = parse_jobs_xml(TEST_XML_SF, "singlet")
+        plain = TBAssembler(pairs, fragments)
+        asm = TBAssembler(pairs, fragments, sf=True)
+        assert not plain.TT_idx
+        assert set(asm.TT_idx) == {(0, 1), (1, 2)}
+        # pairs with TT keep their CT states, even if marked safe
+        assert len(asm.CT_idx) == sum(p.n_CT for p in pairs)
+        assert asm.total_dim == (len(asm.state_idx) + len(asm.CT_idx) + 2)
+        labels = asm.basis_labels()
+        assert labels[asm.TT_idx[(0, 1)]] == "TT_f01"
+
+    def test_tt_blocks(self):
+        pairs, fragments = parse_jobs_xml(TEST_XML_SF, "singlet")
+        asm = TBAssembler(pairs, fragments, sf=True)
+        H, S = asm.assemble(sparse=False)
+        fe = list(asm.state_idx.values())
+        for p in pairs:
+            tt = asm.TT_idx[(p.frag_A, p.frag_B)]
+            assert H[tt, tt] == pytest.approx(p.E_TT)
+            ct = [asm.CT_idx[(p.frag_A, p.frag_B, k)] for k in range(p.n_CT)]
+            assert np.allclose(H[ct, tt], p.H_CT_TT)
+            # orthogonal to everything, no direct FE-TT coupling
+            row = S[tt].copy(); row[tt] = 0.0
+            assert np.allclose(row, 0.0)
+            assert np.allclose(H[fe, tt], 0.0)
+        other = [i for i in range(asm.total_dim)
+                 if i not in asm.TT_idx.values()]
+        plain = TBAssembler(pairs, fragments, explicit_ct=True)
+        Hp, Sp = plain.assemble(sparse=False)
+        assert np.allclose(H[np.ix_(other, other)], Hp)
+        assert np.allclose(S[np.ix_(other, other)], Sp)
+
+    def test_toy_hamiltonian_exact(self):
+        """Assembled H of a 1 FE + 1 FE + 1 CT + 1 TT model, element by
+        element, and its spectrum."""
+        p = _toy_pair(0.03)
+        asm = TBAssembler([p], [0, 1], sf=True)
+        H, S = asm.assemble(sparse=False)
+        ref = np.array([[2.2, 0.01, 0.05, 0.0],
+                        [0.01, 2.3, -0.04, 0.0],
+                        [0.05, -0.04, 2.6, 0.03],
+                        [0.0, 0.0, 0.03, 2.0]])
+        assert np.allclose(H, ref)
+        assert np.allclose(S, np.eye(4))
+        evals, _ = TBSolver(H, S).solve()
+        assert np.allclose(np.sort(evals), np.linalg.eigvalsh(ref))
+
+    def test_uncoupled_tt_is_eigenstate(self):
+        p = _toy_pair(0.0, e_tt=2.05)
+        asm = TBAssembler([p], [0, 1], sf=True)
+        H, S = asm.assemble(sparse=False)
+        evals, evecs = TBSolver(H, S).solve()
+        tt = asm.TT_idx[(0, 1)]
+        n = int(np.argmax(np.abs(evecs[tt, :])))
+        assert evals[n] == pytest.approx(2.05)
+        w = TBSolver(H, S).state_weights(evecs[:, n], asm, [0, 1])
+        assert w["TT"] == pytest.approx(1.0)
+        assert w["fragments"][0] == pytest.approx(0.5)
+        assert w["fragments"][1] == pytest.approx(0.5)
+
+    def test_weights_sum_to_one(self):
+        pairs, fragments = parse_jobs_xml(TEST_XML_SF, "singlet")
+        asm = TBAssembler(pairs, fragments, sf=True)
+        H, S = asm.assemble(sparse=False)
+        solver = TBSolver(H, S)
+        evals, evecs = solver.solve()
+        TBDynamics(H, S, asm)  # attaches S for Mulliken weights
+        for n in range(len(evals)):
+            w = solver.state_weights(evecs[:, n], asm, fragments)
+            assert sum(w["fragments"].values()) == pytest.approx(1.0, abs=1e-8)
+        tt_total = sum(solver.state_weights(evecs[:, n], asm, fragments)["TT"]
+                       for n in range(len(evals)))
+        assert tt_total > 1.0  # two TT states spread over the eigenstates
+
+    def test_dynamics_tt_population(self):
+        p = _toy_pair(0.03, e_tt=2.2)   # TT resonant with FE on A
+        asm = TBAssembler([p], [0, 1], sf=True)
+        H, S = asm.assemble(sparse=False)
+        dyn = TBDynamics(H, S, asm)
+        res = dyn.propagate_pure(dyn.site_excitation(0, 0), 2000.0, 10.0)
+        tt = res["TT_population"]
+        assert tt[0] == pytest.approx(0.0, abs=1e-12)
+        assert tt.max() > 0.05
+        assert np.all(tt <= 1.0 + 1e-10)
+        assert np.allclose(res["populations"].sum(axis=0), 1.0, atol=1e-8)
+
+    def test_dynamics_uncoupled_tt_stays_empty(self):
+        p = _toy_pair(0.0, e_tt=2.2)
+        asm = TBAssembler([p], [0, 1], sf=True)
+        H, S = asm.assemble(sparse=False)
+        dyn = TBDynamics(H, S, asm)
+        res = dyn.propagate_pure(dyn.site_excitation(0, 0), 500.0, 10.0)
+        assert np.allclose(res["TT_population"], 0.0, atol=1e-12)
+
+    def test_stochastic_tt_population(self):
+        p = _toy_pair(0.03, e_tt=2.2)
+        asm = TBAssembler([p], [0, 1], sf=True)
+        H, S = asm.assemble(sparse=False)
+        dyn = TBDynamics(H, S, asm)
+        res = dyn.propagate_stochastic(dyn.site_excitation(0, 0), 50.0, 0.5,
+                                       sigma_eV=0.01, tau_fs=20.0,
+                                       n_realisations=4)
+        assert res["TT_population"].shape == res["t"].shape
+        assert np.all(res["TT_population"] >= -1e-10)
+
+    def test_no_tt_without_sf(self):
+        p = _toy_pair(0.03)
+        asm = TBAssembler([p], [0, 1])
+        assert not asm.TT_idx
+        dyn = TBDynamics(*asm.assemble(sparse=False), asm)
+        res = dyn.propagate_pure(dyn.site_excitation(0, 0), 20.0, 10.0)
+        assert "TT_population" not in res
+
+    def test_explicit_ct_safe_pair_has_fe_ct_blocks(self):
+        """--explicit-ct on a pair flagged downfolding_safe: its CT states are
+        in the basis and must couple to the FE states (they were left
+        uncoupled before)."""
+        p = _toy_pair(0.03)
+        asm = TBAssembler([p], [0, 1], explicit_ct=True)
+        H, _ = asm.assemble(sparse=False)
+        ct = asm.CT_idx[(0, 1, 0)]
+        assert H[asm.state_idx[(0, 0)], ct] == pytest.approx(0.05)
+        assert H[asm.state_idx[(1, 0)], ct] == pytest.approx(-0.04)
