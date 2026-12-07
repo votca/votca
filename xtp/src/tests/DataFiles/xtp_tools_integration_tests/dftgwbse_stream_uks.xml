@@ -44,6 +44,11 @@
   <gw>
     <mode>evGW</mode>
     <sigma_integrator>ppm</sigma_integrator>
+    <!-- converged far below the 1e-8 Ha of the comparison: the streamed
+         and the stored route round differently, and at the default limits
+         (1e-5 / 1e-6 Ha) evGW can stop at points 1e-7 Ha apart (oneAPI) -->
+    <sc_limit>1e-9</sc_limit>
+    <qp_sc_limit>1e-10</qp_sc_limit>
   </gw>
   <bse>
       <useTDA>false</useTDA>
