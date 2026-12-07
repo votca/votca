@@ -17,6 +17,7 @@
 
 // VOTCA includes
 #include <algorithm>
+#include <array>
 #include <iomanip>
 #include <sstream>
 #include <votca/tools/constants.h>
@@ -422,78 +423,170 @@ void DftGwBse::ComputeQPGradients(Orbitals& orbitals) {
   if (orbitals.getCalculationType() == "Truncated") {
     throw std::runtime_error("qp_gradients: truncated bases are not supported");
   }
-  const std::vector<Index> requested =
-      ParseLevels(qp_gradients_, orbitals.getHomo());
-  // levels whose gradients are already in the orb file (tasks gradients on
-  // a file of an earlier run) are kept and not recomputed
-  const std::vector<Index> stored = orbitals.getQPGradientLevels();
-  const Eigen::MatrixXd stored_gradients = orbitals.getQPGradients();
-  std::vector<Index> levels;
-  for (Index level : requested) {
-    if (std::find(stored.begin(), stored.end(), level) == stored.end()) {
-      levels.push_back(level);
-    }
+  if (orbitals.hasBetaMOs() && !mpsfile_.empty()) {
+    throw std::runtime_error(
+        "qp_gradients: embedding (mpsfile) is not supported for open-shell "
+        "(UKS) references");
   }
-  if (levels.empty()) {
-    XTP_LOG(Log::error, log_)
-        << TimeStamp() << " QP gradients of all requested levels are "
-        << "already stored" << std::flush;
-    return;
-  }
-  if (levels.size() < requested.size()) {
-    XTP_LOG(Log::error, log_)
-        << TimeStamp() << " QP gradients of "
-        << requested.size() - levels.size()
-        << " requested level(s) are already stored" << std::flush;
-  }
-  XTP_LOG(Log::error, log_)
-      << TimeStamp() << " Analytic gradients of the QP energies of "
-      << levels.size() << " level(s), " << levels.front() << " to "
-      << levels.back() << " (HOMO is " << orbitals.getHomo() << ")"
-      << std::flush;
-  DFTEngine::BSEGradientInput input =
-      DFTEngine::QPGradientInputFromOrbitals(orbitals, levels);
-  SetupQPResponse(input, orbitals);
-  DFTEngine dft;
-  dft.setLogger(&log_);
-  dft.Initialize(package_options_);
-  // external multipoles (mpsfile): frozen, their gradient terms are added
-  std::vector<std::unique_ptr<StaticSite>> sites = LoadExternalSites();
-  if (!sites.empty()) {
-    dft.setExternalcharges(&sites);
-  }
-  const DFTEngine::BSEGradientResult result =
-      dft.BSEExcitationGradient(orbitals, input);
-  if (input.qp_response) {
-    XTP_LOG(Log::error, log_)
-        << TimeStamp() << " QP energies rebuilt for the gradient: max "
-        << "deviation " << result.qp_rebuild_error << " Ha" << std::flush;
-    if (result.qp_rebuild_error > 1e-4) {
-      throw std::runtime_error(
-          "qp_gradients: the QP energies rebuilt for the gradient differ "
-          "from the GW ones by " +
-          std::to_string(result.qp_rebuild_error) + " Ha");
+  // UKS: items prefixed with alpha or beta (e.g. "alpha homo-1:lumo,
+  // beta lumo") belong to that spin, others to both, with homo/lumo of
+  // each spin
+  const bool uks = orbitals.hasBetaMOs();
+  std::array<std::string, 2> text;
+  {
+    std::stringstream list(qp_gradients_);
+    std::string item;
+    while (std::getline(list, item, ',')) {
+      std::string t = item;
+      t.erase(std::remove_if(t.begin(), t.end(), ::isspace), t.end());
+      std::transform(t.begin(), t.end(), t.begin(), ::tolower);
+      if (t.empty()) {
+        continue;
+      }
+      std::array<bool, 2> spins{true, uks};
+      if (t.rfind("alpha", 0) == 0 || t.rfind("beta", 0) == 0) {
+        if (!uks) {
+          throw std::runtime_error(
+              "qp_gradients: alpha/beta prefixes only for open-shell (UKS) "
+              "runs ('" +
+              item + "')");
+        }
+        const bool beta = t.rfind("beta", 0) == 0;
+        spins = {!beta, beta};
+        t = t.substr(beta ? 4 : 5);
+      }
+      for (std::size_t sp = 0; sp < 2; ++sp) {
+        if (spins[sp]) {
+          text[sp] += (text[sp].empty() ? "" : ",") + t;
+        }
+      }
     }
   }
   const Index natoms = orbitals.QMAtoms().size();
-  // stored and new levels, sorted
-  std::vector<std::pair<Index, Eigen::MatrixXd>> merged;
-  for (std::size_t l = 0; l < stored.size(); ++l) {
-    merged.emplace_back(stored[l],
-                        stored_gradients.middleRows(Index(l) * natoms, natoms));
+  for (std::size_t sp = 0; sp < 2; ++sp) {
+    if (text[sp].empty()) {
+      continue;
+    }
+    const bool beta = (sp == 1);
+    const Index homo = beta ? orbitals.getNumberOfBetaElectrons() - 1
+                            : (uks ? orbitals.getNumberOfAlphaElectrons() - 1
+                                   : orbitals.getHomo());
+    const std::string spin_label =
+        uks ? (beta ? " (beta)" : " (alpha)") : std::string();
+    const std::vector<Index> requested = ParseLevels(text[sp], homo);
+    // levels whose gradients are already in the orb file (tasks gradients
+    // on a file of an earlier run) are kept and not recomputed
+    const std::vector<Index> stored = beta ? orbitals.getQPGradientLevelsBeta()
+                                           : orbitals.getQPGradientLevels();
+    const Eigen::MatrixXd stored_gradients =
+        beta ? orbitals.getQPGradientsBeta() : orbitals.getQPGradients();
+    std::vector<Index> levels;
+    for (Index level : requested) {
+      if (std::find(stored.begin(), stored.end(), level) == stored.end()) {
+        levels.push_back(level);
+      }
+    }
+    if (levels.empty()) {
+      XTP_LOG(Log::error, log_)
+          << TimeStamp() << " QP gradients of all requested levels"
+          << spin_label << " are already stored" << std::flush;
+      continue;
+    }
+    if (levels.size() < requested.size()) {
+      XTP_LOG(Log::error, log_)
+          << TimeStamp() << " QP gradients of "
+          << requested.size() - levels.size() << " requested level(s)"
+          << spin_label << " are already stored" << std::flush;
+    }
+    XTP_LOG(Log::error, log_)
+        << TimeStamp() << " Analytic gradients of the QP energies of "
+        << levels.size() << " level(s)" << spin_label << ", " << levels.front()
+        << " to " << levels.back() << " (HOMO is " << homo << ")" << std::flush;
+    DFTEngine dft;
+    dft.setLogger(&log_);
+    dft.Initialize(package_options_);
+    std::vector<Eigen::MatrixXd> gradients;
+    auto check_rebuild = [](bool response, double error) {
+      if (response && error > 1e-4) {
+        throw std::runtime_error(
+            "qp_gradients: the QP energies rebuilt for the gradient differ "
+            "from the GW ones by " +
+            std::to_string(error) + " Ha");
+      }
+    };
+    if (uks) {
+      // one UKS Lagrangian per level (bsegradient_uks.cc)
+      for (Index level : levels) {
+        DFTEngine::BSEGradientInputUKS uin =
+            DFTEngine::QPGradientInputUKSFromOrbitals(orbitals, level,
+                                                      Index(sp));
+        const bool response =
+            excited_state_forces_qp_response_ &&
+            DFTEngine::ConfigureQPResponseUKS(
+                uin, orbitals, gwbseengine_options_.get("gwbse"), &log_);
+        if (level == levels.front()) {
+          XTP_LOG(Log::error, log_)
+              << TimeStamp()
+              << (response
+                      ? " Including the response of the QP corrections"
+                      : " QP corrections kept fixed "
+                        "(excited_state_forces_qp_response false, or "
+                        "not G0W0/evGW with sigma_integrator ppm or exact)")
+              << std::flush;
+        }
+        uin.density_only = false;
+        const DFTEngine::BSEGradientResultUKS res =
+            dft.BSEExcitationRelaxedDensityUKS(orbitals, uin);
+        if (response) {
+          XTP_LOG(Log::error, log_)
+              << TimeStamp() << " QP energies rebuilt for the gradient: max "
+              << "deviation " << res.qp_rebuild_error << " Ha" << std::flush;
+        }
+        check_rebuild(response, res.qp_rebuild_error);
+        gradients.push_back(res.gradient);
+      }
+    } else {
+      DFTEngine::BSEGradientInput input =
+          DFTEngine::QPGradientInputFromOrbitals(orbitals, levels);
+      SetupQPResponse(input, orbitals);
+      // external multipoles (mpsfile): frozen, their gradient terms are added
+      std::vector<std::unique_ptr<StaticSite>> sites = LoadExternalSites();
+      if (!sites.empty()) {
+        dft.setExternalcharges(&sites);
+      }
+      const DFTEngine::BSEGradientResult result =
+          dft.BSEExcitationGradient(orbitals, input);
+      if (input.qp_response) {
+        XTP_LOG(Log::error, log_)
+            << TimeStamp() << " QP energies rebuilt for the gradient: max "
+            << "deviation " << result.qp_rebuild_error << " Ha" << std::flush;
+      }
+      check_rebuild(input.qp_response, result.qp_rebuild_error);
+      gradients = result.qp_gradients;
+    }
+    // stored and new levels, sorted
+    std::vector<std::pair<Index, Eigen::MatrixXd>> merged;
+    for (std::size_t l = 0; l < stored.size(); ++l) {
+      merged.emplace_back(
+          stored[l], stored_gradients.middleRows(Index(l) * natoms, natoms));
+    }
+    for (std::size_t l = 0; l < levels.size(); ++l) {
+      merged.emplace_back(levels[l], gradients[l]);
+    }
+    std::sort(merged.begin(), merged.end(),
+              [](const auto& x, const auto& y) { return x.first < y.first; });
+    Eigen::MatrixXd all(Index(merged.size()) * natoms, 3);
+    std::vector<Index> all_levels;
+    for (std::size_t l = 0; l < merged.size(); ++l) {
+      all.middleRows(Index(l) * natoms, natoms) = merged[l].second;
+      all_levels.push_back(merged[l].first);
+    }
+    if (beta) {
+      orbitals.setQPGradientsBeta(all, all_levels);
+    } else {
+      orbitals.setQPGradients(all, all_levels);
+    }
   }
-  for (std::size_t l = 0; l < levels.size(); ++l) {
-    merged.emplace_back(levels[l], result.qp_gradients[l]);
-  }
-  std::sort(merged.begin(), merged.end(),
-            [](const auto& a, const auto& b) { return a.first < b.first; });
-  Eigen::MatrixXd all(Index(merged.size()) * natoms, 3);
-  std::vector<Index> all_levels;
-  for (std::size_t l = 0; l < merged.size(); ++l) {
-    all.middleRows(Index(l) * natoms, natoms) = merged[l].second;
-    all_levels.push_back(merged[l].first);
-  }
-  orbitals.setQPGradients(all, all_levels);
 }
 
 // tasks = gradients: the options must be those of the run that wrote the
@@ -514,8 +607,12 @@ void DftGwBse::CheckStoredRun(const Orbitals& orbitals) const {
                                "the file");
     }
   };
+  const bool has_rpa = orbitals.hasBetaMOs()
+                           ? orbitals.RPAInputEnergiesAlpha().size() > 0 &&
+                                 orbitals.RPAInputEnergiesBeta().size() > 0
+                           : orbitals.RPAInputEnergies().size() > 0;
   if (!orbitals.hasQMAtoms() || orbitals.MOs().eigenvalues().size() == 0 ||
-      orbitals.RPAInputEnergies().size() == 0) {
+      !has_rpa) {
     throw std::runtime_error("tasks gradients: " + archive_file_ +
                              " has no GW data");
   }
@@ -535,9 +632,11 @@ void DftGwBse::ComputeExcitedStateForces(Orbitals& orbitals) {
     state = FollowState(orbitals);
   }
   const bool singlet = state.Type() == QMStateType::Singlet;
-  if (!singlet && state.Type() != QMStateType::Triplet) {
+  const bool uks = state.Type() == QMStateType::ExcitonUKS;
+  if (!singlet && !uks && state.Type() != QMStateType::Triplet) {
     throw std::runtime_error(
-        "excited_state_forces: only singlet or triplet BSE states (e.g. s1)");
+        "excited_state_forces: only BSE singlets, triplets or UKS excitons "
+        "(e.g. s1, xu1)");
   }
   if (package_options_.get("name").as<std::string>() != "xtp") {
     throw std::runtime_error("excited_state_forces: needs the xtp DFT package");
@@ -555,22 +654,60 @@ void DftGwBse::ComputeExcitedStateForces(Orbitals& orbitals) {
       << TimeStamp() << " Analytic forces of BSE state " << state.ToString()
       << (orbitals.getTDAApprox() ? " (TDA)" : " (full BSE)") << std::flush;
 
-  DFTEngine::BSEGradientInput input = DFTEngine::BSEGradientInputFromOrbitals(
-      orbitals, singlet, state.StateIdx());
-  SetupQPResponse(input, orbitals);
   DFTEngine dft;
   dft.setLogger(&log_);
   dft.Initialize(package_options_);
   // external multipoles (mpsfile): frozen, their gradient terms are added
   std::vector<std::unique_ptr<StaticSite>> sites = LoadExternalSites();
-  if (!sites.empty()) {
-    dft.setExternalcharges(&sites);
+  DFTEngine::BSEGradientResult result;
+  bool qp_response = false;
+  bool qp_selfconsistent = false;
+  if (uks) {
+    // open-shell reference: the UKS Lagrangian (bsegradient_uks.cc)
+    if (!mpsfile_.empty()) {
+      throw std::runtime_error(
+          "excited_state_forces: embedding (mpsfile) is not supported for "
+          "open-shell (UKS) states");
+    }
+    DFTEngine::BSEGradientInputUKS uin =
+        DFTEngine::BSEGradientInputUKSFromOrbitals(orbitals, state.StateIdx());
+    if (excited_state_forces_qp_response_ &&
+        DFTEngine::ConfigureQPResponseUKS(
+            uin, orbitals, gwbseengine_options_.get("gwbse"), &log_)) {
+      XTP_LOG(Log::error, log_)
+          << TimeStamp() << " Including the response of the QP corrections"
+          << std::flush;
+    } else {
+      XTP_LOG(Log::error, log_)
+          << TimeStamp()
+          << " QP corrections kept fixed (excited_state_forces_qp_response "
+             "false, or not G0W0/evGW with sigma_integrator ppm or exact)"
+          << std::flush;
+    }
+    uin.density_only = false;
+    const DFTEngine::BSEGradientResultUKS ures =
+        dft.BSEExcitationRelaxedDensityUKS(orbitals, uin);
+    result.omega = ures.omega;
+    result.gradient = ures.gradient;
+    result.qp_rebuild_error = ures.qp_rebuild_error;
+    result.rpa_rebuild_error = ures.rpa_rebuild_error;
+    qp_response = uin.qp_response;
+    qp_selfconsistent = uin.qp_selfconsistent;
+  } else {
+    DFTEngine::BSEGradientInput input = DFTEngine::BSEGradientInputFromOrbitals(
+        orbitals, singlet, state.StateIdx());
+    SetupQPResponse(input, orbitals);
+    if (!sites.empty()) {
+      dft.setExternalcharges(&sites);
+    }
+    result = dft.BSEExcitationGradient(orbitals, input);
+    qp_response = input.qp_response;
+    qp_selfconsistent = input.qp_selfconsistent;
   }
-  const DFTEngine::BSEGradientResult result =
-      dft.BSEExcitationGradient(orbitals, input);
 
   const double omega =
-      (singlet ? orbitals.BSESinglets() : orbitals.BSETriplets())
+      (uks ? orbitals.BSEUKS()
+           : (singlet ? orbitals.BSESinglets() : orbitals.BSETriplets()))
           .eigenvalues()(state.StateIdx());
   // the gradient belongs to the Rayleigh quotient of the stored exciton,
   // which differs from the Davidson eigenvalue at the level of the
@@ -599,19 +736,19 @@ void DftGwBse::ComputeExcitedStateForces(Orbitals& orbitals) {
            "energies consistent with the forces"
         << std::flush;
   }
-  if (input.qp_response) {
+  if (qp_response) {
     XTP_LOG(Log::error, log_)
         << TimeStamp() << " QP energies rebuilt for the gradient: max "
         << "deviation " << result.qp_rebuild_error << " Ha" << std::flush;
   }
-  if (input.qp_selfconsistent) {
+  if (qp_selfconsistent) {
     XTP_LOG(Log::error, log_)
         << TimeStamp() << " RPA energies rebuilt for the gradient: max "
         << "deviation " << result.rpa_rebuild_error << " Ha" << std::flush;
   }
   // the QP solver and the interpolated pole sums of GW are converged to
   // about 1e-6 Ha; a larger deviation means a different setup
-  if (input.qp_response && result.qp_rebuild_error > 1e-4) {
+  if (qp_response && result.qp_rebuild_error > 1e-4) {
     throw std::runtime_error(
         "excited_state_forces: the QP energies rebuilt for the gradient "
         "differ from the GW ones by " +

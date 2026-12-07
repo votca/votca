@@ -52,6 +52,18 @@ class Sigma_PPM_UKS : public Sigma_base_UKS {
                                        double frequency1,
                                        double frequency2) const final;
 
+  bool HasPoleForm() const final { return true; }
+  /// residues: this spin's integrals in the PPM frame, mode factors as
+  /// CalcCorrelationDiagElements (see Sigma_PPM::PoleForm)
+  Sigma_base::DiagPoleForm PoleForm(Index gw_level) const final;
+  /// the shared (spin-summed) plasmon-pole model, see Sigma_PPM
+  Sigma_base::ScreeningData ScreeningDump(
+      const Eigen::VectorXd& nu) const final;
+
+  /// all pairs as blocked products (see Sigma_PPM::CalcCorrelationOffDiag)
+  Eigen::MatrixXd CalcCorrelationOffDiag(
+      const Eigen::VectorXd& frequencies) const final;
+
  private:
   template <class Term>
   double AccumulateDiag(Index gw_level, double frequency, Term term) const;

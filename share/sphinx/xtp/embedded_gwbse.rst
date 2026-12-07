@@ -207,6 +207,18 @@ each singlet is logged after the BSE is solved, as an estimate of the
 linear-response contribution. With ``include_kreac`` the exchange column of
 the state analysis is labelled ``<K_x+K_reac>``.
 
+Open shells (UKS references) are treated in the same way, channel by
+channel. :math:`\Sigma^\text{reac}` is evaluated per spin with the
+occupied levels of that spin, the integrals of both spins are dressed
+with the same :math:`(1+R)^{1/2}`, and the spin-summed
+:math:`\varepsilon` enters :math:`W_\text{tot}`. In the BSE,
+:math:`K^\text{reac}` couples all spin blocks, like :math:`K^\text{x}`,
+and its first-order shift is :math:`d^{T} R\, d`, where :math:`d` is the
+transition density summed over both spins. For a closed shell this gives
+the singlets and triplets of the restricted calculation, which the unit
+tests check. In QM/MM such a reference is an ion; see the ``xuN`` state
+below.
+
 
 Site widths and stability
 *************************
@@ -381,11 +393,31 @@ The state of the QM region must be a GW-BSE state:
 * an exciton (``s1``, ``t2``, ...), tracked with the ``statetracker`` as
   usual, or
 * a quasiparticle level (``pqpN`` or ``dqpN``, with ``N`` the HOMO or
-  LUMO index), for hole and electron site energies.
+  LUMO index), for hole and electron site energies, or
+* an exciton of an open-shell reference (``xuN``), e.g. the absorption of
+  a radical ion. The reference is set by ``dftpackage.charge`` and
+  ``dftpackage.spin`` (multiplicity, at least 2) of the QM region; the
+  QM/MM loop converges this ion's ground state, and UKS GW-BSE runs on
+  top of it. Without ``environment_screening``, ``xuN`` runs in the
+  state-specific loop only with its relaxed density (``relaxed_density``
+  ``auto`` or ``true``; UKS Z-vector and the response of the ppm QP
+  corrections, see :doc:`excited_state_gradients`); the unrelaxed UKS
+  density is not offered there, or
+* a QP level of one spin of such an ion (``pqpaN``, ``pqpbN``, ``dqpaN``,
+  ``dqpbN``; ``N`` the absolute MO index of that spin's level), with
+  ``environment_screening``, or, for ``pqpaN`` and ``pqpbN``, in the
+  state-specific loop with the relaxed density of the ion state as for
+  ``xuN``. ``pqpa4`` of a doublet cation with five
+  alpha electrons is its alpha HOMO: removing that electron costs the
+  ionization energy of the ion; ``pqpb4`` its beta LUMO: adding one gains
+  its electron affinity. The region charge follows the state.
 
 Charged DFT states (``e``, ``h``) are refused. Their extra charge would be
-polarized in the QM/MM loop and screened a second time in GW. Unrestricted
-excitons and truncated (DFT-in-DFT) active regions are not supported.
+polarized in the QM/MM loop and screened a second time in GW. For ``xuN``
+the charge belongs to the reference: it polarizes the environment in the
+ground-state loop, exactly as the neutral molecule's density does for
+``s1``, and only the excitation is in :math:`W`. Truncated (DFT-in-DFT)
+active regions are not supported.
 
 A job proceeds as follows:
 
@@ -404,6 +436,13 @@ A job proceeds as follows:
      (diagonalized ones if available),
    * ``s`` or ``t``, the excitation energy of the tracked exciton, if the
      job's state is one.
+
+   For an ``xuN`` job only ``xu``, the excitation energy of the tracked
+   exciton of the ion, is reported; for a spin QP level only ``qp``, the
+   energy to remove the electron from (``-E``, occupied) or add it to
+   (``+E``, empty) that level of the ion. ``e``, ``h``, ``s`` and ``t`` refer to
+   a neutral closed-shell reference and are left out, and ``-j read``
+   does not use ``xu``.
 
 A screened job therefore needs no separate ground-state job. When writing
 jobs (``-j write``) no ``n`` job is added for the segments, and ``-j read``

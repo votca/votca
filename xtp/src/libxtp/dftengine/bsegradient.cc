@@ -756,7 +756,9 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
             const Eigen::MatrixXd sLR = gLR + gLR.transpose();
             const Eigen::MatrixXd t = C.transpose() * (I * (Cw * sLR));
 #pragma omp critical(bsegradient_Q)
-            { Qw += t; }
+            {
+              Qw += t;
+            }
           });
       Q.middleCols(lo, nw) = Qw;
     }
@@ -1881,6 +1883,51 @@ Eigen::MatrixXd DFTEngine::RelaxedDensityMatrix(const Orbitals& orb,
         "RelaxedDensityMatrix: not for truncated or embedded (PbE) bases");
   }
   const QMStateType type = state.Type();
+  if (type == QMStateType::ExcitonUKS || type == QMStateType::PQPstateAlpha ||
+      type == QMStateType::PQPstateBeta) {
+    // UKS: an exciton or a perturbative QP level of one spin
+    const bool exciton = (type == QMStateType::ExcitonUKS);
+    const Index spin = (type == QMStateType::PQPstateBeta) ? 1 : 0;
+    BSEGradientInputUKS uin =
+        exciton ? BSEGradientInputUKSFromOrbitals(orb, state.StateIdx())
+                : QPGradientInputUKSFromOrbitals(orb, state.StateIdx(), spin);
+    const bool response =
+        qp_response && ConfigureQPResponseUKS(uin, orb, gwbse, pLog_);
+    if (pLog_ != nullptr) {
+      XTP_LOG(Log::error, *pLog_)
+          << TimeStamp() << " Relaxed density of " << state.ToString()
+          << (response ? " (UKS: orbital and QP-correction response)"
+                       : " (UKS: orbital response, fixed QP corrections)")
+          << std::flush;
+    }
+    const BSEGradientResultUKS res = BSEExcitationRelaxedDensityUKS(orb, uin);
+    if (exciton) {
+      const double omega = orb.BSEUKS().eigenvalues()(state.StateIdx());
+      if (std::abs(res.omega - omega) > 1e-4) {
+        throw std::runtime_error(
+            "RelaxedDensityMatrix: the UKS excitation energy rebuilt from "
+            "the orb data (" +
+            std::to_string(res.omega) + " Ha) differs from the BSE one (" +
+            std::to_string(omega) +
+            " Ha); this GW-BSE setup is not covered (e.g. environment "
+            "screening)");
+      }
+    }
+    if (response &&
+        (res.qp_rebuild_error > 1e-4 || res.rpa_rebuild_error > 1e-4)) {
+      throw std::runtime_error(
+          "RelaxedDensityMatrix: the UKS QP energies rebuilt from the orb "
+          "data differ from the GW ones by " +
+          std::to_string(
+              std::max(res.qp_rebuild_error, res.rpa_rebuild_error)) +
+          " Ha");
+    }
+    // removing an electron from an occupied level of that spin
+    const Index homo_s = (spin == 0) ? orb.getNumberOfAlphaElectrons() - 1
+                                     : orb.getNumberOfBetaElectrons() - 1;
+    const double sign = (!exciton && state.StateIdx() <= homo_s) ? -1.0 : 1.0;
+    return orb.DensityMatrixGroundState() + sign * res.relaxed_density;
+  }
   BSEGradientInput in;
   double sign = 1.0;
   if (type == QMStateType::Singlet || type == QMStateType::Triplet) {

@@ -135,6 +135,10 @@ class QMRegion : public Region {
   double InteractwithEwaldRegion(const EwaldRegion& region) override;
 
  private:
+  // Charge of the DFT reference: -1 / +1 for e / h states; for UKS excitons
+  // (xuN) the open-shell reference of dftpackage.charge (and .spin); 0
+  // otherwise.
+  Index ReferenceCharge() const;
   void AddNucleiFields(std::vector<PolarSegment>& segments,
                        const StaticSegment& seg) const;
   ScreeningEnvironment BuildScreeningEnvironment(
@@ -167,10 +171,6 @@ class QMRegion : public Region {
 
   bool do_gwbse_ = false;
 
-  // relaxed_density: the environment is polarized by (and convergence is
-  // measured with) the relaxed density of the tracked state instead of the
-  // unrelaxed one; computed once per GW-BSE run (cache)
-  bool relaxed_density_ = false;
   // compute_forces: forces (Hartree/Bohr) of the tracked state, written to
   // the job output
   bool compute_forces_ = false;
@@ -187,6 +187,12 @@ class QMRegion : public Region {
   bool guess_loaded_ = false;
   Eigen::MatrixXd forces_;
   QMState forces_state_;
+  // relaxed_density: the environment is polarized by (and convergence is
+  // measured with) the relaxed density of the tracked state instead of the
+  // unrelaxed one; computed once per GW-BSE run (cache)
+  std::string relaxed_density_mode_ = "auto";  // auto, true, false
+  bool relaxed_density_ = false;               // the decision
+  std::string RelaxedDensityUnavailable() const;
   mutable Eigen::MatrixXd relaxed_dmat_;
   mutable QMState relaxed_dmat_state_;
   mutable bool relaxed_dmat_valid_ = false;

@@ -27,6 +27,7 @@
 
 #include "votca/xtp/exact_pole_sums.h"
 #include "votca/xtp/rpa_uks.h"
+#include "votca/xtp/screening_kernels.h"
 #include "votca/xtp/threecenter.h"
 #include "votca/xtp/vc2index.h"
 
@@ -105,6 +106,59 @@ double Sigma_Exact_UKS::CalcCorrelationOffDiagElement(Index gw_level1,
   const Eigen::VectorXd sums = exact_pole_sums::ValuesDirectWeighted(
       poles, r12.data(), Eigen::Vector2d(frequency1, frequency2));
   return 0.5 * (sums(0) + sums(1));
+}
+
+Eigen::MatrixXd Sigma_Exact_UKS::CalcCorrelationOffDiag(
+    const Eigen::VectorXd& frequencies) const {
+  const ExactPoles poles =
+      UKSPoles(getSpinRPAInputEnergies(), opt_.homo + 1 - opt_.rpamin,
+               rpa_omegas_, opt_.eta);
+  // residues of all levels as columns (pole index m + B s, as residues_)
+  const Index npoles = poles.npoles();
+  Eigen::MatrixXd residues_all(npoles, qptotal_);
+  for (Index l = 0; l < qptotal_; ++l) {
+    residues_all.col(l) =
+        Eigen::Map<const Eigen::VectorXd>(residues_[l].data(), npoles);
+  }
+  // one spin: half of the symmetrised sum (the closed-shell 2 x 1/2)
+  return 0.5 * exact_pole_sums::OffDiagonal(poles, residues_all, frequencies);
+}
+
+Sigma_base::DiagPoleForm Sigma_Exact_UKS::PoleForm(Index gw_level) const {
+  return Sigma_base::DiagPoleForm{
+      UKSPoles(getSpinRPAInputEnergies(), opt_.homo + 1 - opt_.rpamin,
+               rpa_omegas_, opt_.eta),
+      residues_[gw_level].data(), nullptr, 1.0};
+}
+
+Sigma_base::ScreeningData Sigma_Exact_UKS::ScreeningDump(
+    const Eigen::VectorXd& nu) const {
+  Sigma_base::ScreeningData data;
+  data.omegas = rpa_omegas_;
+  const Eigen::VectorXd& ea = rpa_.getRPAInputEnergiesAlpha();
+  const Eigen::VectorXd& eb = rpa_.getRPAInputEnergiesBeta();
+  data.energies.resize(ea.size() + eb.size());
+  data.energies << ea, eb;
+  const Index naux = Mmn_.auxsize();
+  const Index S = rpa_omegas_.size();
+  Eigen::MatrixXd modes(naux, S);
+  for (Index s = 0; s < S; ++s) {
+    modes.col(s) = screening_modes_[std::size_t(s)];
+  }
+  // eps^-1(0) - 1 = -2 Z Omega^-1 Z^T; its eigenvectors are the
+  // plasmon-pole frame, eigenvalues -w_i (see Sigma_Exact::ScreeningDump,
+  // where the closed-shell modes carry 4 = 2 (spins) x 2 (poles))
+  const Eigen::VectorXd inv_omega = rpa_omegas_.cwiseInverse();
+  Eigen::MatrixXd A = Eigen::MatrixXd::Zero(naux, naux);
+  A.selfadjointView<Eigen::Lower>().rankUpdate(
+      modes * (2.0 * inv_omega).cwiseSqrt().asDiagonal());
+  const SymmetricEigenSystem es = SymmetricEigen(A);
+  data.frame_weights = es.values;
+  const Eigen::MatrixXd a =
+      2.0 * (es.vectors.transpose() * modes).array().square().matrix();
+  data.strength = (a.colwise().sum().transpose()).cwiseProduct(inv_omega);
+  Sigma_base::FrameSums(a, rpa_omegas_, nu, data);
+  return data;
 }
 
 }  // namespace xtp

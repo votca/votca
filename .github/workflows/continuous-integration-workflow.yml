@@ -108,6 +108,7 @@ jobs:
       - name: CMake
         run: cmake -B builddir -S . ${{ steps.setup.outputs.cmake_args }}
       - name: Build
+        id: build
         run: |
           ccache -z
           cmake --build builddir -- -j ${{ steps.setup.outputs.jobs }}
@@ -121,8 +122,10 @@ jobs:
           OMP_WAIT_POLICY: passive
         run: ctest --test-dir builddir -LE heavy --parallel $(nproc) --output-on-failure ${{ steps.setup.outputs.ctest_args }}
       - name: Tests (heavy, one after another with all cores)
-        # also run when a light test failed, so one CI run reports both batches
-        if: ${{ !cancelled() }}
+        # also run when a light test failed, so one CI run reports both batches,
+        # but not after a failed build (the tests would only fail for lack of
+        # executables)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         # Tests labelled "heavy" in CMake (xtp/src/tests/CMakeLists.txt); running
         # them threaded also tests the OpenMP code paths in Debug builds.
         env:

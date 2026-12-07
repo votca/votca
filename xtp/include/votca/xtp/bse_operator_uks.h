@@ -22,7 +22,12 @@
 #define VOTCA_XTP_BSE_OPERATOR_UKS_H
 
 #include "eigen.h"
+// Standard includes
+#include <memory>
+
+#include "bse_operator.h"
 #include "matrixfreeoperator.h"
+#include "symmetric_tiles.h"
 #include "threecenter.h"
 
 namespace votca {
@@ -54,6 +59,20 @@ class BSE_OPERATOR_UKS final : public MatrixFreeOperator {
   Eigen::VectorXd diagonal() const override;
   Eigen::MatrixXd matmul(const Eigen::MatrixXd& input) const override;
   Eigen::MatrixXd dense_matrix() const;
+
+  /// Keep the screened direct term of each spin block (Hd for cd, Hd2 for
+  /// cd2; see BSE_OPERATOR::set_direct_cache); null disables it.
+  void set_direct_caches(std::shared_ptr<SymmetricTiles> alpha,
+                         std::shared_ptr<SymmetricTiles> beta) {
+    cache_alpha_ = std::move(alpha);
+    cache_beta_ = std::move(beta);
+    if constexpr (cd != 0 || cd2 != 0) {
+      if (direct_alpha_) {
+        direct_alpha_->set_direct_cache(cache_alpha_);
+        direct_beta_->set_direct_cache(cache_beta_);
+      }
+    }
+  }
 
  private:
   struct SpinBlockInfo {
@@ -88,16 +107,16 @@ class BSE_OPERATOR_UKS final : public MatrixFreeOperator {
                           const TCMatrix_gwbse& Mout, const TCMatrix_gwbse& Min,
                           double prefactor) const;
 
-  void add_direct_block(Eigen::MatrixXd& y, const Eigen::MatrixXd& x,
-                        const SpinBlockInfo& out_blk,
-                        const SpinBlockInfo& in_blk, const TCMatrix_gwbse& Mout,
-                        const TCMatrix_gwbse& Min, double prefactor) const;
-
-  void add_direct2_block(Eigen::MatrixXd& y, const Eigen::MatrixXd& x,
-                         const SpinBlockInfo& out_blk,
-                         const SpinBlockInfo& in_blk,
-                         const TCMatrix_gwbse& Mout, const TCMatrix_gwbse& Min,
-                         double prefactor) const;
+  // The screened direct terms act within one spin only, and within a spin
+  // block they are the closed-shell direct term on that spin's integrals
+  // and window: the block kernels and the dense cache of BSE_OPERATOR are
+  // reused (unit prefactor, -K).
+  using DirectOperator =
+      BSE_OPERATOR<0, 0, (cd != 0) ? 1 : 0, (cd2 != 0) ? 1 : 0>;
+  std::shared_ptr<DirectOperator> direct_alpha_;
+  std::shared_ptr<DirectOperator> direct_beta_;
+  std::shared_ptr<SymmetricTiles> cache_alpha_;
+  std::shared_ptr<SymmetricTiles> cache_beta_;
 };
 
 // TDA A block: Hqp + Hx - Hd

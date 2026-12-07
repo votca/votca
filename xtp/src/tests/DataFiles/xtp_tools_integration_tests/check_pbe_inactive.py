@@ -24,14 +24,28 @@ import numpy as np
 
 
 def read(path):
-    """Return QP energies by level index, the HOMO and the singlets."""
+    """Return QP energies by (spin, level index), the HOMO per spin and the
+    singlets (UKS: the excitons)."""
     with h5py.File(path, "r") as f:
         q = f["QMdata"]
         qpmin = int(q.attrs["qpmin"][0])
-        homo = int(q.attrs["number_alpha_electrons"][0]) - 1
-        qp = q["QPpert_energies"][()].ravel()
-        singlets = q["BSE_singlet"]["eigenvalues"][()].ravel()
-    return {qpmin + i: e for i, e in enumerate(qp)}, homo, singlets
+        if ("QPpert_energies_alpha" in q
+                and q["QPpert_energies_alpha"].size > 0):
+            channels = {"alpha": "number_alpha_electrons",
+                        "beta": "number_beta_electrons"}
+            bse = q["BSE_uks"]
+        else:
+            channels = {"": "number_alpha_electrons"}
+            bse = q["BSE_singlet"]
+        qp = {}
+        homo = {}
+        for spin, nel in channels.items():
+            name = "QPpert_energies" + ("_" + spin if spin else "")
+            homo[spin] = int(q.attrs[nel][0]) - 1
+            for i, e in enumerate(q[name][()].ravel()):
+                qp[(spin, qpmin + i)] = e
+        singlets = bse["eigenvalues"][()].ravel()
+    return qp, homo, singlets
 
 
 def main():
@@ -55,9 +69,10 @@ def main():
     if len(singlets) == 0 or singlets[0] <= 0.0:
         print("no positive singlet")
         return 1
-    if qp[homo + 1] <= qp[homo]:
-        print("LUMO below HOMO")
-        return 1
+    for spin, h in homo.items():
+        if qp[(spin, h + 1)] <= qp[(spin, h)]:
+            print("LUMO below HOMO")
+            return 1
     if args.same:
         other, other_homo, other_singlets = read(args.same)
         if other_homo != homo or set(other) != set(qp):
@@ -75,7 +90,7 @@ def main():
         if full_homo != homo:
             print(f"HOMO index differs: {homo} vs {full_homo}")
             return 1
-        virt = [k for k in qp if k > homo and k in full]
+        virt = [k for k in qp if k[1] > homo[k[0]] and k in full]
         diff = max(abs(qp[k] - full[k]) for k in virt)
         print(f"{len(virt)} virtual levels, max deviation {diff:.2e} Ha")
         if diff > args.atol:

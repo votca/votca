@@ -32,10 +32,14 @@
 #include <votca/tools/eigenio_matrixmarket.h>
 
 // Local VOTCA includes
+#include "../libxtp/self_energy_evaluators/sigma_ppm_uks.h"
 #include "votca/xtp/aobasis.h"
 #include "votca/xtp/orbitals.h"
+#include "votca/xtp/ppm.h"
 #include "votca/xtp/rpa.h"
+#include "votca/xtp/rpa_uks.h"
 #include "votca/xtp/sigmafactory.h"
+#include "votca/xtp/sigmafactory_uks.h"
 #include "votca/xtp/threecenter.h"
 
 using namespace votca::xtp;
@@ -206,6 +210,96 @@ BOOST_AUTO_TEST_CASE(pole_form_and_screening) {
           .cwiseAbs()
           .maxCoeff(),
       1e-7);
+  libint2::finalize();
+}
+
+// UKS evaluators: the pole form reproduces Sigma_c of each spin, and the
+// screening data describe the spin-summed eps of RPA_UKS (open shell:
+// homo_alpha = 4, homo_beta = 3, raised beta virtuals).
+BOOST_AUTO_TEST_CASE(uks_pole_form_and_screening) {
+  libint2::initialize();
+  Setup su;
+  Logger log;
+  Eigen::VectorXd nu(4);
+  nu << 0.0, 0.2, 0.5, 2.0;
+  Eigen::VectorXd eb = su.mo_energy;
+  eb.tail(eb.size() - 4).array() += 0.5;
+  for (const std::string integration : {"exact", "ppm"}) {
+    TCMatrix_gwbse_spin Mmn;
+    Mmn.alpha.Initialize(su.aobasis.AOBasisSize(), 0, 16, 0, 16);
+    Mmn.alpha.Fill(su.aobasis, su.aobasis, su.MOs);
+    Mmn.beta = Mmn.alpha;
+    RPA_UKS rpa(log, Mmn);
+    rpa.configure(4, 3, 0, 16);
+    rpa.setRPAInputEnergies(su.mo_energy, eb);
+    // reference eps(0) and eps(i nu) before any rotation of the integrals
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(
+        rpa.calculate_epsilon_r(0.0));
+    const Eigen::VectorXd w_ref = 1.0 - es.eigenvalues().array().inverse();
+    std::vector<Eigen::VectorXd> imag_ref;
+    for (Index j = 0; j < nu.size(); ++j) {
+      const Eigen::MatrixXd eps_inv = rpa.calculate_epsilon_i(nu(j)).inverse();
+      imag_ref.push_back(
+          (es.eigenvectors().transpose() * eps_inv * es.eigenvectors())
+              .diagonal()
+              .array() -
+          1.0);
+    }
+    PPM ppm;
+    if (integration == "ppm") {
+      ppm.PPM_construct_parameters(rpa);
+    }
+    for (auto spin :
+         {TCMatrix::SpinChannel::Alpha, TCMatrix::SpinChannel::Beta}) {
+      std::unique_ptr<Sigma_base_UKS> sigma = SigmaFactory_UKS().Create(
+          integration, Mmn, rpa, TCMatrix::SpinChannel(spin));
+      if (integration == "ppm") {
+        dynamic_cast<Sigma_PPM_UKS&>(*sigma).SetSharedPPM(ppm);
+      }
+      Sigma_base_UKS::options opt;
+      opt.homo = (spin == TCMatrix::SpinChannel::Alpha) ? 4 : 3;
+      opt.qpmin = 1;
+      opt.qpmax = 12;
+      opt.rpamin = 0;
+      opt.rpamax = 16;
+      opt.eta = 1e-3;
+      sigma->configure(opt);
+      sigma->PrepareScreening();
+      BOOST_REQUIRE(sigma->HasPoleForm());
+      for (Index n = 0; n < 12; ++n) {
+        const Sigma_base::DiagPoleForm pf = sigma->PoleForm(n);
+        for (double w : {-0.7, -0.25, 0.08, 0.4, 1.3}) {
+          BOOST_CHECK_CLOSE_FRACTION(
+              PoleSum(pf, w), sigma->CalcCorrelationDiagElement(n, w), 1e-10);
+        }
+      }
+      if (spin == TCMatrix::SpinChannel::Alpha) {
+        const Sigma_base::ScreeningData sd = sigma->ScreeningDump(nu);
+        if (integration == "exact") {
+          BOOST_CHECK_SMALL((sd.frame_weights - w_ref).cwiseAbs().maxCoeff(),
+                            1e-7);
+          BOOST_CHECK_CLOSE_FRACTION(sd.strength.sum(), w_ref.sum(), 1e-7);
+          for (Index j = 0; j < nu.size(); ++j) {
+            BOOST_CHECK_SMALL((GroupSums(w_ref, sd.frame_eps_inv_imag.col(j)) -
+                               GroupSums(w_ref, imag_ref[std::size_t(j)]))
+                                  .cwiseAbs()
+                                  .maxCoeff(),
+                              1e-8);
+          }
+        } else {
+          Eigen::VectorXd w_cut = w_ref;
+          for (Index i = 0; i < w_ref.size(); ++i) {
+            if (w_ref(i) < 1e-5) {
+              w_cut(i) = 0.0;
+            }
+          }
+          BOOST_CHECK_SMALL((sd.frame_weights - w_cut).cwiseAbs().maxCoeff(),
+                            1e-8);
+        }
+        BOOST_CHECK_EQUAL(sd.energies.size(), 34);
+      }
+    }
+  }
   libint2::finalize();
 }
 

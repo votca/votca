@@ -24,6 +24,7 @@
 #include <cmath>
 #include <iomanip>
 #include <sstream>
+#include <stdexcept>
 
 #include "votca/xtp/aomatrix.h"
 #include "votca/xtp/threecenter.h"
@@ -172,16 +173,19 @@ Eigen::MatrixXd RPA_UKS::ResponseSum(const SpinWeightsFn& weights) const {
   const Index n_occ_beta = std::max<Index>(0, homo_beta_ + 1 - rpamin_);
   const Index n_unocc_alpha = std::max<Index>(0, rpamax_ - homo_alpha_);
   const Index n_unocc_beta = std::max<Index>(0, rpamax_ - homo_beta_);
-  const Index nalpha = (n_unocc_alpha > 0) ? n_occ_alpha : 0;
-  const Index nbeta = (n_unocc_beta > 0) ? n_occ_beta : 0;
+  // holes left out of the response (TCMatrix_gwbse::ExcludedHoles)
+  const Index skip_alpha = std::min(Mmn_.alpha.ExcludedHoles(), n_occ_alpha);
+  const Index skip_beta = std::min(Mmn_.beta.ExcludedHoles(), n_occ_beta);
+  const Index nalpha = (n_unocc_alpha > 0) ? n_occ_alpha - skip_alpha : 0;
+  const Index nbeta = (n_unocc_beta > 0) ? n_occ_beta - skip_beta : 0;
   OptionalTiming timing(timings_, "screening: epsilon (RPA)");
 
   auto spin_of = [&](Index block, Index& m) {
     if (block < nalpha) {
-      m = block;
+      m = block + skip_alpha;
       return false;
     }
-    m = block - nalpha;
+    m = block - nalpha + skip_beta;
     return true;
   };
 
@@ -232,6 +236,11 @@ Eigen::MatrixXd RPA_UKS::calculate_epsilon(double frequency) const {
       });
   // epsilon = 1 - v chi0: the identity on the auxiliary-space diagonal
   result.diagonal().array() += 1.0;
+  // a response outside the stored integrals (stream_rpa), both spins
+  // together, attached to the alpha integrals
+  if (Mmn_.alpha.HasAdditionalResponse()) {
+    result += Mmn_.alpha.AdditionalResponse(imag, frequency);
+  }
   return result;
 }
 
@@ -242,6 +251,11 @@ template Eigen::MatrixXd RPA_UKS::calculate_epsilon<false>(
 
 Eigen::MatrixXd RPA_UKS::calculate_epsilon_r(
     std::complex<double> frequency) const {
+  if (Mmn_.alpha.HasAdditionalResponse()) {
+    throw std::runtime_error(
+        "RPA_UKS: an additional response (stream_rpa) is only available at "
+        "the plasmon-pole fitting points, not for complex frequencies.");
+  }
   // Real part at complex frequency z = w + i*gamma: terms of
   // Re[1 / (w + i*gamma - Delta_e)] and its partner at -Delta_e.
   const double sigma_1 = std::pow(frequency.imag() + eta_, 2);
@@ -268,6 +282,11 @@ Eigen::MatrixXd RPA_UKS::calculate_epsilon_r(
 const RPA_UKS::rpa_eigensolution& RPA_UKS::Diagonalize_H2p() const {
   if (h2p_cached_) {
     return h2p_solution_cache_;
+  }
+  if (Mmn_.alpha.ExcludedHoles() > 0 || Mmn_.beta.ExcludedHoles() > 0) {
+    throw std::runtime_error(
+        "RPA_UKS: the two-particle Hamiltonian needs the integrals of all "
+        "occupied levels (not available with stream_rpa).");
   }
   // AmB contains the bare particle-hole energy differences and is diagonal in
   // the particle-hole basis.
