@@ -28,6 +28,7 @@
 #include "tools/dftgwbse.h"
 #include "tools/diabatization.h"
 #include "tools/excitoncoupling.h"
+#include "tools/excitondipoles.h"
 #include "tools/gencube.h"
 #include "tools/latticegen.h"
 #include "tools/log2mps.h"
@@ -64,6 +65,7 @@ void QMToolFactory::RegisterAll() {
   this->Register<PodCouplingTool>("podcoupling");
   this->Register<Orb2Fchk>("orb2fchk");
   this->Register<Orb2Diabat>("orb2diabat");
+  this->Register<ExcitonDipoles>("excitondipoles");
   this->Register<LatticeGen>("latticegen");
   this->Register<NetworkGen>("networkgen");
   this->Register<NetworkFit>("networkfit");

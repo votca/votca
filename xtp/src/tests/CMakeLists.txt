@@ -346,6 +346,47 @@ if(RUN_XTP_INTEGRATIONTESTS)
     message(STATUS "Skipping XML comparison test for integration_Run_xtp_parallel_qmmm_screened (votca_compare_xml not found)")
   endif()
 
+  # xtp_parallel -e qmmm, embedded UKS GW-BSE: the methane cation
+  # (dftpackage charge 1, spin 2) as the open-shell reference of an xu1
+  # state, otherwise as qmmm_screened. The QM/MM loop converges the ion's
+  # ground state; one screened UKS GW-BSE run on top.
+  set(RUNPATH ${CMAKE_CURRENT_BINARY_DIR}/Run_xtp_parallel_qmmm_screened_xu)
+  file(MAKE_DIRECTORY ${RUNPATH})
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/system.xml ${RUNPATH}/system.xml)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/state_einternal.hdf5 ${RUNPATH}/state.hdf5)
+  add_test(NAME integration_Setup_xtp_parallel_qmmm_screened_xu_jobs COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/qmmm_screened_xu.jobs ${RUNPATH}/qmmm_screened_xu.jobs)
+  set_tests_properties(integration_Setup_xtp_parallel_qmmm_screened_xu_jobs PROPERTIES FIXTURES_SETUP qmmm_screened_xu_jobs)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/qmmm_screened_xu.xml ${RUNPATH}/qmmm_screened_xu.xml)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MD_FILES ${RUNPATH}/MD_FILES)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/QC_FILES ${RUNPATH}/QC_FILES)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MP_FILES ${RUNPATH}/MP_FILES)
+  add_test(NAME integration_Run_xtp_parallel_qmmm_screened_xu COMMAND xtp_parallel -e qmmm -o qmmm_screened_xu.xml -f state.hdf5 -x 1 -t 1 -j run WORKING_DIRECTORY ${RUNPATH})
+  set_tests_properties(integration_Run_xtp_parallel_qmmm_screened_xu PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_REQUIRED qmmm_screened_xu_jobs TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
+  if(HAS_XML_COMPARE)
+    add_test(NAME integration_Compare_xtp_parallel_qmmm_screened_xu_output COMMAND ${Python_EXECUTABLE} $<TARGET_FILE:VOTCA::votca_compare_xml> ${REFPATH}/qmmm_screened_xu_run.jobs ${RUNPATH}/qmmm_screened_xu.jobs --ignore-tag Compute_Time --ignore-tag host --ignore-tag time --atol 1e-5 --rtol 1e-6 --tag-tol E_total:1e-6:2e-3 --tag-tol E_tot:1e-6:2e-3 --tag-tol E_ground:1e-6:2e-3 --tag-tol xu:1e-6:2e-3 WORKING_DIRECTORY ${RUNPATH})
+    set_tests_properties(integration_Compare_xtp_parallel_qmmm_screened_xu_output PROPERTIES DEPENDS integration_Run_xtp_parallel_qmmm_screened_xu)
+  endif()
+
+  # The same environment for QP levels of one spin of the methane cation:
+  # pqpa4 (alpha HOMO: ionization energy of the ion) and pqpb4 (beta LUMO:
+  # minus its electron affinity), reported as screened site energy qp.
+  set(RUNPATH ${CMAKE_CURRENT_BINARY_DIR}/Run_xtp_parallel_qmmm_screened_ionqp)
+  file(MAKE_DIRECTORY ${RUNPATH})
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/system.xml ${RUNPATH}/system.xml)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/state_einternal.hdf5 ${RUNPATH}/state.hdf5)
+  add_test(NAME integration_Setup_xtp_parallel_qmmm_screened_ionqp_jobs COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/qmmm_screened_ionqp.jobs ${RUNPATH}/qmmm_screened_ionqp.jobs)
+  set_tests_properties(integration_Setup_xtp_parallel_qmmm_screened_ionqp_jobs PROPERTIES FIXTURES_SETUP qmmm_screened_ionqp_jobs)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/qmmm_screened_ionqp.xml ${RUNPATH}/qmmm_screened_ionqp.xml)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MD_FILES ${RUNPATH}/MD_FILES)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/QC_FILES ${RUNPATH}/QC_FILES)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MP_FILES ${RUNPATH}/MP_FILES)
+  add_test(NAME integration_Run_xtp_parallel_qmmm_screened_ionqp COMMAND xtp_parallel -e qmmm -o qmmm_screened_ionqp.xml -f state.hdf5 -x 1 -t 1 -j run WORKING_DIRECTORY ${RUNPATH})
+  set_tests_properties(integration_Run_xtp_parallel_qmmm_screened_ionqp PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_REQUIRED qmmm_screened_ionqp_jobs TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
+  if(HAS_XML_COMPARE)
+    add_test(NAME integration_Compare_xtp_parallel_qmmm_screened_ionqp_output COMMAND ${Python_EXECUTABLE} $<TARGET_FILE:VOTCA::votca_compare_xml> ${REFPATH}/qmmm_screened_ionqp_run.jobs ${RUNPATH}/qmmm_screened_ionqp.jobs --ignore-tag Compute_Time --ignore-tag host --ignore-tag time --atol 1e-5 --rtol 1e-6 --tag-tol E_total:1e-6:2e-3 --tag-tol E_tot:1e-6:2e-3 --tag-tol E_ground:1e-6:2e-3 --tag-tol qp:1e-6:2e-3 WORKING_DIRECTORY ${RUNPATH})
+    set_tests_properties(integration_Compare_xtp_parallel_qmmm_screened_ionqp_output PROPERTIES DEPENDS integration_Run_xtp_parallel_qmmm_screened_ionqp)
+  endif()
+
   # xtp_parallel -e qmmm, iterative embedded GW-BSE (S1 of methane against
   # two Thole regions) with qmregion.relaxed_density: the polar regions see
   # the relaxed S1 density (orbital and G0W0-correction response) instead
@@ -367,6 +408,51 @@ if(RUN_XTP_INTEGRATIONTESTS)
     set_tests_properties(integration_Compare_xtp_parallel_qmmm_relaxed_output PROPERTIES DEPENDS integration_Run_xtp_parallel_qmmm_relaxed)
   else()
     message(STATUS "Skipping XML comparison test for integration_Run_xtp_parallel_qmmm_relaxed (votca_compare_xml not found)")
+  endif()
+
+  # The same for the methane cation (charge 1, spin 2) in state xu1: the
+  # polar regions see the relaxed UKS exciton density (UKS Z-vector and
+  # response of the evGW corrections).
+  set(RUNPATH ${CMAKE_CURRENT_BINARY_DIR}/Run_xtp_parallel_qmmm_relaxed_xu)
+  file(MAKE_DIRECTORY ${RUNPATH})
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/system.xml ${RUNPATH}/system.xml)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/state_einternal.hdf5 ${RUNPATH}/state.hdf5)
+  add_test(NAME integration_Setup_xtp_parallel_qmmm_relaxed_xu_jobs COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/qmmm_relaxed_xu.jobs ${RUNPATH}/qmmm_relaxed_xu.jobs)
+  set_tests_properties(integration_Setup_xtp_parallel_qmmm_relaxed_xu_jobs PROPERTIES FIXTURES_SETUP qmmm_relaxed_xu_jobs)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/qmmm_relaxed_xu.xml ${RUNPATH}/qmmm_relaxed_xu.xml)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MD_FILES ${RUNPATH}/MD_FILES)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/QC_FILES ${RUNPATH}/QC_FILES)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MP_FILES ${RUNPATH}/MP_FILES)
+  add_test(NAME integration_Run_xtp_parallel_qmmm_relaxed_xu COMMAND xtp_parallel -e qmmm -o qmmm_relaxed_xu.xml -f state.hdf5 -x 1 -t 1 -j run WORKING_DIRECTORY ${RUNPATH})
+  set_tests_properties(integration_Run_xtp_parallel_qmmm_relaxed_xu PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_REQUIRED qmmm_relaxed_xu_jobs TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
+  if(HAS_XML_COMPARE)
+    add_test(NAME integration_Compare_xtp_parallel_qmmm_relaxed_xu_output COMMAND ${Python_EXECUTABLE} $<TARGET_FILE:VOTCA::votca_compare_xml> ${REFPATH}/qmmm_relaxed_xu_run.jobs ${RUNPATH}/qmmm_relaxed_xu.jobs --ignore-tag Compute_Time --ignore-tag host --ignore-tag time --atol 1e-5 --rtol 1e-6 --tag-tol E_total:1e-6:2e-3 --tag-tol E_tot:1e-6:2e-3 --tag-tol E_polar:1e-6:2e-3 --tag-tol E_static:1e-6:2e-3 WORKING_DIRECTORY ${RUNPATH})
+    set_tests_properties(integration_Compare_xtp_parallel_qmmm_relaxed_xu_output PROPERTIES DEPENDS integration_Run_xtp_parallel_qmmm_relaxed_xu)
+  else()
+    message(STATUS "Skipping XML comparison test for integration_Run_xtp_parallel_qmmm_relaxed_xu (votca_compare_xml not found)")
+  endif()
+
+  # The methane cation in the QP state pqpa4 (alpha HOMO removed: the
+  # dication): the polar regions see the relaxed density of the ion state
+  # (UKS Z-vector and response of the G0W0 corrections). One job only, the
+  # beta levels go through the same code (qmmm_screened_ionqp has both).
+  set(RUNPATH ${CMAKE_CURRENT_BINARY_DIR}/Run_xtp_parallel_qmmm_relaxed_ionqp)
+  file(MAKE_DIRECTORY ${RUNPATH})
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/system.xml ${RUNPATH}/system.xml)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/state_einternal.hdf5 ${RUNPATH}/state.hdf5)
+  add_test(NAME integration_Setup_xtp_parallel_qmmm_relaxed_ionqp_jobs COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/qmmm_relaxed_ionqp.jobs ${RUNPATH}/qmmm_relaxed_ionqp.jobs)
+  set_tests_properties(integration_Setup_xtp_parallel_qmmm_relaxed_ionqp_jobs PROPERTIES FIXTURES_SETUP qmmm_relaxed_ionqp_jobs)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/qmmm_relaxed_ionqp.xml ${RUNPATH}/qmmm_relaxed_ionqp.xml)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MD_FILES ${RUNPATH}/MD_FILES)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/QC_FILES ${RUNPATH}/QC_FILES)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MP_FILES ${RUNPATH}/MP_FILES)
+  add_test(NAME integration_Run_xtp_parallel_qmmm_relaxed_ionqp COMMAND xtp_parallel -e qmmm -o qmmm_relaxed_ionqp.xml -f state.hdf5 -x 1 -t 1 -j run WORKING_DIRECTORY ${RUNPATH})
+  set_tests_properties(integration_Run_xtp_parallel_qmmm_relaxed_ionqp PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_REQUIRED qmmm_relaxed_ionqp_jobs TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
+  if(HAS_XML_COMPARE)
+    add_test(NAME integration_Compare_xtp_parallel_qmmm_relaxed_ionqp_output COMMAND ${Python_EXECUTABLE} $<TARGET_FILE:VOTCA::votca_compare_xml> ${REFPATH}/qmmm_relaxed_ionqp_run.jobs ${RUNPATH}/qmmm_relaxed_ionqp.jobs --ignore-tag Compute_Time --ignore-tag host --ignore-tag time --atol 1e-5 --rtol 1e-6 --tag-tol E_total:1e-6:2e-3 --tag-tol E_tot:1e-6:2e-3 --tag-tol E_polar:1e-6:2e-3 --tag-tol E_static:1e-6:2e-3 WORKING_DIRECTORY ${RUNPATH})
+    set_tests_properties(integration_Compare_xtp_parallel_qmmm_relaxed_ionqp_output PROPERTIES DEPENDS integration_Run_xtp_parallel_qmmm_relaxed_ionqp)
+  else()
+    message(STATUS "Skipping XML comparison test for integration_Run_xtp_parallel_qmmm_relaxed_ionqp (votca_compare_xml not found)")
   endif()
 
   # xtp_parallel -e qmmm (MM only) -j read
@@ -548,11 +634,11 @@ if(RUN_XTP_INTEGRATIONTESTS)
     message(STATUS "Skipping the checks of integration_Run_xtp_tools_dftgwbse_pbe_* (h5py not found)")
   endif()
 
-  # xtp_tools -e dftgwbse with stream_rpa (G0W0 and evGW): same QP and
-  # singlet energies as with all integrals stored (formaldehyde + 2 waters,
-  # windows of +-4 eV)
+  # xtp_tools -e dftgwbse with stream_rpa (G0W0, evGW and UKS evGW of the
+  # cation): same QP and singlet (UKS: exciton) energies as with all
+  # integrals stored (formaldehyde + 2 waters, windows of +-4 eV)
   set(REFPATH ${CMAKE_CURRENT_SOURCE_DIR}/DataFiles/xtp_tools_integration_tests)
-  foreach(stream_case stream stream_ref stream_evgw stream_evgw_ref)
+  foreach(stream_case stream stream_ref stream_evgw stream_evgw_ref stream_uks stream_uks_ref)
     set(RUNPATH ${CMAKE_CURRENT_BINARY_DIR}/Run_xtp_tools_dftgwbse_${stream_case})
     file(MAKE_DIRECTORY ${RUNPATH})
     execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/formaldehyde_water.xyz ${RUNPATH}/molecule_${stream_case}.xyz)
@@ -569,6 +655,10 @@ if(RUN_XTP_INTEGRATIONTESTS)
       ${CMAKE_CURRENT_BINARY_DIR}/Run_xtp_tools_dftgwbse_stream_evgw/molecule_stream_evgw.orb
       --same ${CMAKE_CURRENT_BINARY_DIR}/Run_xtp_tools_dftgwbse_stream_evgw_ref/molecule_stream_evgw_ref.orb --atol 1e-8)
     set_tests_properties(integration_Check_xtp_tools_dftgwbse_stream_evgw PROPERTIES DEPENDS "integration_Run_xtp_tools_dftgwbse_stream_evgw;integration_Run_xtp_tools_dftgwbse_stream_evgw_ref")
+    add_test(NAME integration_Check_xtp_tools_dftgwbse_stream_uks COMMAND ${Python_EXECUTABLE} ${REFPATH}/check_pbe_inactive.py
+      ${CMAKE_CURRENT_BINARY_DIR}/Run_xtp_tools_dftgwbse_stream_uks/molecule_stream_uks.orb
+      --same ${CMAKE_CURRENT_BINARY_DIR}/Run_xtp_tools_dftgwbse_stream_uks_ref/molecule_stream_uks_ref.orb --atol 1e-8)
+    set_tests_properties(integration_Check_xtp_tools_dftgwbse_stream_uks PROPERTIES DEPENDS "integration_Run_xtp_tools_dftgwbse_stream_uks;integration_Run_xtp_tools_dftgwbse_stream_uks_ref")
   endif()
 
   # xtp_tools -e dftgwbse cation water TDA
@@ -587,6 +677,30 @@ if(RUN_XTP_INTEGRATIONTESTS)
     message(STATUS "Skipping HDF5 comparison test for integration_Run_xtp_tools_dftgwbse_cation_tda (votca_compare_hdf5 not found)")
   endif()
 
+
+  # xtp_tools -e dftgwbse cation water with UKS QSGW (ppm, G0W0 seed) and
+  # full BSE, then a BSE-only rerun from a copy of its orb file: stored QSGW
+  # orbitals (unitary), QP and exciton energies against reference values,
+  # and identical excitons from the rerun
+  set(REFPATH ${CMAKE_CURRENT_SOURCE_DIR}/DataFiles/xtp_tools_integration_tests)
+  set(RUNPATH ${CMAKE_CURRENT_BINARY_DIR}/Run_xtp_tools_dftgwbse_cation_qsgw)
+  file(MAKE_DIRECTORY ${RUNPATH})
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/molecule.xyz ${RUNPATH}/molecule_cation_qsgw.xyz)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/molecule.xyz ${RUNPATH}/molecule_cation_qsgw_bse.xyz)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/dftgwbse_cation_qsgw.xml ${RUNPATH}/dftgwbse_cation_qsgw.xml)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/dftgwbse_cation_qsgw_bse.xml ${RUNPATH}/dftgwbse_cation_qsgw_bse.xml)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/3-21G.xml ${RUNPATH}/3-21G.xml)
+  add_test(NAME integration_Run_xtp_tools_dftgwbse_cation_qsgw COMMAND xtp_tools -e dftgwbse -o dftgwbse_cation_qsgw.xml WORKING_DIRECTORY ${RUNPATH})
+  set_tests_properties(integration_Run_xtp_tools_dftgwbse_cation_qsgw PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}")
+  add_test(NAME integration_Copy_xtp_tools_dftgwbse_cation_qsgw_orb COMMAND ${CMAKE_COMMAND} -E copy molecule_cation_qsgw.orb molecule_cation_qsgw_bse.orb WORKING_DIRECTORY ${RUNPATH})
+  set_tests_properties(integration_Copy_xtp_tools_dftgwbse_cation_qsgw_orb PROPERTIES DEPENDS integration_Run_xtp_tools_dftgwbse_cation_qsgw)
+  add_test(NAME integration_Run_xtp_tools_dftgwbse_cation_qsgw_bse COMMAND xtp_tools -e dftgwbse -o dftgwbse_cation_qsgw_bse.xml WORKING_DIRECTORY ${RUNPATH})
+  set_tests_properties(integration_Run_xtp_tools_dftgwbse_cation_qsgw_bse PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" DEPENDS integration_Copy_xtp_tools_dftgwbse_cation_qsgw_orb)
+  if(HAS_HDF5_COMPARE)
+    add_test(NAME integration_Check_xtp_tools_dftgwbse_cation_qsgw COMMAND ${Python_EXECUTABLE} ${REFPATH}/check_qsgw_uks.py
+      ${RUNPATH}/molecule_cation_qsgw.orb ${RUNPATH}/molecule_cation_qsgw_bse.orb)
+    set_tests_properties(integration_Check_xtp_tools_dftgwbse_cation_qsgw PROPERTIES DEPENDS "integration_Run_xtp_tools_dftgwbse_cation_qsgw;integration_Run_xtp_tools_dftgwbse_cation_qsgw_bse")
+  endif()
 
   # xtp_tools -e dftgwbse cation water
   set(RUNPATH ${CMAKE_CURRENT_BINARY_DIR}/Run_xtp_tools_dftgwbse_cation)
@@ -883,8 +997,16 @@ set(XTP_HEAVY_TESTS
   unit_test_bsegradient
   integration_Run_xtp_parallel_qmmm_screened
   integration_Compare_xtp_parallel_qmmm_screened_output
+  integration_Run_xtp_parallel_qmmm_screened_xu
+  integration_Compare_xtp_parallel_qmmm_screened_xu_output
+  integration_Run_xtp_parallel_qmmm_screened_ionqp
+  integration_Compare_xtp_parallel_qmmm_screened_ionqp_output
   integration_Run_xtp_parallel_qmmm_relaxed
   integration_Compare_xtp_parallel_qmmm_relaxed_output
+  integration_Run_xtp_parallel_qmmm_relaxed_xu
+  integration_Compare_xtp_parallel_qmmm_relaxed_xu_output
+  integration_Run_xtp_parallel_qmmm_relaxed_ionqp
+  integration_Compare_xtp_parallel_qmmm_relaxed_ionqp_output
   integration_Run_xtp_parallel_eqm_run
   integration_Compare_xtp_parallel_eqm_run_output
   integration_Compare_xtp_parallel_eqm_run_output2

@@ -12,12 +12,12 @@
     </io_jobfile>
     <regions list="" help="Definitions of all regions inside qmmmm" default="REQUIRED">
       <qmregion default="OPTIONAL" link="region.xml" help="qmregion with dft and optionally gwbse">
-        <state help="initial state to track or ground state for dftcalculations" default="n" />
+        <state help="initial state to track or ground state for dftcalculations; xuN (exciton of an open-shell reference) takes the charge and multiplicity of the QM region from dftpackage.charge and dftpackage.spin; without environment_screening it needs its relaxed density (relaxed_density auto or true; UKS Z-vector and, for ppm G0W0/evGW, the response of the QP corrections). pqpaN/pqpbN/dqpaN/dqpbN: QP level N (absolute MO index) of the alpha/beta spin of such a reference; with environment_screening, or (pqpaN, pqpbN) with their relaxed density as xuN" default="n" />
         <gwbse link="gwbse.xml" default="OPTIONAL" />
         <dftpackage link="dftpackage.xml"/>
         <localize link="localize.xml"/>
         <statetracker link="statetracker.xml" default="OPTIONAL" />
-        <relaxed_density help="polarize the polar regions with the relaxed density of the tracked state (orbital relaxation and, for G0W0/evGW with sigma_integrator ppm or exact, the response of the QP corrections; DFTEngine::RelaxedDensityMatrix) instead of the unrelaxed one; for BSE singlets/triplets and perturbative QP levels, xtp DFT package with an auxiliary basis, closed shell, no environment_screening or DFT-in-DFT" default="false" choices="bool" />
+        <relaxed_density help="density of the tracked state that polarizes the polar regions in the iterative scheme. auto: the relaxed one (orbital relaxation and, for G0W0/evGW with sigma_integrator ppm or exact, the response of the QP corrections; DFTEngine::RelaxedDensityMatrix) where available -- BSE singlets/triplets, perturbative QP levels, UKS excitons (xuN) and QP levels of one spin (pqpaN, pqpbN), xtp DFT package with an auxiliary basis, no ECP, no DFT-in-DFT, no QSGW, bse.use_Hqp_offdiag false -- and the unrelaxed one otherwise (logged); true: the relaxed one or an error; false: the unrelaxed one. Not used with environment_screening (true is an error there)" default="auto" choices="auto,true,false" />
         <!-- Embedded GW-BSE after Li, D'Avino, Duchemin, Beljonne, Blase,
              Phys. Rev. B (2018), arXiv:1801.01755, and Amblard, Blase, Duchemin, JCP 160,
              154104 (2024). The QM/MM loop converges the ground state; the

@@ -1,5 +1,5 @@
 <gwbse help="options excited state calculations via GWBSE">
-  <tasks help="tasks to do" default="all" choices="[gw,singlets,triplets,excitons,exciton_uks,all]" />
+  <tasks help="tasks to do: all (GW + BSE), gw, and the BSE on the QP data of an earlier GW run (from the .orb if gw is not given): singlets, triplets (closed shell) or exciton_uks / excitons (open shell)" default="all" choices="[gw,singlets,triplets,excitons,exciton_uks,all]" />
   <ranges help="default: all levels in RPA, 1:2*HOMO in QP and all in BSE; other options: factor,explicit" default="default" choices="default,factor,explicit,full" />
   <rpamax help="only needed, if ranges is factor or explicit, number of levels in rpa" default="" />
   <qpmin help="only needed, if ranges is factor or explicit, lowest MO to be used in GW" default="" />
@@ -14,7 +14,7 @@
   <inactive_screening help="projection-based embedding (dft_in_dft) only: let the inactive region screen W. Its response enters the plasmon-pole model (sigma_integrator ppm) or, fitted by poles at the same two frequencies, the RPA of exact and cda Sigma; the BSE uses it statically. Works together with a polarizable environment. exact: full minus active response (W of the full calculation at the fitting frequencies); block: response of the semicanonical inactive orbitals alone (misses the active-inactive Fock coupling; cheaper, allows inactive_screening_radius); none: the inactive region does not screen. Not for QSGW, UKS or dynamical BSE screening" default="none" choices="none,block,exact" />
   <inactive_screening_complete_g help="with inactive_screening: the inactive occupied orbitals also enter G (Sigma_x, Sigma_c) and Vxc is taken from the full density, so that W and G are both those of the full system; GW and BSE windows stay in the active region. Needed when the cut goes through a conjugated system" default="false" choices="bool" />
   <inactive_screening_memory help="three-center integrals held at once while building the inactive-region response (occupied orbitals are streamed in chunks of this size; each chunk recomputes the AO integrals). 0: what the --memory budget leaves after the stored integrals, at least 1 GB (4 GB without --memory)" unit="GB" default="0" choices="float+" />
-  <stream_rpa help="Do not store the three-center integrals of the occupied levels below the QP and BSE windows: their part of the RPA response is built in chunks (size from --memory) and not kept. Saves memory roughly in proportion to the number of such levels; costs one more pass over the AO integrals per chunk, for GW and again for the BSE. G0W0 and evGW (one stream per screening build) with sigma_integrator ppm" default="false" choices="bool" />
+  <stream_rpa help="Do not store the three-center integrals of the occupied levels below the QP and BSE windows: their part of the RPA response is built in chunks (size from --memory) and not kept. Saves memory roughly in proportion to the number of such levels; costs one more pass over the AO integrals per chunk, for GW and again for the BSE. G0W0 and evGW (one stream per screening build) with sigma_integrator ppm, RKS and UKS; not with dynamical BSE screening (bse.dyn_screen_max_iter > 0)" default="false" choices="bool" />
   <inactive_screening_radius help="inactive_screening block: only inactive LMOs whose centroid lies within this distance of an active LMO's centroid enter the response (semicanonical among themselves); 0: all. Needs the localize step" unit="Angstrom" default="0" choices="float+" />
   <inactive_screening_virtual_cutoff help="inactive_screening: only virtual levels up to this energy above the LUMO enter the inactive response (both terms in exact mode); 0: all" unit="eV" default="0" choices="float+" />
   <auxbasisset help="Auxiliary basis set for RI, only used if DFT has no auxiliary set" default="OPTIONAL" />
@@ -71,7 +71,7 @@
       <spacing help="spacing of points units" default="1e-2" unit="Hartree" choices="float+" />
       <filename help="File with the sigma plot data" default="QPenergies_sigma.dat" />
     </sigma_plot>
-    <sigma_dump help="Write self-energy and screening data (static parts, Sigma_c and derivatives and Z at the QP solution, pole spectrum and imaginary-axis Sigma_c per level, W_c in modes and in the plasmon-pole frame) to a separate HDF5 file; RKS, ppm and exact, G0W0 and evGW" default="OPTIONAL">
+    <sigma_dump help="Write self-energy and screening data (static parts, Sigma_c and derivatives and Z at the QP solution, pole spectrum and imaginary-axis Sigma_c per level, W_c in modes and in the plasmon-pole frame) to a separate HDF5 file; ppm and exact, G0W0 and evGW. UKS writes /sigma_alpha and /sigma_beta in place of /sigma (no /sigma_reac) and both spin channels' modes in /screening" default="OPTIONAL">
       <filename help="HDF5 output file" default="sigma_dump.h5" />
       <levels_emax help="pole spectra and imaginary-axis Sigma_c only for levels up to this energy above the DFT LUMO; 0 = all QP levels" unit="eV" default="20" choices="float+" />
       <imag_points help="number of Gauss-Legendre points on the imaginary axis" default="24" choices="int+" />
@@ -97,6 +97,7 @@
     </davidson>
     <use_Hqp_offdiag help="Using symmetrized off-diagonal elements of QP Hamiltonian in BSE" default="false" choices="bool" />
     <print_weight help="print exciton WF composition weight larger than minimum" default="0.5" choices="float+" />
+    <exciton_dipoles help="dipoles between the lowest N singlets and N triplets (UKS: N excitons): state-to-state transition dipoles and oscillator strengths for excited-state absorption, and the unrelaxed dipole change of each state; printed and added to the output summary; 0 = off" default="0" choices="int+" />
 
     <fragments help="fragment definitions for bse analysis" default="OPTIONAL" list="">
       <fragment>

@@ -65,6 +65,18 @@ std::string QMStateType::ToString() const {
     case QMStateType::ExcitonUKS:
       identifier = "XU";
       break;
+    case QMStateType::PQPstateAlpha:
+      identifier = "pqpa";
+      break;
+    case QMStateType::PQPstateBeta:
+      identifier = "pqpb";
+      break;
+    case QMStateType::DQPstateAlpha:
+      identifier = "dqpa";
+      break;
+    case QMStateType::DQPstateBeta:
+      identifier = "dqpb";
+      break;
   }
   return identifier;
 }
@@ -102,6 +114,18 @@ std::string QMStateType::ToLongString() const {
     case QMStateType::ExcitonUKS:
       identifier = "uks-exciton";
       break;
+    case QMStateType::PQPstateAlpha:
+      identifier = "pert-qparticle-alpha";
+      break;
+    case QMStateType::PQPstateBeta:
+      identifier = "pert-qparticle-beta";
+      break;
+    case QMStateType::DQPstateAlpha:
+      identifier = "diag-qparticle-alpha";
+      break;
+    case QMStateType::DQPstateBeta:
+      identifier = "diag-qparticle-beta";
+      break;
   }
   return identifier;
 }
@@ -130,6 +154,14 @@ void QMStateType::FromString(const std::string& statetypestring) {
   } else if (lower == "xu" || lower == "uks-exciton" ||
              lower == "exciton_uks") {
     type_ = QMStateType::ExcitonUKS;
+  } else if (lower == "pqpa" || lower == "pert-qparticle-alpha") {
+    type_ = QMStateType::PQPstateAlpha;
+  } else if (lower == "pqpb" || lower == "pert-qparticle-beta") {
+    type_ = QMStateType::PQPstateBeta;
+  } else if (lower == "dqpa" || lower == "diag-qparticle-alpha") {
+    type_ = QMStateType::DQPstateAlpha;
+  } else if (lower == "dqpb" || lower == "diag-qparticle-beta") {
+    type_ = QMStateType::DQPstateBeta;
   } else {
     throw std::runtime_error("Statetype:" + statetypestring +
                              " not recognized");
@@ -138,7 +170,8 @@ void QMStateType::FromString(const std::string& statetypestring) {
 
 std::string QMState::ToLongString() const {
   Index index = index_;
-  if (type_ == QMStateType::Singlet || type_ == QMStateType::Triplet) {
+  // excitons are 1-based in strings, as DetermineIndex reads them
+  if (type_.isExciton()) {
     index++;
   } else if (type_ == QMStateType::Gstate || type_ == QMStateType::Electron ||
              type_ == QMStateType::Hole) {
@@ -154,7 +187,8 @@ std::string QMState::ToLongString() const {
 
 std::string QMState::ToString() const {
   Index index = index_;
-  if (type_ == QMStateType::Singlet || type_ == QMStateType::Triplet) {
+  // excitons are 1-based in strings, as DetermineIndex reads them
+  if (type_.isExciton()) {
     index++;
   } else if (type_ == QMStateType::Gstate || type_ == QMStateType::Electron ||
              type_ == QMStateType::Hole) {

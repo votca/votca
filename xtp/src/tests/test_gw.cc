@@ -1659,6 +1659,189 @@ BOOST_AUTO_TEST_CASE(evgw_uks_closed_shell_equals_rks) {
   libint2::finalize();
 }
 
+// A static environment for a closed shell: UKS with alpha = beta is the
+// RKS calculation with the same reaction field -- Sigma_reac per spin, the
+// dressing of both spin integrals and the QP energies (G0W0 and evGW; ppm
+// and exact).
+BOOST_AUTO_TEST_CASE(gw_uks_closed_shell_reaction_field_equals_rks) {
+  if (!libint2::initialized()) libint2::initialize();
+  for (const std::string integration : {"ppm", "exact"}) {
+    for (votca::Index iterations : {1, 100}) {
+      GW::options opt = MakeGWTestOptions();
+      opt.sigma_integration = integration;
+      opt.reset_3c = 0;
+      opt.gw_sc_max_iterations = iterations;
+      opt.gw_sc_limit = 1e-7;
+      opt.g_sc_limit = 1e-10;
+      opt.gw_mixing_order = 3;
+      opt.gw_mixing_alpha = 0.7;
+
+      GWTestSystem rks("mo_eigenvectors.mm", "vxc.mm");
+      const Eigen::MatrixXd R = SomeReactionField(rks.Mmn.auxsize());
+      GW gw(rks.log, rks.Mmn, rks.vxc, rks.mo_eigenvalues);
+      gw.configure(opt);
+      gw.setReactionField(R);
+      gw.CalculateGWPerturbation();
+      const Eigen::VectorXd e_rks = gw.getGWAResults();
+      const Eigen::MatrixXd sr_rks = gw.getSigmaReac();
+
+      // without the environment, to see that it does something
+      GWTestSystem plain("mo_eigenvectors.mm", "vxc.mm");
+      const Eigen::VectorXd e_plain = RunGWPerturbation(plain, opt);
+
+      GWTestSystem system("mo_eigenvectors.mm", "vxc.mm");
+      TCMatrix_gwbse_spin Mmn;
+      Mmn.alpha = system.Mmn;
+      Mmn.beta = system.Mmn;
+      GW_UKS uks(system.log, Mmn, system.vxc, system.vxc, system.mo_eigenvalues,
+                 system.mo_eigenvalues);
+      uks.configure(ToUKS(opt));
+      uks.setReactionField(R);
+      uks.CalculateGWPerturbation();
+      uks.CalculateHQP();
+      gw.CalculateHQP();
+
+      BOOST_TEST_MESSAGE("UKS env " << integration << " iterations "
+                                    << iterations << ": max |dE(env)| "
+                                    << (e_rks - e_plain).cwiseAbs().maxCoeff());
+      BOOST_CHECK_GT((e_rks - e_plain).cwiseAbs().maxCoeff(), 1e-4);
+      BOOST_CHECK(Mmn.alpha.Dressed() && Mmn.beta.Dressed());
+      BOOST_CHECK_SMALL(
+          (uks.getSigmaReacAlpha() - sr_rks).cwiseAbs().maxCoeff(), 1e-12);
+      BOOST_CHECK_SMALL((uks.getSigmaReacBeta() - sr_rks).cwiseAbs().maxCoeff(),
+                        1e-12);
+      const double tol = (iterations == 1) ? 1e-9 : 1e-6;
+      BOOST_CHECK_SMALL(
+          (uks.getGWAResultsAlpha() - e_rks).cwiseAbs().maxCoeff(), tol);
+      BOOST_CHECK_SMALL((uks.getGWAResultsBeta() - e_rks).cwiseAbs().maxCoeff(),
+                        tol);
+      BOOST_CHECK_SMALL((uks.getHQPAlpha() - gw.getHQP()).cwiseAbs().maxCoeff(),
+                        tol);
+      BOOST_CHECK_SMALL((uks.getHQPBeta() - gw.getHQP()).cwiseAbs().maxCoeff(),
+                        tol);
+    }
+  }
+  libint2::finalize();
+}
+
+// QSGW of a closed shell through the UKS path (alpha = beta) is RKS QSGW:
+// ppm and exact, Hartree update on and off, eta and SRG, and with an
+// environment (Sigma_reac and the screened Hartree update).
+BOOST_AUTO_TEST_CASE(qsgw_uks_closed_shell_equals_rks) {
+  if (!libint2::initialized()) libint2::initialize();
+  struct Case {
+    std::string integration;
+    bool hartree;
+    std::string regularization;
+    bool environment;
+    bool hybrid;  // ScaHFX 0.25 with a frozen-core exchange
+  };
+  const std::vector<Case> cases = {{"ppm", true, "eta", false, false},
+                                   {"ppm", false, "eta", false, false},
+                                   {"exact", true, "eta", false, false},
+                                   {"exact", true, "srg", false, false},
+                                   {"ppm", true, "eta", true, false},
+                                   {"exact", true, "eta", false, true}};
+  for (const Case& c : cases) {
+    GW::options opt = MakeGWTestOptions();
+    opt.sigma_integration = c.integration;
+    opt.do_qsgw = true;
+    // RKS and UKS agree only at the converged fixed point; unconverged runs
+    // end on different iterates (the hybrid case, 36 iterations with
+    // Anderson order 20 / alpha 0.2 here, did not converge in 60 on a CI
+    // runner). Anderson order 3 / alpha 0.7 converges all cases in 9-32
+    // iterations and stays robust for alpha 0.2-0.7.
+    opt.qsgw_max_iterations = 200;
+    opt.qsgw_sc_limit = 1e-7;
+    opt.gw_mixing_order = 3;
+    opt.gw_mixing_alpha = 0.7;
+    opt.qpmax = 13;
+    opt.qsgw_max_virt_correction = 0.35;
+    opt.qsgw_hartree_update = c.hartree;
+    opt.qsgw_regularization = c.regularization;
+    opt.gw_sc_max_iterations = 1;
+    const votca::Index nq = opt.qpmax - opt.qpmin + 1;
+    Eigen::MatrixXd X;  // stand-in for the frozen-core exchange
+    if (c.hybrid) {
+      opt.ScaHFX = 0.25;
+      std::srand(7);
+      X = 0.01 * Eigen::MatrixXd::Random(nq, nq);
+      X = 0.5 * (X + X.transpose()).eval();
+    }
+
+    GWTestSystem rks("mo_eigenvectors.mm", "vxc.mm");
+    const Eigen::MatrixXd vxc = rks.vxc.topLeftCorner(nq, nq);
+    Eigen::MatrixXd R;
+    if (c.environment) {
+      R = SomeReactionField(rks.Mmn.auxsize());
+    }
+    GW gw(rks.log, rks.Mmn, vxc, rks.mo_eigenvalues);
+    gw.configure(opt);
+    if (c.environment) {
+      gw.setReactionField(R);
+    }
+    if (c.hybrid) {
+      gw.setCoreExchange(X);
+    }
+    gw.CalculateGWPerturbation();
+    gw.CalculateQSGW();
+    const Eigen::VectorXd e_rks = gw.getGWAResults();
+    const Eigen::VectorXd seed_rks = gw.getQSGWSeedEnergies();
+
+    GWTestSystem system("mo_eigenvectors.mm", "vxc.mm");
+    TCMatrix_gwbse_spin Mmn;
+    Mmn.alpha = system.Mmn;
+    Mmn.beta = system.Mmn;
+    GW_UKS::options u = ToUKS(opt);
+    u.qpmax = opt.qpmax;
+    u.qsgw_max_iterations = opt.qsgw_max_iterations;
+    u.qsgw_sc_limit = opt.qsgw_sc_limit;
+    u.qsgw_max_virt_correction = opt.qsgw_max_virt_correction;
+    u.qsgw_hartree_update = opt.qsgw_hartree_update;
+    u.qsgw_hartree_screened = opt.qsgw_hartree_screened;
+    u.qsgw_regularization = opt.qsgw_regularization;
+    u.qsgw_srg_s = opt.qsgw_srg_s;
+    GW_UKS uks(system.log, Mmn, vxc, vxc, system.mo_eigenvalues,
+               system.mo_eigenvalues);
+    uks.configure(u);
+    if (c.environment) {
+      uks.setReactionField(R);
+    }
+    if (c.hybrid) {
+      uks.setCoreExchange(X, X);
+    }
+    uks.CalculateGWPerturbation();
+    uks.CalculateQSGW();
+    const Eigen::VectorXd ea = uks.getGWAResultsAlpha();
+    const Eigen::VectorXd eb = uks.getGWAResultsBeta();
+    BOOST_TEST_CONTEXT("case " << c.integration << " hartree " << c.hartree
+                               << " " << c.regularization << " env "
+                               << c.environment << " hybrid " << c.hybrid) {
+      BOOST_TEST_MESSAGE("UKS QSGW " << c.integration << " hartree "
+                                     << c.hartree << " " << c.regularization
+                                     << " env " << c.environment << " hybrid "
+                                     << c.hybrid << ": max |QSGW - seed| "
+                                     << (e_rks - seed_rks).cwiseAbs().maxCoeff()
+                                     << ", max |UKS - RKS| "
+                                     << (ea - e_rks).cwiseAbs().maxCoeff());
+      BOOST_REQUIRE_EQUAL(ea.size(), e_rks.size());
+      BOOST_CHECK_GT((e_rks - seed_rks).cwiseAbs().maxCoeff(), 1e-4);
+      BOOST_CHECK_SMALL((ea - e_rks).cwiseAbs().maxCoeff(), 1e-6);
+      BOOST_CHECK_SMALL((eb - e_rks).cwiseAbs().maxCoeff(), 1e-6);
+      for (const Eigen::MatrixXd* U :
+           {&uks.getQSGWRotationAlpha(), &uks.getQSGWRotationBeta()}) {
+        BOOST_CHECK_EQUAL(U->rows(), nq);
+        BOOST_CHECK_SMALL(
+            ((*U).transpose() * (*U) - Eigen::MatrixXd::Identity(nq, nq))
+                .cwiseAbs()
+                .maxCoeff(),
+            1e-10);
+      }
+    }
+  }
+  libint2::finalize();
+}
+
 // Batched UKS Sigma_c (as used by the QP scan through Prefetch) equals the
 // element-wise sums: in chunks too small for the Chebyshev split to 1e-13,
 // and single frequencies to 1e-10 (rounded differently near poles, see
@@ -1716,6 +1899,73 @@ BOOST_AUTO_TEST_CASE(sigma_uks_batched_equals_direct) {
         BOOST_CHECK_SMALL(cheb, 1e-13 * std::max(1.0, scale));
         BOOST_CHECK_SMALL(single, 1e-10 * std::max(1.0, scale));
       }
+    }
+  }
+  libint2::finalize();
+}
+
+// Blocked UKS Sigma_x and off-diagonal Sigma_c (PairContraction,
+// exact_pole_sums::OffDiagonal) equal the element-wise sums, for an open
+// shell (homo_alpha = 4, homo_beta = 3, beta virtuals shifted).
+BOOST_AUTO_TEST_CASE(sigma_uks_blocked_offdiagonal_equals_elements) {
+  if (!libint2::initialized()) libint2::initialize();
+  for (const std::string integration : {"ppm", "exact"}) {
+    GWTestSystem system("mo_eigenvectors.mm", "vxc.mm");
+    TCMatrix_gwbse_spin Mmn;
+    Mmn.alpha = system.Mmn;
+    Mmn.beta = system.Mmn;
+    Logger log;
+    RPA_UKS rpa(log, Mmn);
+    rpa.configure(4, 3, 0, 16);
+    // beta: level 4 empty; virtuals raised so that the RPA stays stable
+    Eigen::VectorXd eb = system.mo_eigenvalues;
+    eb.tail(eb.size() - 4).array() += 0.5;
+    rpa.setRPAInputEnergies(system.mo_eigenvalues, eb);
+    PPM ppm;
+    if (integration == "ppm") {
+      ppm.PPM_construct_parameters(rpa);
+    }
+    for (auto spin :
+         {TCMatrix::SpinChannel::Alpha, TCMatrix::SpinChannel::Beta}) {
+      std::unique_ptr<Sigma_base_UKS> sigma = SigmaFactory_UKS().Create(
+          integration, Mmn, rpa, TCMatrix::SpinChannel(spin));
+      if (integration == "ppm") {
+        dynamic_cast<Sigma_PPM_UKS&>(*sigma).SetSharedPPM(ppm);
+      }
+      Sigma_base_UKS::options opt;
+      opt.homo = (spin == TCMatrix::SpinChannel::Alpha) ? 4 : 3;
+      opt.qpmin = 1;
+      opt.qpmax = 14;
+      opt.rpamin = 0;
+      opt.rpamax = 16;
+      opt.eta = 1e-3;
+      sigma->configure(opt);
+      const TCMatrix_gwbse& M =
+          (spin == TCMatrix::SpinChannel::Alpha) ? Mmn.alpha : Mmn.beta;
+      // Sigma_x before the screening rotates the integrals
+      const Eigen::MatrixXd sx = sigma->CalcExchangeMatrix();
+      Eigen::MatrixXd sx_ref(14, 14);
+      for (votca::Index m = 0; m < 14; ++m) {
+        for (votca::Index n = 0; n < 14; ++n) {
+          sx_ref(m, n) = -(M[m + 1]
+                               .topRows(opt.homo + 1)
+                               .cwiseProduct(M[n + 1].topRows(opt.homo + 1)))
+                              .sum();
+        }
+      }
+      BOOST_CHECK_SMALL((sx - sx_ref).cwiseAbs().maxCoeff(), 1e-12);
+
+      sigma->PrepareScreening();
+      const Eigen::VectorXd w =
+          (spin == TCMatrix::SpinChannel::Alpha ? system.mo_eigenvalues : eb)
+              .segment(1, 14)
+              .array() +
+          0.05;
+      const Eigen::MatrixXd blocked = sigma->CalcCorrelationOffDiag(w);
+      const Eigen::MatrixXd elements =
+          sigma->Sigma_base_UKS::CalcCorrelationOffDiag(w);
+      BOOST_CHECK_GT(elements.cwiseAbs().maxCoeff(), 1e-4);
+      BOOST_CHECK_SMALL((blocked - elements).cwiseAbs().maxCoeff(), 1e-12);
     }
   }
   libint2::finalize();

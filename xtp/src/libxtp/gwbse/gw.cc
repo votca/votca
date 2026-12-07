@@ -35,6 +35,7 @@
 #include "votca/xtp/newton_rapson.h"
 #include "votca/xtp/rpa.h"
 #include "votca/xtp/screening_update.h"
+#include "votca/xtp/sigma_dump.h"
 #include "votca/xtp/sigmafactory.h"
 
 namespace votca {
@@ -1745,7 +1746,6 @@ void GW::DumpSigma(const sigma_dump_options& dopt, const std::string& gw_mode,
   // fixed reference of the imaginary axis: the DFT midgap, the same for all
   // GW flavours from one DFT calculation
   const double mu = 0.5 * (dft_energies_(homo) + e_lumo);
-  const double eta2 = opt_.eta * opt_.eta;
 
   // levels with spectra and imaginary-axis data: qpmin .. qpmin + nspec - 1
   Index nspec = qptotal_;
@@ -1757,119 +1757,26 @@ void GW::DumpSigma(const sigma_dump_options& dopt, const std::string& gw_mode,
     }
   }
 
-  // Gauss-Legendre nodes on (-1, 1) (Golub-Welsch), mapped to (0, inf):
-  // nu = s (1+x)/(1-x)
-  const Index nimag = dopt.imag_points;
-  Eigen::VectorXd nu = Eigen::VectorXd::Zero(nimag);
-  Eigen::VectorXd nu_weights = Eigen::VectorXd::Zero(nimag);
-  if (nimag > 0) {
-    Eigen::MatrixXd J = Eigen::MatrixXd::Zero(nimag, nimag);
-    for (Index k = 1; k < nimag; k++) {
-      const double kd = double(k);
-      J(k, k - 1) = J(k - 1, k) = kd / std::sqrt(4.0 * kd * kd - 1.0);
-    }
-    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(J);
-    for (Index k = 0; k < nimag; k++) {
-      const double x = es.eigenvalues()(k);
-      const double w = 2.0 * std::pow(es.eigenvectors()(0, k), 2);
-      nu(k) = dopt.imag_scale * (1.0 + x) / (1.0 - x);
-      nu_weights(k) = w * dopt.imag_scale * 2.0 / ((1.0 - x) * (1.0 - x));
-    }
-  }
-
-  const Index nbins = std::max<Index>(
-      1, Index(std::round((dopt.spectral_max - dopt.spectral_min) /
-                          dopt.spectral_binwidth)));
-  Eigen::VectorXd bin_edges(nbins + 1);
-  for (Index b = 0; b <= nbins; b++) {
-    bin_edges(b) = dopt.spectral_min + double(b) * dopt.spectral_binwidth;
-  }
-
-  Eigen::VectorXd sigma_check = Eigen::VectorXd::Zero(qptotal_);
-  Eigen::VectorXd dsigma = Eigen::VectorXd::Zero(qptotal_);
-  Eigen::VectorXd d2sigma = Eigen::VectorXd::Zero(qptotal_);
-  Eigen::VectorXd sigma_dft = Eigen::VectorXd::Zero(qptotal_);
-  Eigen::MatrixXf spectral = Eigen::MatrixXf::Zero(nspec, nbins);
-  Eigen::VectorXd weight_below = Eigen::VectorXd::Zero(nspec);
-  Eigen::VectorXd weight_above = Eigen::VectorXd::Zero(nspec);
-  Eigen::VectorXd weight_total = Eigen::VectorXd::Zero(nspec);
-  Eigen::VectorXd first_moment = Eigen::VectorXd::Zero(nspec);
-  Eigen::MatrixXd imag_re = Eigen::MatrixXd::Zero(nspec, nimag);
-  Eigen::MatrixXd imag_im = Eigen::MatrixXd::Zero(nspec, nimag);
-
-#pragma omp parallel for schedule(dynamic)
-  for (Index n = 0; n < qptotal_; n++) {
-    const Sigma_base::DiagPoleForm pf = sigma_->PoleForm(n);
-    const ExactPoles& poles = pf.poles;
-    const Index B = poles.nlevels();
-    const double eqp = qp_solution_(n);
-    const bool spec = (n < nspec);
-    double s_qp = 0.0, d2 = 0.0, wsum = 0.0, m1 = 0.0, below = 0.0, above = 0.0;
-    Eigen::VectorXd hist = Eigen::VectorXd::Zero(spec ? nbins : 0);
-    Eigen::ArrayXd re = Eigen::ArrayXd::Zero(spec ? nimag : 0);
-    Eigen::ArrayXd im = Eigen::ArrayXd::Zero(spec ? nimag : 0);
-    // work arrays of the level, allocated once: per-mode temporaries were
-    // 29 allocations per mode and level, which serialise the threads in
-    // malloc on macOS
-    Eigen::ArrayXd z(B), a(B), x(B), x2(B), den(B), xm(B), xm2(B), ad(B);
-    for (Index s = 0; s < poles.nmodes(); ++s) {
-      const double c =
-          pf.prefactor * (pf.mode_factors ? pf.mode_factors[s] : 1.0);
-      if (c == 0.0) {
-        continue;
-      }
-      const double omega = poles.omegas(s);
-      const double* r = pf.residues + B * s;
-      for (Index m = 0; m < B; ++m) {
-        z(m) = poles.energies(m) + ((m < poles.n_occ) ? -omega : omega);
-        a(m) = c * r[m] * r[m];
-      }
-      // real axis at the QP solution, same broadening as the QP solver
-      x = eqp - z;
-      x2 = x.square();
-      den = x2 + eta2;
-      s_qp += (a * x / den).sum();
-      d2 += (a * 2.0 * x * (x2 - 3.0 * eta2) / (den.square() * den)).sum();
-      if (!spec) {
-        continue;
-      }
-      wsum += a.sum();
-      m1 += (a * z).sum();
-      for (Index m = 0; m < B; ++m) {
-        const double b =
-            std::floor((z(m) - dopt.spectral_min) / dopt.spectral_binwidth);
-        if (b < 0) {
-          below += a(m);
-        } else if (b >= double(nbins)) {
-          above += a(m);
-        } else {
-          hist(Index(b)) += a(m);
-        }
-      }
-      // imaginary axis mu + i nu: sum_p a_p / (mu + i nu - z_p)
-      xm = mu - z;
-      xm2 = xm.square();
-      for (Index k = 0; k < nimag; k++) {
-        ad = a / (xm2 + nu(k) * nu(k));
-        re(k) += (ad * xm).sum();
-        im(k) -= nu(k) * ad.sum();
-      }
-    }
-    sigma_check(n) = s_qp;
-    d2sigma(n) = d2;
-    dsigma(n) = sigma_->CalcCorrelationDiagElementDerivative(n, eqp);
-    sigma_dft(n) =
-        sigma_->CalcCorrelationDiagElement(n, dft_energies_(opt_.qpmin + n));
-    if (spec) {
-      spectral.row(n) = hist.transpose().cast<float>();
-      weight_below(n) = below;
-      weight_above(n) = above;
-      weight_total(n) = wsum;
-      first_moment(n) = m1;
-      imag_re.row(n) = re.matrix().transpose();
-      imag_im.row(n) = im.matrix().transpose();
-    }
-  }
+  const SigmaDumpGrid grid = MakeSigmaDumpGrid(
+      mu, opt_.eta, dopt.imag_points, dopt.imag_scale, dopt.spectral_min,
+      dopt.spectral_max, dopt.spectral_binwidth);
+  const Eigen::VectorXd& nu = grid.nu;
+  const Eigen::VectorXd& nu_weights = grid.nu_weights;
+  const Eigen::VectorXd& bin_edges = grid.bin_edges;
+  const SigmaDumpLevels lv = ComputeSigmaDumpLevels(
+      *sigma_, qp_solution_, dft_energies_.segment(opt_.qpmin, qptotal_), nspec,
+      grid);
+  const Eigen::VectorXd& sigma_check = lv.sigma_check;
+  const Eigen::VectorXd& dsigma = lv.dsigma;
+  const Eigen::VectorXd& d2sigma = lv.d2sigma;
+  const Eigen::VectorXd& sigma_dft = lv.sigma_dft;
+  const Eigen::MatrixXf& spectral = lv.spectral;
+  const Eigen::VectorXd& weight_below = lv.weight_below;
+  const Eigen::VectorXd& weight_above = lv.weight_above;
+  const Eigen::VectorXd& weight_total = lv.weight_total;
+  const Eigen::VectorXd& first_moment = lv.first_moment;
+  const Eigen::MatrixXd& imag_re = lv.imag_re;
+  const Eigen::MatrixXd& imag_im = lv.imag_im;
 
   const Eigen::VectorXd sigma_c = Sigma_c_.diagonal();
   const double max_dev = (sigma_check - sigma_c).cwiseAbs().maxCoeff();

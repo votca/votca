@@ -351,6 +351,20 @@ class Orbitals {
     qp_gradients_ = gradients;
     qp_gradient_levels_ = levels;
   }
+  /// UKS: the levels above are alpha levels, these the beta ones (same
+  /// layout); empty for RKS.
+  bool hasQPGradientsBeta() const { return qp_gradients_beta_.rows() > 0; }
+  const Eigen::MatrixXd &getQPGradientsBeta() const {
+    return qp_gradients_beta_;
+  }
+  const std::vector<Index> &getQPGradientLevelsBeta() const {
+    return qp_gradient_levels_beta_;
+  }
+  void setQPGradientsBeta(const Eigen::MatrixXd &gradients,
+                          const std::vector<Index> &levels) {
+    qp_gradients_beta_ = gradients;
+    qp_gradient_levels_beta_ = levels;
+  }
 
   /// Relaxed density matrix (AO, total) of one state, e.g. from dftgwbse
   /// relaxed_density (DFTEngine::RelaxedDensityMatrix): orbital relaxation
@@ -531,6 +545,10 @@ class Orbitals {
   /// after QSGW with the GW window rotated to the QSGW orbitals,
   /// C_qp = C_dft U with U = QPdiag().eigenvectors().
   Eigen::MatrixXd BSEOrbitals() const;
+  /// UKS: the orbitals of each spin the BSE was solved in, as BSEOrbitals
+  /// (QSGW: the window rotated with QPdiagAlpha/Beta eigenvectors).
+  Eigen::MatrixXd BSEOrbitalsAlpha() const;
+  Eigen::MatrixXd BSEOrbitalsBeta() const;
 
   /// Report whether triplet BSE eigenpairs are available.
   bool hasBSETriplets() const {
@@ -699,6 +717,41 @@ class Orbitals {
 
   /// Compute transition dipoles for a specific excitation family.
   void CalcCoupledTransition_Dipoles(const QMStateType &type);
+
+  /// Dipole matrix elements between the lowest nstates BSE excitons of one
+  /// type (Singlet or Triplet for closed shells, ExcitonUKS for open
+  /// shells: the expression below for each spin block with its own MOs,
+  /// summed); nstates <= 0 or larger than the number stored takes all.
+  ///
+  /// Returns D_k (k = x, y, z), nstates x nstates, symmetric, in e*bohr:
+  ///   D_k(i,j) = <S_i|d_k|S_j> - delta_ij <0|d_k|0>,  d = -r (length gauge).
+  /// i != j: state-to-state transition dipoles (excited-state absorption,
+  /// f_ij = 2/3 (Omega_j - Omega_i) |D(i,j)|^2); i == j: unrelaxed change of
+  /// the electronic dipole moment on excitation (same as the dipole of
+  /// DensityMatrixWithoutGS). Both are independent of the origin.
+  ///
+  /// With X (and Y for full BSE) as (v,c) matrices in the BSE orbitals:
+  ///   <S_i|r|S_j> - delta_ij <0|r|0>
+  ///     =   sum_cc' [X_i^T X_j + Y_i^T Y_j]_cc' <c|r|c'>
+  ///       - sum_vv' [X_i X_j^T + Y_i Y_j^T]_vv' <v|r|v'>.
+  /// Exact within the singles space for TDA; for full BSE the quasi-boson
+  /// approximation (no X-Y cross terms; quadratic response would add
+  /// further terms).
+  std::array<Eigen::MatrixXd, 3> CalcExcitonTransitionDipoles(
+      const QMStateType &type, Index nstates) const;
+
+  /// <S^2> of the UKS reference determinant,
+  ///   M(M+1) + N_beta - sum_{i occ alpha, j occ beta} |<i_alpha|j_beta>|^2.
+  double GroundStateSpinSquared() const;
+
+  /// <S^2> of the stored UKS excitons (ExcitonUKS). For an excitation
+  /// sum Xa E^alpha + Xb E^beta acting on the reference (normalised):
+  ///   <S^2> = <S^2>_0 - [Q_cc.(Xa^T Xa) - Q_vv.(Xa Xa^T)
+  ///           + R_cc.(Xb^T Xb) - R_vv.(Xb Xb^T) + 2 Xa.(S_vv Xb S_cc^T)],
+  /// S = C_alpha^T S_AO C_beta, Q = S[:,occ_b] S[:,occ_b]^T,
+  /// R = S[occ_a,:]^T S[occ_a,:]; exact within the single excitations
+  /// (TDA). For the full BSE the X part, renormalised, is used.
+  Eigen::VectorXd ExcitonUKSSpinSquared() const;
 
   /// Write the orbital container to a checkpoint file on disk.
   void WriteToCpt(const std::string &filename) const;
@@ -901,6 +954,8 @@ class Orbitals {
   std::string excited_forces_state_ = "";
   Eigen::MatrixXd qp_gradients_;
   std::vector<Index> qp_gradient_levels_;
+  Eigen::MatrixXd qp_gradients_beta_;
+  std::vector<Index> qp_gradient_levels_beta_;
   Eigen::MatrixXd relaxed_density_;
   std::string relaxed_density_state_ = "";
   Eigen::MatrixXd polarizability_;  // 3x3 if set

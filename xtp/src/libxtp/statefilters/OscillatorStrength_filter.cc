@@ -38,11 +38,14 @@ void OscillatorStrength_filter::UpdateHist(const Orbitals&, QMState) { return; }
 std::vector<Index> OscillatorStrength_filter::CalcIndeces(
     const Orbitals& orb, QMStateType type) const {
 
-  if (type != QMStateType::Singlet) {
+  if (type != QMStateType::Singlet && type != QMStateType::ExcitonUKS) {
     throw std::runtime_error(
-        "OscillatorStrength filter only works for singlets.");
+        "OscillatorStrength filter only works for singlets and UKS "
+        "excitons.");
   }
-  Eigen::VectorXd oscs = orb.Oscillatorstrengths();
+  Eigen::VectorXd oscs = (type == QMStateType::ExcitonUKS)
+                             ? orb.Oscillatorstrengths(type)
+                             : orb.Oscillatorstrengths();
   std::vector<Index> indexes;
   for (Index i = 0; i < oscs.size(); i++) {
     if (oscs[i] > threshold_) {

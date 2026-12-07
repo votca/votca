@@ -31,13 +31,6 @@ namespace xtp {
 namespace {
 
 constexpr double kResidueFactorTol = 1e-10;
-constexpr double kCdaWarnMinDelta = 1e-4;  // Ha
-constexpr double kCdaWarnKappa = 1e3;
-constexpr double kTiny = 1e-14;
-
-const char* SpinName(TCMatrix::SpinChannel spin) {
-  return (spin == TCMatrix::SpinChannel::Alpha) ? "alpha" : "beta";
-}
 
 }  // namespace
 
@@ -108,26 +101,17 @@ double Sigma_CDA_UKS::CalcResidueContribution(double frequency,
   Index lumo = homo + 1;
   double fermi_rpa = (rpa_energies(lumo) + rpa_energies(homo)) / 2.0;
 
-  double min_abs_delta = std::numeric_limits<double>::infinity();
-  double sum_abs_contributions = 0.0;
-  double sum_signed_contributions = 0.0;
-
   const Eigen::MatrixXd& Imx = Mmn_[gw_level_offset];
 
   for (Index i = 0; i < rpatotal; ++i) {
     double delta = rpa_energies(i) - frequency;
     double abs_delta = std::abs(delta);
-    min_abs_delta = std::min(min_abs_delta, abs_delta);
 
     double factor = CalcResiduePrefactor(fermi_rpa, rpa_energies(i), frequency);
 
     if (std::abs(factor) > kResidueFactorTol) {
-      double diag = CalcDiagContribution(Imx.row(i), abs_delta, rpa_.getEta());
-      double contribution = factor * diag;
-      sigma_c += contribution;
-
-      sum_abs_contributions += std::abs(contribution);
-      sum_signed_contributions += contribution;
+      sigma_c +=
+          factor * CalcDiagContribution(Imx.row(i), abs_delta, rpa_.getEta());
     }
 
     if (abs_delta > kResidueFactorTol) {
@@ -135,17 +119,6 @@ double Sigma_CDA_UKS::CalcResidueContribution(double frequency,
           tail_terms_[std::size_t(gw_level)](i), delta, opt_.alpha);
       sigma_c_tail += tail;
     }
-  }
-
-  double kappa =
-      sum_abs_contributions / (std::abs(sum_signed_contributions) + kTiny);
-
-  if (min_abs_delta < kCdaWarnMinDelta || kappa > kCdaWarnKappa) {
-    std::cout << "\nWarning: CDA may be unreliable for " << SpinName(spin_)
-              << " GW level " << (gw_level + opt_.qpmin)
-              << " at omega = " << frequency
-              << " Ha: min |e_m - omega| = " << min_abs_delta
-              << " Ha, cancellation metric = " << kappa << std::flush;
   }
 
   return sigma_c + sigma_c_tail;

@@ -1,0 +1,48 @@
+<jobs>
+	<job>
+		<id>0</id>
+		<tag>Methane_0:xu1</tag>
+		<input>
+			<site_energies>0:xu1</site_energies>
+			<regions>
+				<qmregion>
+					<id>0</id>
+					<state>xu1</state>
+					<segments>0:n</segments>
+				</qmregion>
+			</regions>
+		</input>
+		<status>COMPLETE</status>
+		<host>vm:3065</host>
+		<time>10:12:24</time>
+		<output>
+			<regions>
+				<region Tot_charge="1.000000e+00" id="0" size="1" type="qmregion">
+					<E_total>-1071.715722</E_total>
+					<Initial_State>XU1</Initial_State>
+					<Final_State>XU1</Final_State>
+				</region>
+				<region Tot_charge="-8.743006e-16" id="1" size="16" type="polarregion">
+					<E_static>0.030862</E_static>
+					<E_polar>0.731693</E_polar>
+					<E_total>0.762555</E_total>
+				</region>
+				<region Tot_charge="-6.536438e-15" id="3" size="118" type="staticregion"/>
+				<region Tot_charge="-2.040035e-15" id="2" size="37" type="polarregion">
+					<E_static>0.001264</E_static>
+					<E_polar>0.167159</E_polar>
+					<E_total>0.168423</E_total>
+				</region>
+			</regions>
+			<E_tot>-1070.784744</E_tot>
+			<Compute_Time>4</Compute_Time>
+			<Total_Charge>1.000000</Total_Charge>
+			<Iterations>4</Iterations>
+			<E_ground>-1081.557529</E_ground>
+			<screened_site_energies>
+				<xu>10.772785</xu>
+				<state>XU1</state>
+			</screened_site_energies>
+		</output>
+	</job>
+</jobs>

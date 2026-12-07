@@ -1,0 +1,43 @@
+<jobs>
+	<job>
+		<id>0</id>
+		<tag>Methane_0:pqpa4</tag>
+		<input>
+			<site_energies>0:pqpa4</site_energies>
+			<regions>
+				<qmregion>
+					<id>0</id>
+					<state>pqpa4</state>
+					<segments>0:n</segments>
+				</qmregion>
+			</regions>
+		</input>
+		<status>COMPLETE</status>
+		<host>vm:3826</host>
+		<time>17:05:52</time>
+		<output>
+			<regions>
+				<region Tot_charge="2.000000e+00" id="0" size="1" type="qmregion">
+					<E_total>-1064.909257</E_total>
+					<Initial_State>pqpa4</Initial_State>
+					<Final_State>pqpa4</Final_State>
+				</region>
+				<region Tot_charge="-8.743006e-16" id="1" size="16" type="polarregion">
+					<E_static>0.160363</E_static>
+					<E_polar>2.985654</E_polar>
+					<E_total>3.146017</E_total>
+				</region>
+				<region Tot_charge="-6.536438e-15" id="3" size="118" type="staticregion"/>
+				<region Tot_charge="-2.040035e-15" id="2" size="37" type="polarregion">
+					<E_static>0.001264</E_static>
+					<E_polar>0.695840</E_polar>
+					<E_total>0.697104</E_total>
+				</region>
+			</regions>
+			<E_tot>-1061.066136</E_tot>
+			<Compute_Time>21</Compute_Time>
+			<Total_Charge>2.000000</Total_Charge>
+			<Iterations>8</Iterations>
+		</output>
+	</job>
+</jobs>

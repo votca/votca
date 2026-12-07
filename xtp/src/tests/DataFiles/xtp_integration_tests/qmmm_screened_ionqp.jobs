@@ -1,0 +1,32 @@
+<jobs>
+	<job>
+		<id>0</id>
+		<tag>Methane_0:pqpa4</tag>
+		<input>
+			<site_energies>0:pqpa4</site_energies>
+			<regions>
+				<qmregion>
+					<id>0</id>
+					<state>pqpa4</state>
+					<segments>0:n</segments>
+				</qmregion>
+			</regions>
+		</input>
+		<status>AVAILABLE</status>
+	</job>
+	<job>
+		<id>1</id>
+		<tag>Methane_0:pqpb4</tag>
+		<input>
+			<site_energies>0:pqpb4</site_energies>
+			<regions>
+				<qmregion>
+					<id>0</id>
+					<state>pqpb4</state>
+					<segments>0:n</segments>
+				</qmregion>
+			</regions>
+		</input>
+		<status>AVAILABLE</status>
+	</job>
+</jobs>

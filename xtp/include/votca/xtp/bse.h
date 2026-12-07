@@ -127,6 +127,7 @@ class BSE {
   static void setStateMatrixMemory(double bytes) {
     state_matrix_bytes_ = bytes;
   }
+  static double StateMatrixMemory() { return state_matrix_bytes_; }
 
  private:
   options opt_;
@@ -209,7 +210,7 @@ class BSE {
   void MatchDressingToRoute();
   SymmetricEigenSystem ScreenedInteraction(
       const Eigen::VectorXd& RPAInputEnergies, double energy,
-      DFTTimings& timings) const;
+      DFTTimings& timings, Index* n_negative = nullptr) const;
   Eigen::MatrixXd DirectTermDensity(
       const std::vector<std::pair<const Eigen::VectorXd*,
                                   const Eigen::VectorXd*>>& pairs) const;

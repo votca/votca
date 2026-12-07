@@ -16,6 +16,7 @@ The following tools are available:
    dftgwbse
    diabatization
    excitoncoupling
+   excitondipoles
    gencube
    latticegen
    log2mps

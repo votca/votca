@@ -426,3 +426,320 @@ BOOST_AUTO_TEST_CASE(forces_checkpoint_backward_compatibility) {
 }
 
 BOOST_AUTO_TEST_SUITE_END()
+
+// Dipoles between BSE excitons (Orbitals::CalcExcitonTransitionDipoles).
+// Reference: the dipole operator in the basis of singlet (or triplet)
+// single-excitation CSFs from the Slater-Condon rules,
+//   <Phi_v^c| r |Phi_v'^c'> - delta delta <0|r|0>
+//       = delta_vv' <c|r|c'> - delta_cc' <v'|r|v>,
+// contracted with the X (and Y) vectors. The hole term enters with a minus
+// sign: the occupied orbital is a missing electron.
+namespace {
+void SetupExcitonOrbitals(Orbitals& orb) {
+  orb.QMAtoms().LoadFromFile(std::string(XTP_TEST_DATA_FOLDER) +
+                             "/orbitals/molecule.xyz");
+  orb.SetupDftBasis(std::string(XTP_TEST_DATA_FOLDER) + "/orbitals/3-21G.xml");
+  orb.setNumberOfOccupiedLevels(4);
+  orb.setNumberOfAlphaElectrons(4);
+  orb.setNumberOfBetaElectrons(4);
+  orb.setChargeAndSpin(0, 1);
+  orb.MOs().eigenvalues() = Eigen::VectorXd::Ones(17);
+  orb.MOs().eigenvectors() = votca::tools::EigenIO_MatrixMarket::ReadMatrix(
+      std::string(XTP_TEST_DATA_FOLDER) + "/orbitals/MOs2.mm");
+  orb.setBSEindices(0, 16);
+}
+
+std::array<Eigen::MatrixXd, 3> CSFReference(const Orbitals& orb,
+                                            const Eigen::MatrixXd& X,
+                                            const Eigen::MatrixXd& Y) {
+  const Index nv = orb.getBSEvmax() - orb.getBSEvmin() + 1;
+  const Index nc = orb.getBSEcmax() - orb.getBSEcmin() + 1;
+  const Index v0 = orb.getBSEvmin();
+  const Index c0 = orb.getBSEcmin();
+  AODipole dip;
+  dip.setCenter(orb.QMAtoms().getPos());
+  dip.Fill(orb.getDftBasis());
+  const Eigen::MatrixXd C = orb.BSEOrbitals();
+  std::array<Eigen::MatrixXd, 3> ref;
+  for (Index k = 0; k < 3; ++k) {
+    const Eigen::MatrixXd r = C.transpose() * dip.Matrix()[k] * C;
+    Eigen::MatrixXd M = Eigen::MatrixXd::Zero(nv * nc, nv * nc);
+    // vector index of pair (v,c): c + nc * v (BSE storage)
+    for (Index v = 0; v < nv; ++v) {
+      for (Index c = 0; c < nc; ++c) {
+        for (Index v2 = 0; v2 < nv; ++v2) {
+          for (Index c2 = 0; c2 < nc; ++c2) {
+            double m = 0.0;
+            if (v == v2) {
+              m += r(c0 + c, c0 + c2);
+            }
+            if (c == c2) {
+              m -= r(v0 + v2, v0 + v);
+            }
+            M(c + nc * v, c2 + nc * v2) = m;
+          }
+        }
+      }
+    }
+    ref[k] = -X.transpose() * M * X;
+    if (Y.size() > 0) {
+      ref[k] -= Y.transpose() * M * Y;
+    }
+  }
+  return ref;
+}
+
+double MaxDiff(const std::array<Eigen::MatrixXd, 3>& a,
+               const std::array<Eigen::MatrixXd, 3>& b) {
+  double d = 0.0;
+  for (Index k = 0; k < 3; ++k) {
+    d = std::max(d, (a[k] - b[k]).cwiseAbs().maxCoeff());
+  }
+  return d;
+}
+}  // namespace
+
+BOOST_AUTO_TEST_CASE(exciton_transition_dipoles_tda) {
+  libint2::initialize();
+  Orbitals orb;
+  SetupExcitonOrbitals(orb);
+  orb.setTDAApprox(true);
+  const Index nvc = (orb.getBSEvmax() - orb.getBSEvmin() + 1) *
+                    (orb.getBSEcmax() - orb.getBSEcmin() + 1);
+  std::srand(11);
+  const Eigen::MatrixXd Q =
+      Eigen::MatrixXd::Random(nvc, nvc).householderQr().householderQ();
+  const Eigen::MatrixXd X = Q.leftCols(4);
+  for (QMStateType type :
+       {QMStateType(QMStateType::Singlet), QMStateType(QMStateType::Triplet)}) {
+    votca::tools::EigenSystem& es =
+        (type == QMStateType::Singlet) ? orb.BSESinglets() : orb.BSETriplets();
+    es.eigenvectors() = X;
+    es.eigenvalues() = Eigen::VectorXd::LinSpaced(4, 0.1, 0.4);
+    const auto d = orb.CalcExcitonTransitionDipoles(type, 0);
+    const auto ref = CSFReference(orb, X, Eigen::MatrixXd());
+    BOOST_CHECK_EQUAL(d[0].rows(), 4);
+    BOOST_CHECK_LE(MaxDiff(d, ref), 1e-12);
+    // fewer states: leading block
+    const auto d2 = orb.CalcExcitonTransitionDipoles(type, 2);
+    BOOST_CHECK_EQUAL(d2[0].rows(), 2);
+    BOOST_CHECK_LE((d2[2] - d[2].topLeftCorner(2, 2)).cwiseAbs().maxCoeff(),
+                   1e-14);
+    // the matrix elements are not small, the test is not trivial
+    BOOST_CHECK_GT(d[0].cwiseAbs().maxCoeff(), 1e-2);
+  }
+
+  // diagonal = dipole of the unrelaxed difference density (independent
+  // code path: DensityMatrixWithoutGS)
+  AODipole dip;
+  dip.setCenter(orb.QMAtoms().getPos());
+  dip.Fill(orb.getDftBasis());
+  const auto d = orb.CalcExcitonTransitionDipoles(QMStateType::Singlet, 0);
+  for (Index i = 0; i < 4; ++i) {
+    const Eigen::MatrixXd dP =
+        orb.DensityMatrixWithoutGS(QMState(QMStateType::Singlet, i, false));
+    for (Index k = 0; k < 3; ++k) {
+      const double dmu = -dP.cwiseProduct(dip.Matrix()[k]).sum();
+      BOOST_CHECK_CLOSE_FRACTION(d[k](i, i), dmu, 1e-10);
+    }
+  }
+  libint2::finalize();
+}
+
+BOOST_AUTO_TEST_CASE(exciton_transition_dipoles_full_bse) {
+  libint2::initialize();
+  Orbitals orb;
+  SetupExcitonOrbitals(orb);
+  orb.setTDAApprox(false);
+  const Index nvc = (orb.getBSEvmax() - orb.getBSEvmin() + 1) *
+                    (orb.getBSEcmax() - orb.getBSEcmin() + 1);
+  std::srand(5);
+  const Eigen::MatrixXd X = Eigen::MatrixXd::Random(nvc, 3);
+  const Eigen::MatrixXd Y = 0.2 * Eigen::MatrixXd::Random(nvc, 3);
+  orb.BSESinglets().eigenvectors() = X;
+  orb.BSESinglets().eigenvectors2() = Y;
+  orb.BSESinglets().eigenvalues() = Eigen::VectorXd::LinSpaced(3, 0.1, 0.3);
+  const auto d = orb.CalcExcitonTransitionDipoles(QMStateType::Singlet, 0);
+  BOOST_CHECK_LE(MaxDiff(d, CSFReference(orb, X, Y)), 1e-11);
+
+  // symmetric, and the diagonal again equals the difference-density dipole
+  AODipole dip;
+  dip.setCenter(orb.QMAtoms().getPos());
+  dip.Fill(orb.getDftBasis());
+  for (Index k = 0; k < 3; ++k) {
+    BOOST_CHECK_LE((d[k] - d[k].transpose()).cwiseAbs().maxCoeff(), 1e-14);
+    for (Index i = 0; i < 3; ++i) {
+      const Eigen::MatrixXd dP =
+          orb.DensityMatrixWithoutGS(QMState(QMStateType::Singlet, i, false));
+      BOOST_CHECK_CLOSE_FRACTION(
+          d[k](i, i), -dP.cwiseProduct(dip.Matrix()[k]).sum(), 1e-10);
+    }
+  }
+
+  // full BSE needs Y; UKS / other types are refused
+  orb.BSESinglets().eigenvectors2() = Eigen::MatrixXd();
+  BOOST_CHECK_THROW(orb.CalcExcitonTransitionDipoles(QMStateType::Singlet, 0),
+                    std::runtime_error);
+  BOOST_CHECK_THROW(
+      orb.CalcExcitonTransitionDipoles(QMStateType::ExcitonUKS, 0),
+      std::runtime_error);
+  libint2::finalize();
+}
+
+// <S^2> of UKS excitons (Orbitals::ExcitonUKSSpinSquared): with identical
+// alpha and beta orbitals of a closed shell, X_beta = +X_alpha is a singlet
+// (0) and X_beta = -X_alpha the M_S = 0 triplet (2); the reference has
+// <S^2> = 0, and with one more alpha electron S(S+1) = 3/4. The general
+// open-shell expression was checked against pyscf.fci.spin_op.spin_square
+// on CI vectors (UHF orbitals, to 1e-14).
+BOOST_AUTO_TEST_CASE(exciton_uks_spin_squared_limits) {
+  libint2::initialize();
+  Orbitals orb;
+  SetupExcitonOrbitals(orb);  // 4 alpha, 4 beta electrons, BSE 0..16
+  {
+    // the stored MOs are orthonormal to ~1e-6 only: Loewdin-orthonormalise
+    AOOverlap ov;
+    ov.Fill(orb.getDftBasis());
+    Eigen::MatrixXd& C = orb.MOs().eigenvectors();
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(C.transpose() *
+                                                      ov.Matrix() * C);
+    C = (C * es.operatorInverseSqrt()).eval();
+  }
+  orb.MOs_beta() = orb.MOs();
+  BOOST_REQUIRE(orb.hasUnrestrictedOrbitals());
+  BOOST_CHECK_SMALL(orb.GroundStateSpinSquared(), 1e-10);
+
+  const Index nv = 4, nc = 13, n = nv * nc;
+  std::srand(13);
+  Eigen::VectorXd x = Eigen::VectorXd::Random(n);
+  x.normalize();
+  Eigen::MatrixXd X(2 * n, 3);
+  X.col(0) << x, x;              // singlet
+  X.col(1) << x, -x;             // triplet M_S = 0
+  X.col(2) << 3.0 * x, 3.0 * x;  // not normalised: the result is
+  orb.BSEUKS().eigenvectors() = X;
+  orb.BSEUKS().eigenvalues() = Eigen::VectorXd::Ones(3);
+  orb.setTDAApprox(true);
+  const Eigen::VectorXd s2 = orb.ExcitonUKSSpinSquared();
+  BOOST_CHECK_SMALL(s2(0), 1e-10);
+  BOOST_CHECK_CLOSE(s2(1), 2.0, 1e-8);
+  BOOST_CHECK_SMALL(s2(2), 1e-10);
+
+  // doublet reference with identical orbitals: exactly 3/4
+  orb.setNumberOfAlphaElectrons(5);
+  BOOST_CHECK_CLOSE(orb.GroundStateSpinSquared(), 0.75, 1e-8);
+  libint2::finalize();
+}
+
+// UKS excitons: the dipole matrix is the sum of the two spin blocks.
+// (a) closed shell with identical orbitals: UKS vectors (x, x)/sqrt2 give
+//     the restricted singlet result, (x, -x)/sqrt2 triplets, and singlet-
+//     triplet elements vanish; (b) open shell (5 alpha, 4 beta electrons,
+//     rotated beta orbitals, full BSE): against the explicit spin-orbital
+//     Slater-Condon matrix per spin block, and the diagonal against the
+//     dipole of DensityMatrixWithoutGS.
+BOOST_AUTO_TEST_CASE(exciton_transition_dipoles_uks) {
+  libint2::initialize();
+  Orbitals orb;
+  SetupExcitonOrbitals(orb);
+  {
+    AOOverlap ov;
+    ov.Fill(orb.getDftBasis());
+    Eigen::MatrixXd& C = orb.MOs().eigenvectors();
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(C.transpose() *
+                                                      ov.Matrix() * C);
+    C = (C * es.operatorInverseSqrt()).eval();
+  }
+  const Index n = 4 * 13;
+  std::srand(19);
+  const Eigen::MatrixXd Q =
+      Eigen::MatrixXd::Random(n, n).householderQr().householderQ();
+  const Eigen::MatrixXd x = Q.leftCols(3);
+
+  // (a) closed-shell limit
+  orb.setTDAApprox(true);
+  orb.BSESinglets().eigenvectors() = x;
+  orb.BSESinglets().eigenvalues() = Eigen::VectorXd::LinSpaced(3, 0.1, 0.3);
+  const auto d_rks = orb.CalcExcitonTransitionDipoles(QMStateType::Singlet, 0);
+  orb.MOs_beta() = orb.MOs();
+  Eigen::MatrixXd XU(2 * n, 4);
+  const double r = 1.0 / std::sqrt(2.0);
+  XU.col(0) << r * x.col(0), r * x.col(0);
+  XU.col(1) << r * x.col(1), r * x.col(1);
+  XU.col(2) << r * x.col(2), r * x.col(2);
+  XU.col(3) << r * x.col(0), -r * x.col(0);  // triplet
+  orb.BSEUKS().eigenvectors() = XU;
+  orb.BSEUKS().eigenvalues() = Eigen::VectorXd::LinSpaced(4, 0.1, 0.4);
+  const auto d_uks =
+      orb.CalcExcitonTransitionDipoles(QMStateType::ExcitonUKS, 0);
+  for (Index k = 0; k < 3; ++k) {
+    BOOST_CHECK_SMALL(
+        (d_uks[k].topLeftCorner(3, 3) - d_rks[k]).cwiseAbs().maxCoeff(), 1e-12);
+    BOOST_CHECK_SMALL(d_uks[k].block(0, 3, 3, 1).cwiseAbs().maxCoeff(), 1e-12);
+  }
+
+  // (b) open shell, full BSE
+  orb.setNumberOfAlphaElectrons(5);
+  orb.setNumberOfBetaElectrons(4);
+  {
+    const Index nmo = orb.MOs().eigenvectors().cols();
+    const Eigen::MatrixXd U = (Eigen::MatrixXd::Identity(nmo, nmo) +
+                               0.2 * Eigen::MatrixXd::Random(nmo, nmo))
+                                  .householderQr()
+                                  .householderQ();
+    orb.MOs_beta().eigenvectors() = orb.MOs().eigenvectors() * U;
+  }
+  orb.setTDAApprox(false);
+  const Index na = 5 * 12, nb = 4 * 13;
+  const Eigen::MatrixXd X = Eigen::MatrixXd::Random(na + nb, 3);
+  const Eigen::MatrixXd Y = 0.2 * Eigen::MatrixXd::Random(na + nb, 3);
+  orb.BSEUKS().eigenvectors() = X;
+  orb.BSEUKS().eigenvectors2() = Y;
+  orb.BSEUKS().eigenvalues() = Eigen::VectorXd::LinSpaced(3, 0.1, 0.3);
+  const auto d = orb.CalcExcitonTransitionDipoles(QMStateType::ExcitonUKS, 0);
+
+  AODipole dip;
+  dip.setCenter(orb.QMAtoms().getPos());
+  dip.Fill(orb.getDftBasis());
+  for (Index k = 0; k < 3; ++k) {
+    Eigen::MatrixXd ref = Eigen::MatrixXd::Zero(3, 3);
+    Index offset = 0;
+    for (int s = 0; s < 2; ++s) {
+      const Eigen::MatrixXd& C =
+          (s == 0) ? orb.MOs().eigenvectors() : orb.MOs_beta().eigenvectors();
+      const Index nv = (s == 0) ? 5 : 4;
+      const Index nc = 17 - nv;
+      const Eigen::MatrixXd rmo = C.transpose() * dip.Matrix()[k] * C;
+      Eigen::MatrixXd M = Eigen::MatrixXd::Zero(nv * nc, nv * nc);
+      for (Index v = 0; v < nv; ++v) {
+        for (Index c = 0; c < nc; ++c) {
+          for (Index v2 = 0; v2 < nv; ++v2) {
+            for (Index c2 = 0; c2 < nc; ++c2) {
+              double m = 0.0;
+              if (v == v2) {
+                m += rmo(nv + c, nv + c2);
+              }
+              if (c == c2) {
+                m -= rmo(v2, v);
+              }
+              M(c + nc * v, c2 + nc * v2) = m;
+            }
+          }
+        }
+      }
+      const Eigen::MatrixXd Xs = X.middleRows(offset, nv * nc);
+      const Eigen::MatrixXd Ys = Y.middleRows(offset, nv * nc);
+      ref -= Xs.transpose() * M * Xs + Ys.transpose() * M * Ys;
+      offset += nv * nc;
+    }
+    BOOST_CHECK_SMALL((d[k] - ref).cwiseAbs().maxCoeff(), 1e-11);
+    BOOST_CHECK_GT(ref.cwiseAbs().maxCoeff(), 1e-2);
+    for (Index i = 0; i < 3; ++i) {
+      const Eigen::MatrixXd dP = orb.DensityMatrixWithoutGS(
+          QMState(QMStateType::ExcitonUKS, i, false));
+      BOOST_CHECK_CLOSE_FRACTION(
+          d[k](i, i), -dP.cwiseProduct(dip.Matrix()[k]).sum(), 1e-10);
+    }
+  }
+  libint2::finalize();
+}

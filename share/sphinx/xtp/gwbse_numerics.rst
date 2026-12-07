@@ -614,9 +614,32 @@ perturbative step (``mode=G0W0`` or ``evGW``), whose QP energies are the
 starting point. The QSGW energies replace the perturbative ones, and the
 BSE is set up in the QSGW orbitals.
 
-QSGW is available for closed shells (RKS) with ``sigma_integrator=ppm`` or
-``exact``. With ``cda`` it stops with an error: the quadrature becomes
-ill-conditioned as the orbitals rotate.
+QSGW is available with ``sigma_integrator=ppm`` or ``exact``, for closed
+shells (RKS) and open shells (UKS). With ``cda`` it stops with an error: the
+quadrature becomes ill-conditioned as the orbitals rotate.
+
+For UKS, each spin has its own Hamiltonian, energies and orbitals
+:math:`U_\alpha`, :math:`U_\beta`. The two are coupled in two ways:
+
+* :math:`W` is built from both rotated channels;
+* the Hartree update :math:`\Delta J` contains the change of the *total*
+  (:math:`\alpha+\beta`) density.
+
+One Anderson history mixes :math:`[\tilde\Sigma_\alpha;
+\tilde\Sigma_\beta]`. The virtual window is trimmed at the first level
+whose perturbative correction is too large in either spin. The QSGW
+orbitals and energies are stored in ``QPdiag_alpha`` and ``QPdiag_beta``.
+The UKS BSE, transition dipoles, exciton densities and :math:`\langle
+S^2\rangle` all use them. The reference :math:`\langle S^2\rangle` is
+then that of the QSGW determinant. For a closed shell, the UKS path
+reproduces RKS QSGW (unit test).
+
+For H\ :sub:`2`\ CO\ :sup:`+` (def2-SVP, G0W0 seed, ``ppm``), the
+starting-point dependence of the frontier levels drops from 0.4–0.8 eV
+(G0W0@PBE vs G0W0@PBE0) to 0.005–0.03 eV with QSGW. Here ``exact`` with
+the default ``eta`` (0.001 Ha) did not converge. ``eta=0.01`` or
+``qsgw_regularization=srg`` did: poles of the open-shell
+:math:`\Sigma_c` come close to QP energies.
 
 The QSGW Hamiltonian
 ====================
@@ -1025,7 +1048,11 @@ of 163 occupied levels below the windows) the stored integrals go from
 chunks). In evGW the stream is repeated at every build of the screening
 (``screening_update``): for the same system, 6 builds made the run 40 %
 longer (574 to 803 s) at the same memory saving. Implemented for G0W0 and
-evGW with ``sigma_integrator ppm``.
+evGW with ``sigma_integrator ppm``, closed and open shells; for UKS the
+same number of levels is streamed in both spin channels (at most the
+occupied levels of the minority channel), one pass per channel. Not with
+the dynamical screening of the BSE, which needs the response at other
+frequencies.
 
 Platforms
 =========

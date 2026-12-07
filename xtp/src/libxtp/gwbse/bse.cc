@@ -27,10 +27,12 @@
 #include <votca/tools/linalg.h>
 
 // Local VOTCA includes
+#include "votca/xtp/IndexParser.h"
 #include "votca/xtp/bse.h"
 #include "votca/xtp/bse_fullsolver.h"
 #include "votca/xtp/bse_initialization.h"
 #include "votca/xtp/bse_operator.h"
+#include "votca/xtp/bse_screening_densities.h"
 #include "votca/xtp/bseoperator_btda.h"
 #include "votca/xtp/davidsonsolver.h"
 #include "votca/xtp/environmentscreening.h"
@@ -248,8 +250,11 @@ void BSE::MatchDressingToRoute() {
 // integrals, as the operators use it: the inverse of epsilon without its
 // non-positive modes, or W_tot of the bare environment route.
 SymmetricEigenSystem BSE::ScreenedInteraction(
-    const Eigen::VectorXd& RPAInputEnergies, double energy,
-    DFTTimings& timings) const {
+    const Eigen::VectorXd& RPAInputEnergies, double energy, DFTTimings& timings,
+    Index* n_negative) const {
+  if (n_negative != nullptr) {
+    *n_negative = 0;
+  }
   RPA rpa = RPA(log_, Mmn_);
   rpa.configure(opt_.homo, opt_.rpamin, opt_.rpamax);
   rpa.setRPAInputEnergies(RPAInputEnergies);
@@ -272,11 +277,7 @@ SymmetricEigenSystem BSE::ScreenedInteraction(
     return SymmetricEigen(W);
   }
 
-  SymmetricEigenSystem es = SymmetricEigen(screening);
-  for (Index i = 0; i < es.values.size(); ++i) {
-    es.values(i) = (es.values(i) > 1e-8) ? 1 / es.values(i) : 0.0;
-  }
-  return es;
+  return bse_screening::InverseDielectric(screening, n_negative);
 }
 
 void BSE::SetupDirectInteractionOperator(
@@ -814,120 +815,22 @@ BSE::Interaction BSE::Analyze_eh_interaction(const QMStateType& type,
 
 double BSE::state_matrix_bytes_ = 1e9;
 
-namespace {
-using RowMajorMatrix =
-    Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+using bse_screening::ContractScreened;
 
-// Number of hole levels per pass, so that the stacked intermediates of one
-// pass stay within the given bytes.
-Index HoleChunk(Index vtotal, Index ctotal, Index auxsize, double bytes) {
-  const double per_level =
-      8.0 * double(auxsize) * double(ctotal + 2 * std::max(vtotal, ctotal));
-  return std::clamp<Index>(Index(bytes / per_level), 1, vtotal);
-}
-
-// sum_PQ W_PQ G_PQ for W = vectors diag(values) vectors^T
-double ContractScreened(const SymmetricEigenSystem& W,
-                        const Eigen::MatrixXd& G) {
-  const Eigen::MatrixXd GPhi = G * W.vectors;
-  return (W.vectors.cwiseProduct(GPhi).colwise().sum().transpose().array() *
-          W.values.array())
-      .sum();
-}
-}  // namespace
-
-// G with <A|Hd|B> = -sum_PQ W_PQ G_PQ, summed over the pairs (A, B), for the
-// screened direct term Hd(v1c1, v2c2) = -M[c1](c2,:) W M[v1](v2,:)^T:
-//   G = sum_{v1 v2} b_{v1v2} a_{v1v2}^T,  a_{v1v2} = M[v1](v2,:),
-//   b_{v1v2} = sum_{c1 c2} A(v1,c1) B(v2,c2) M[c1](c2,:).
 Eigen::MatrixXd BSE::DirectTermDensity(
     const std::vector<std::pair<const Eigen::VectorXd*,
                                 const Eigen::VectorXd*>>& pairs) const {
-  const Index vmin = opt_.vmin - opt_.rpamin;
-  const Index cmin = bse_cmin_ - opt_.rpamin;
-  const Index vt = bse_vtotal_;
-  const Index ct = bse_ctotal_;
-  const Index N = Mmn_.auxsize();
-  const Index chunk = HoleChunk(vt, ct, N, state_matrix_bytes_);
-  Eigen::MatrixXd G = Eigen::MatrixXd::Zero(N, N);
-  for (Index v0 = 0; v0 < vt; v0 += chunk) {
-    const Index nc = std::min(chunk, vt - v0);
-    // rows j * vt + v1: b_{v1, v0 + j}
-    Eigen::MatrixXd b = Eigen::MatrixXd::Zero(nc * vt, N);
-    for (const auto& pair : pairs) {
-      // coefficient vectors as (c, v) matrices, index v * ct + c
-      Eigen::Map<const Eigen::MatrixXd> A(pair.first->data(), ct, vt);
-      Eigen::Map<const Eigen::MatrixXd> B(pair.second->data(), ct, vt);
-      const Eigen::MatrixXd Bchunk = B.middleCols(v0, nc).transpose();
-      // T[j](c1, :) = sum_c2 B(v0 + j, c2) M[c1](c2, :)
-      std::vector<RowMajorMatrix> T(std::size_t(nc), RowMajorMatrix(ct, N));
-#pragma omp parallel for schedule(dynamic)
-      for (Index c1 = 0; c1 < ct; ++c1) {
-        const Eigen::MatrixXd t = Bchunk * Mmn_[c1 + cmin].middleRows(cmin, ct);
-        for (Index j = 0; j < nc; ++j) {
-          T[std::size_t(j)].row(c1) = t.row(j);
-        }
-      }
-#pragma omp parallel for schedule(dynamic)
-      for (Index j = 0; j < nc; ++j) {
-        b.middleRows(j * vt, vt).noalias() += A.transpose() * T[std::size_t(j)];
-      }
-    }
-    Eigen::MatrixXd a(nc * vt, N);
-#pragma omp parallel for schedule(dynamic)
-    for (Index v1 = 0; v1 < vt; ++v1) {
-      for (Index j = 0; j < nc; ++j) {
-        a.row(j * vt + v1) = Mmn_[v1 + vmin].row(vmin + v0 + j);
-      }
-    }
-    G.noalias() += b.transpose() * a;
-  }
-  return G;
+  const BSEWindow w{opt_.vmin - opt_.rpamin, bse_cmin_ - opt_.rpamin,
+                    bse_vtotal_, bse_ctotal_};
+  return bse_screening::DirectTermDensity(Mmn_, w, pairs, state_matrix_bytes_);
 }
 
-// G with <A|Hd2|B> = -sum_PQ W_PQ G_PQ for the screened coupling term
-// Hd2(v1c1, v2c2) = -M[v1](c2,:) W M[c1](v2,:)^T:
-//   G = sum_{c1 v2} b_{c1v2} a_{c1v2}^T,  a_{c1v2} = M[c1](v2,:),
-//   b_{c1v2} = sum_{v1 c2} A(v1,c1) B(v2,c2) M[v1](c2,:).
 Eigen::MatrixXd BSE::CouplingTermDensity(const Eigen::VectorXd& Avec,
                                          const Eigen::VectorXd& Bvec) const {
-  const Index vmin = opt_.vmin - opt_.rpamin;
-  const Index cmin = bse_cmin_ - opt_.rpamin;
-  const Index vt = bse_vtotal_;
-  const Index ct = bse_ctotal_;
-  const Index N = Mmn_.auxsize();
-  const Index chunk = HoleChunk(vt, ct, N, state_matrix_bytes_);
-  Eigen::Map<const Eigen::MatrixXd> A(Avec.data(), ct, vt);
-  Eigen::Map<const Eigen::MatrixXd> B(Bvec.data(), ct, vt);
-  Eigen::MatrixXd G = Eigen::MatrixXd::Zero(N, N);
-  for (Index v0 = 0; v0 < vt; v0 += chunk) {
-    const Index nc = std::min(chunk, vt - v0);
-    const Eigen::MatrixXd Bchunk = B.middleCols(v0, nc).transpose();
-    // U[j](v1, :) = sum_c2 B(v0 + j, c2) M[v1](c2, :)
-    std::vector<RowMajorMatrix> U(std::size_t(nc), RowMajorMatrix(vt, N));
-#pragma omp parallel for schedule(dynamic)
-    for (Index v1 = 0; v1 < vt; ++v1) {
-      const Eigen::MatrixXd u = Bchunk * Mmn_[v1 + vmin].middleRows(cmin, ct);
-      for (Index j = 0; j < nc; ++j) {
-        U[std::size_t(j)].row(v1) = u.row(j);
-      }
-    }
-    // rows j * ct + c1: b_{c1, v0 + j} and a_{c1, v0 + j}
-    Eigen::MatrixXd b(nc * ct, N);
-#pragma omp parallel for schedule(dynamic)
-    for (Index j = 0; j < nc; ++j) {
-      b.middleRows(j * ct, ct).noalias() = A * U[std::size_t(j)];
-    }
-    Eigen::MatrixXd a(nc * ct, N);
-#pragma omp parallel for schedule(dynamic)
-    for (Index c1 = 0; c1 < ct; ++c1) {
-      for (Index j = 0; j < nc; ++j) {
-        a.row(j * ct + c1) = Mmn_[c1 + cmin].row(vmin + v0 + j);
-      }
-    }
-    G.noalias() += b.transpose() * a;
-  }
-  return G;
+  const BSEWindow w{opt_.vmin - opt_.rpamin, bse_cmin_ - opt_.rpamin,
+                    bse_vtotal_, bse_ctotal_};
+  return bse_screening::CouplingTermDensity(Mmn_, w, Avec, Bvec,
+                                            state_matrix_bytes_);
 }
 
 // Dynamical Screening in BSE as perturbation to static excitation energies
@@ -955,6 +858,9 @@ void BSE::Perturbative_DynamicalScreening(const QMStateType& type,
   // convergence per state: last |dE| and iterations done
   Eigen::VectorXd last_change = Eigen::VectorXd::Zero(BSEenergies.size());
   Eigen::VectorXd iterations = Eigen::VectorXd::Zero(BSEenergies.size());
+  // states whose last W(Omega) dropped negative eigenvalues of epsilon
+  std::vector<Index> above_pole;
+  Index n_negative = 0;
 
   for (Index i_exc = 0; i_exc < BSEenergies.size(); i_exc++) {
     XTP_LOG(Log::info, log_) << "Dynamical Screening BSE, Excitation " << i_exc
@@ -990,8 +896,8 @@ void BSE::Perturbative_DynamicalScreening(const QMStateType& type,
       // screened interaction at the last energy as screening frequency
       double old_energy = BSEenergies_dynamic(i_exc);
       DFTTimings timings;
-      const SymmetricEigenSystem W =
-          ScreenedInteraction(RPAInputEnergies, old_energy, timings);
+      const SymmetricEigenSystem W = ScreenedInteraction(
+          RPAInputEnergies, old_energy, timings, &n_negative);
 
       // new energy perturbatively
       BSEenergies_dynamic(i_exc) =
@@ -1008,6 +914,18 @@ void BSE::Perturbative_DynamicalScreening(const QMStateType& type,
         break;
       }
     }
+    if (n_negative > 0) {
+      above_pole.push_back(i_exc + 1);
+    }
+  }
+  if (!above_pole.empty()) {
+    IndexParser rp;
+    XTP_LOG(Log::error, log_)
+        << TimeStamp() << " Warning: dynamical screening of states "
+        << rp.CreateIndexString(above_pole)
+        << " is unreliable: epsilon(Omega) has negative eigenvalues (Omega "
+           "above the first RPA pole), which W(Omega) leaves out"
+        << flush;
   }
   {
     Index n_unconverged = 0;

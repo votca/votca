@@ -22,6 +22,7 @@
 #define VOTCA_XTP_DFTENGINE_H
 
 // Standard includes
+#include <array>
 #include <map>
 
 // VOTCA includes
@@ -281,11 +282,93 @@ class DFTEngine {
   static bool ConfigureQPResponse(BSEGradientInput& input, const Orbitals& orb,
                                   const tools::Property& gwbse, Logger* log);
 
+  /// UKS BSE excitation (exciton of an open-shell reference) or QP level of
+  /// one spin, fixed QP corrections or (qp_response) their response:
+  /// windows as BSEGradientInput (absolute MO indices, the
+  /// same for both spins; occupied/virtual split at the HOMO of each spin),
+  /// amplitudes in the UKS BSE layout (alpha block, then beta; v * ctotal
+  /// + c within a block), the energies of the levels vmin..cmax of each spin
+  /// in the BSE Hamiltonian and of rpamin..rpamax in the static RPA.
+  struct BSEGradientInputUKS {
+    Index vmin = 0;
+    Index cmax = 0;
+    Index rpamin = 0;
+    Index rpamax = 0;
+    Eigen::VectorXd X;
+    Eigen::VectorXd Y;  // empty for the TDA
+    std::array<Eigen::VectorXd, 2> energies_bse;
+    std::array<Eigen::VectorXd, 2> energies_rpa;
+    double eta = 1e-4;  // broadening of the static RPA (RPA_UKS::eta_)
+    /// If >= 0: instead of the BSE excitation energy (X, Y ignored), the
+    /// energy of this level (absolute MO index in vmin..cmax) of spin
+    /// qp_spin (0 alpha, 1 beta); KS-degenerate levels of that spin share
+    /// the weight (gradient of their mean)
+    Index qp_level = -1;
+    Index qp_spin = 0;
+    /// Response of the QP corrections of both spins (as BSEGradientInput:
+    /// plasmon-pole model or the exact Sigma_c, G0W0 or evGW; the screening
+    /// is spin summed, Sigma_x and Sigma_c of each spin with its own MOs)
+    bool qp_response = false;
+    Index qpmin = 0;
+    Index qpmax = -1;
+    std::array<Eigen::VectorXd, 2> qp_energies;  // qpmin..qpmax per spin
+    std::string sigma_integrator = "ppm";        // ppm or exact
+    double sigma_eta = 1e-3;                     // gw.eta
+    double ppm_imag = 0.5;
+    bool qp_selfconsistent = false;  // evGW
+    std::string out_of_window_shift = "max";
+    double out_of_window_fit_fraction = 0.3;
+    /// only the relaxed density (default); false also gives the nuclear
+    /// gradient dOmega/dR (needs libint2 derivative integrals)
+    bool density_only = true;
+  };
+  struct BSEGradientResultUKS {
+    double omega = 0.0;  // rebuilt excitation energy (equals the BSE one)
+    /// relaxed difference density (AO): total and per spin, so that
+    /// dOmega/dlambda = Tr(h' P) for a spin-independent perturbation and
+    /// Tr(h'_a P_a) + Tr(h'_b P_b) in general
+    Eigen::MatrixXd relaxed_density;
+    std::array<Eigen::MatrixXd, 2> relaxed_density_spin;
+    Index zvector_iterations = 0;
+    /// max deviation of the QP (RPA, evGW) energies rebuilt from the orbitals
+    /// from the input ones (qp_response only)
+    double qp_rebuild_error = 0.0;
+    double rpa_rebuild_error = 0.0;
+    /// dOmega/dR (Natoms x 3, Hartree/Bohr) unless density_only
+    Eigen::MatrixXd gradient;
+  };
+  /// Relaxed difference density of a UKS BSE excitation energy (TDA or full)
+  /// with static RPA screening, or of the QP energy of one level of one
+  /// spin: the Lagrangian of BSEExcitationGradient for the UKS reference in
+  /// orb (orbital response by an unrestricted Z-vector, response of the
+  /// spin-summed screening and, with qp_response, of the ppm G0W0/evGW
+  /// corrections of both spins), no nuclear gradient. Derivation in
+  /// bsegradient_uks.cc.
+  BSEGradientResultUKS BSEExcitationRelaxedDensityUKS(
+      const Orbitals& orb, const BSEGradientInputUKS& input);
+  /// The input of BSEExcitationRelaxedDensityUKS for UKS exciton `index`
+  /// (0-based) of a GW-BSE run stored in orb. Throws for off-diagonal Hqp
+  /// and QSGW.
+  static BSEGradientInputUKS BSEGradientInputUKSFromOrbitals(
+      const Orbitals& orb, Index index);
+  /// The input for the energy of QP level `level` of spin `spin` (0 alpha,
+  /// 1 beta) of a UKS GW run in orb (window: the RPA window).
+  static BSEGradientInputUKS QPGradientInputUKSFromOrbitals(const Orbitals& orb,
+                                                            Index level,
+                                                            Index spin);
+  /// Switches on the QP-correction response for gw.mode G0W0/evGW with the
+  /// ppm or exact self-energy; false (input unchanged) otherwise.
+  static bool ConfigureQPResponseUKS(BSEGradientInputUKS& input,
+                                     const Orbitals& orb,
+                                     const tools::Property& gwbse, Logger* log);
+
   /// Relaxed density matrix (AO, total, both spins) of a state of a GW-BSE
   /// run stored in orb: a singlet or triplet BSE state (ground-state
   /// density plus the relaxed difference density of BSEGradientResult), or
   /// a perturbative QP level (PQP state; the density of the system with one
-  /// electron added to an empty level or removed from an occupied one).
+  /// electron added to an empty level or removed from an occupied one); for
+  /// an open-shell (UKS) reference a UKS exciton (xuN) or a perturbative QP
+  /// level of one spin (pqpaN, pqpbN), ppm self-energy for the QP response.
   /// Orbital relaxation always, the response of the QP corrections if
   /// qp_response and covered (ConfigureQPResponse). Needs this engine
   /// initialized with the DFT options of the run (xtp, RI, closed shell,

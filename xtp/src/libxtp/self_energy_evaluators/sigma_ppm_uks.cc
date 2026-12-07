@@ -143,5 +143,80 @@ double Sigma_PPM_UKS::CalcCorrelationOffDiagElement(Index gw_level1,
   return sigma_c;
 }
 
+Eigen::MatrixXd Sigma_PPM_UKS::CalcCorrelationOffDiag(
+    const Eigen::VectorXd& frequencies) const {
+  // as Sigma_PPM::CalcCorrelationOffDiag, with this spin's energies and
+  // integrals and the shared (spin-summed) plasmon-pole model:
+  // Sigma_mn = A_mn + A_nm, A_mn = sum_{l,P} X_m(l,P) M_n(l,P),
+  //   X_m(l,P) = fac_P M_m(l,P) t/(t^2+eta^2),  t = w_m - e_l -+ Omega_P
+  const Index lumo = opt_.homo + 1 - opt_.rpamin;
+  const double eta2 = opt_.eta * opt_.eta;
+  const Index levelsum = Mmn_.nsize();
+  const Index auxsize = Mmn_.auxsize();
+  const Index qpmin_offset = opt_.qpmin - opt_.rpamin;
+  const Eigen::VectorXd& ppm_weight = ppm_->getPpm_weight();
+  const Eigen::VectorXd& ppm_freqs = ppm_->getPpm_freq();
+  const Eigen::ArrayXd energies = getSpinRPAInputEnergies().array();
+  const Eigen::MatrixXd A =
+      PairContraction(levelsum, [&](Index m, Eigen::MatrixXd& X) {
+        const Eigen::MatrixXd& M = Mmn_[m + qpmin_offset];
+        X.resize(levelsum, auxsize);
+        const double w = frequencies(m);
+        Eigen::ArrayXd t(levelsum);
+        for (Index i_aux = 0; i_aux < auxsize; ++i_aux) {
+          if (ppm_weight(i_aux) < 1.e-9) {
+            X.col(i_aux).setZero();
+            continue;
+          }
+          const double ppm_freq = ppm_freqs(i_aux);
+          const double fac = 0.25 * ppm_weight(i_aux) * ppm_freq;
+          t = w - energies;
+          t.head(lumo) += ppm_freq;
+          t.tail(levelsum - lumo) -= ppm_freq;
+          X.col(i_aux) =
+              (fac * M.col(i_aux).array() * t / (t.abs2() + eta2)).matrix();
+        }
+      });
+  Eigen::MatrixXd result = A + A.transpose();
+  result.diagonal().setZero();
+  return result;
+}
+
+Sigma_base::DiagPoleForm Sigma_PPM_UKS::PoleForm(Index gw_level) const {
+  const Index qpmin_offset = opt_.qpmin - opt_.rpamin;
+  return Sigma_base::DiagPoleForm{
+      ExactPoles{getSpinRPAInputEnergies(), opt_.homo + 1 - opt_.rpamin,
+                 ppm_->getPpm_freq(), opt_.eta},
+      Mmn_[gw_level + qpmin_offset].data(), mode_factors_.data(), 1.0};
+}
+
+Sigma_base::ScreeningData Sigma_PPM_UKS::ScreeningDump(
+    const Eigen::VectorXd& nu) const {
+  // one pole per mode of the frame, a_ii = w_i Omega_i (see Sigma_PPM)
+  Sigma_base::ScreeningData data;
+  const Eigen::VectorXd& w = ppm_->getPpm_weight();
+  data.omegas = ppm_->getPpm_freq();
+  data.strength = w;
+  data.frame_weights = w;
+  // W was built with both spins' energies
+  const Eigen::VectorXd& ea = rpa_.getRPAInputEnergiesAlpha();
+  const Eigen::VectorXd& eb = rpa_.getRPAInputEnergiesBeta();
+  data.energies.resize(ea.size() + eb.size());
+  data.energies << ea, eb;
+  const Index n = w.size();
+  data.frame_moments.resize(n, 3);
+  data.frame_eps_inv_imag.resize(n, nu.size());
+  for (Index i = 0; i < n; ++i) {
+    const double W = data.omegas(i);
+    data.frame_moments(i, 0) = w(i);
+    data.frame_moments(i, 1) = w(i) * W;
+    data.frame_moments(i, 2) = w(i) * W * W;
+    for (Index j = 0; j < nu.size(); ++j) {
+      data.frame_eps_inv_imag(i, j) = -w(i) * W * W / (nu(j) * nu(j) + W * W);
+    }
+  }
+  return data;
+}
+
 }  // namespace xtp
 }  // namespace votca
