@@ -9,6 +9,7 @@
 <!--functional>XC_GGA_X_PBE XC_GGA_C_PBE</functional-->
 <functional>XC_HYB_GGA_XC_PBEH</functional>
 <basisset>3-21G</basisset>
+<auxbasisset>aux-def2-svp</auxbasisset>
 <initial_guess>huckel</initial_guess>
 <xtpdft>
 <screening_eps>1e-9</screening_eps>
@@ -28,7 +29,7 @@
   <mixing_max>0.98</mixing_max>
   <mixing_end>0.8</mixing_end>
 </convergence>
-<integration_grid>medium</integration_grid>
+<integration_grid>coarse</integration_grid>
 </xtpdft>
 </dftpackage>
   <tasks>input,dft,parse,gwbse</tasks>

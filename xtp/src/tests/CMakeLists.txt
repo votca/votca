@@ -432,10 +432,10 @@ if(RUN_XTP_INTEGRATIONTESTS)
     message(STATUS "Skipping XML comparison test for integration_Run_xtp_parallel_qmmm_relaxed_xu (votca_compare_xml not found)")
   endif()
 
-  # The methane cation in the QP states pqpa4 (alpha HOMO removed: the
-  # dication) and pqpb4 (beta LUMO filled: the neutral molecule): the polar
-  # regions see the relaxed density of the ion state (UKS Z-vector and
-  # response of the G0W0 corrections).
+  # The methane cation in the QP state pqpa4 (alpha HOMO removed: the
+  # dication): the polar regions see the relaxed density of the ion state
+  # (UKS Z-vector and response of the G0W0 corrections). One job only, the
+  # beta levels go through the same code (qmmm_screened_ionqp has both).
   set(RUNPATH ${CMAKE_CURRENT_BINARY_DIR}/Run_xtp_parallel_qmmm_relaxed_ionqp)
   file(MAKE_DIRECTORY ${RUNPATH})
   execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/system.xml ${RUNPATH}/system.xml)
@@ -1005,6 +1005,8 @@ set(XTP_HEAVY_TESTS
   integration_Compare_xtp_parallel_qmmm_relaxed_output
   integration_Run_xtp_parallel_qmmm_relaxed_xu
   integration_Compare_xtp_parallel_qmmm_relaxed_xu_output
+  integration_Run_xtp_parallel_qmmm_relaxed_ionqp
+  integration_Compare_xtp_parallel_qmmm_relaxed_ionqp_output
   integration_Run_xtp_parallel_eqm_run
   integration_Compare_xtp_parallel_eqm_run_output
   integration_Compare_xtp_parallel_eqm_run_output2

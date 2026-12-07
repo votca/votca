@@ -46,7 +46,7 @@ class Vxc_Potential {
     Eigen::MatrixXd vxc_beta;
   };
 
-  explicit Vxc_Potential(const Grid& grid) : grid_(grid) {};
+  explicit Vxc_Potential(const Grid& grid) : grid_(grid){};
   ~Vxc_Potential();
 
   static double getExactExchange(const std::string& functional);
@@ -95,6 +95,36 @@ class Vxc_Potential {
   /// all k. Throws if the functional has no second derivatives in libxc.
   std::vector<std::array<Eigen::MatrixXd, 2>> IntegrateFXCSpin(
       const Eigen::MatrixXd& dmat_alpha, const Eigen::MatrixXd& dmat_beta,
+      const std::vector<std::array<Eigen::MatrixXd, 2>>& response) const;
+  /// The ground-state part of IntegrateFXCSpin for many responses at the
+  /// same spin densities (e.g. the iterations of a UKS Z-vector solve), as
+  /// FXCKernel for IntegrateFXC: per kept grid point the weight, both
+  /// density gradients and the polarized derivatives of libxc. The AO
+  /// values and gradients of the kept points are kept as well if they fit
+  /// into max_ao_cache_bytes (an upper bound from all grid points is
+  /// checked); otherwise they are recomputed in every application.
+  struct FXCKernelSpin {
+    struct Box {
+      std::vector<Index> points;  // indices in the box of the kept points
+      Eigen::RowVectorXd w;
+      Eigen::MatrixXd vsigma;      // 3 x nk
+      Eigen::MatrixXd v2rho2;      // 3 x nk
+      Eigen::MatrixXd v2rhosigma;  // 6 x nk
+      Eigen::MatrixXd v2sigma2;    // 6 x nk
+      Eigen::Matrix3Xd grad_a, grad_b;
+      Eigen::MatrixXd phi;   // nf x nk (only with the AO cache)
+      Eigen::MatrixXd dphi;  // nf x 3 nk, point by point (AO cache)
+    };
+    std::vector<Box> boxes;
+    Index n_ao = 0;
+    bool ao_cached = false;
+  };
+  FXCKernelSpin PrepareFXCSpin(const Eigen::MatrixXd& dmat_alpha,
+                               const Eigen::MatrixXd& dmat_beta,
+                               double max_ao_cache_bytes = 256e6) const;
+  /// IntegrateFXCSpin with a prepared kernel (the same results)
+  std::vector<std::array<Eigen::MatrixXd, 2>> ApplyFXCSpin(
+      const FXCKernelSpin& kernel,
       const std::vector<std::array<Eigen::MatrixXd, 2>>& response) const;
 
   // ===========================================================================

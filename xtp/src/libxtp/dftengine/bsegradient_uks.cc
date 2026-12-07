@@ -73,6 +73,7 @@
 
 // Standard includes
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <functional>
 #include <string>
@@ -124,6 +125,15 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
         "BSEExcitationRelaxedDensityUKS: the nuclear gradient needs libint2 "
         "derivative integrals");
   }
+  // wall time of the phases, logged at the end
+  std::vector<std::pair<std::string, double>> phase_times;
+  auto phase_start = std::chrono::steady_clock::now();
+  auto phase = [&](const std::string& name) {
+    const auto now = std::chrono::steady_clock::now();
+    phase_times.emplace_back(
+        name, std::chrono::duration<double>(now - phase_start).count());
+    phase_start = now;
+  };
   Orbitals work = orb;
   Prepare(work);
   const QMMolecule& mol = work.QMAtoms();
@@ -256,6 +266,7 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
   auto g = [&](std::size_t s, Index P) {
     return Eigen::Map<Eigen::MatrixXd>(gmat[s].col(P).data(), nw, nw);
   };
+  phase("setup and integrals B");
   // weights of dOmega on the energies: wA on those of the BSE Hamiltonian
   // (or on the target QP level), w on those of the RPA screening
   std::array<Eigen::VectorXd, 2> w{Eigen::VectorXd::Zero(nw),
@@ -450,6 +461,7 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
   std::array<Eigen::VectorXd, 2> u{Eigen::VectorXd::Zero(nmo),
                                    Eigen::VectorXd::Zero(nmo)};
   std::array<Eigen::MatrixXd, 2> Vxc_mo;
+  phase("BSE energy and partial derivatives");
   if (!in.qp_response) {
     // all energies are KS energies plus fixed shifts
     for (std::size_t s = 0; s < 2; ++s) {
@@ -1065,6 +1077,7 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
       finish(reverse, dsigma, poles);
     }
   }
+  phase("QP-correction response");
   // ---- explicit derivative of the integrals B^s = (R|pq) L: metric term
   // (needs g and B), then the three-center term with gL
   Eigen::MatrixXd grad;
@@ -1092,6 +1105,7 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
         });
   }
 
+  phase("integral derivatives of B");
   // ---- orbital part Q_s (all MOs r, window p)
   std::array<Eigen::MatrixXd, 2> Q{Eigen::MatrixXd::Zero(nmo, nmo),
                                    Eigen::MatrixXd::Zero(nmo, nmo)};
@@ -1117,6 +1131,10 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
       gmat[s].resize(0, 0);
     }
   }
+  // XC kernel at the ground-state spin densities, for all Fock responses
+  // below (Z-vector iterations, Gu, G[P])
+  const Vxc_Potential<Vxc_Grid>::FXCKernelSpin fxc_kernel =
+      vxc.PrepareFXCSpin(sp[0].P0, sp[1].P0);
   // v_xc expectation values (QP response): orbital part 2 u_p Vxc_rp, and
   // the XC-kernel response Gu_t = sum_s f_xc^{ts} U_s, U_s = C diag(u) C^T
   const bool has_u =
@@ -1129,12 +1147,13 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
       Uao[s] = sp[s].C * u[s].asDiagonal() * sp[s].C.transpose();
     }
     const std::vector<std::array<Eigen::MatrixXd, 2>> G =
-        vxc.IntegrateFXCSpin(sp[0].P0, sp[1].P0, {Uao});
+        vxc.ApplyFXCSpin(fxc_kernel, {Uao});
     for (std::size_t s = 0; s < 2; ++s) {
       Gu[s] = sp[s].C.transpose() * G[0][s] * sp[s].C;
     }
   }
 
+  phase("orbital part Q, v_xc terms");
   // ---- same-space blocks and diagonal: D_s
   const double kDegenerate = 1e-8;
   // and the energy-weighted density W_s (overlap derivative, -Tr(W S^R)):
@@ -1176,7 +1195,7 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
       dao[s] = sp[s].C * d[s] * sp[s].C.transpose();
     }
     std::vector<std::array<Eigen::MatrixXd, 2>> G =
-        vxc.IntegrateFXCSpin(sp[0].P0, sp[1].P0, {dao});
+        vxc.ApplyFXCSpin(fxc_kernel, {dao});
     const Eigen::MatrixXd J = ERIs_.CalculateERIs_3c(dao[0] + dao[1]);
     std::array<Eigen::MatrixXd, 2> out;
     for (std::size_t s = 0; s < 2; ++s) {
@@ -1267,6 +1286,7 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
     }
   }
 
+  phase("Z-vector");
   // ---- relaxed density
   result.relaxed_density =
       Eigen::MatrixXd::Zero(sp[0].C.rows(), sp[0].C.rows());
@@ -1345,6 +1365,20 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
     // XC: d/dt of the UKS ground-state XC gradient along P_s + U_s
     grad += vxc.GradientResponseUKS(sp[0].P0, sp[1].P0, Pxc[0], Pxc[1], mol);
     result.gradient = grad;
+  }
+  phase(in.density_only ? "relaxed density" : "relaxed density, gradient");
+  {
+    double total = 0.0;
+    for (const auto& pt : phase_times) {
+      total += pt.second;
+    }
+    XTP_LOG(Log::info, *pLog_)
+        << TimeStamp() << " UKS Lagrangian timing (s), total " << total
+        << std::flush;
+    for (const auto& pt : phase_times) {
+      XTP_LOG(Log::info, *pLog_)
+          << "   " << pt.first << ": " << pt.second << std::flush;
+    }
   }
   XTP_LOG(Log::error, *pLog_)
       << TimeStamp()

@@ -480,7 +480,9 @@ void CheckRelaxedDensities(const std::string& functional, const Windows& w,
 // Release here: with all cases the test ran for more than 1500 s in the CI
 // Debug jobs. They keep the level gradients, the two full-BSE gradients,
 // which also go through the TDA terms, and the TDA part of the
-// root-following test.
+// root-following test. The UKS tests keep one representative of each
+// path: the TDA (and for the closed-shell density one full-BSE) cases,
+// one field direction, ppm G0W0 and exact evGW, one QP level.
 #ifdef NDEBUG
 const bool kAllCases = true;
 #else
@@ -728,6 +730,9 @@ BOOST_AUTO_TEST_CASE(uks_relaxed_density_closed_shell_equals_rks) {
   const Index homo = orb.getHomo();
   for (bool tda : {true, false}) {
     for (bool singlet : {true, false}) {
+      if (!kAllCases && tda != singlet) {
+        continue;  // Debug: TDA singlet and full-BSE triplet
+      }
       Orbitals o = orb;
       Eigen::VectorXd X, Y;
       const double omega = SolveBSE(o, w, singlet, tda, &X, &Y);
@@ -822,6 +827,11 @@ BOOST_AUTO_TEST_CASE(uks_qp_response_closed_shell_equals_rks) {
   for (const std::string integrator : {"ppm", "exact"}) {
     for (bool evgw : {false, true}) {
       for (bool level : {false, true}) {
+        // Debug: ppm G0W0 exciton and exact evGW QP level only
+        if (!kAllCases && !((integrator == "ppm" && !evgw && !level) ||
+                            (integrator == "exact" && evgw && level))) {
+          continue;
+        }
         DFTEngine::BSEGradientInput in;
         in.vmin = w.vmin;
         in.cmax = w.cmax;
@@ -910,6 +920,9 @@ BOOST_AUTO_TEST_CASE(uks_relaxed_density_finite_field) {
   AOOverlap overlap;
   overlap.Fill(dftbasis);
   for (bool tda : {true, false}) {
+    if (!kAllCases && !tda) {
+      continue;  // Debug: TDA only
+    }
     Orbitals o = orb;
     DFTEngine::BSEGradientInputUKS in;
     const double omega = SolveBSE_UKS(o, w, tda, &in);
@@ -919,7 +932,8 @@ BOOST_AUTO_TEST_CASE(uks_relaxed_density_finite_field) {
     BOOST_CHECK_SMALL(
         (res.relaxed_density.cwiseProduct(overlap.Matrix())).sum(), 1e-8);
     const double f = 2e-4;
-    for (Index k : {2, 0}) {
+    for (Index k :
+         kAllCases ? std::vector<Index>{2, 0} : std::vector<Index>{2}) {
       const Eigen::MatrixXd& rk = dipole.Matrix()[k];
       Eigen::Vector3d field = Eigen::Vector3d::Zero();
       field(k) = f;
@@ -977,6 +991,9 @@ BOOST_AUTO_TEST_CASE(uks_gradient_closed_shell_equals_rks) {
     // 0: fixed, 1: G0W0 response, 2: evGW response, 3: G0W0 QP level,
     // 4, 5: G0W0 and evGW with the exact self-energy
     for (int mode = 0; mode < (tda ? 6 : 1); ++mode) {
+      if (!kAllCases && (!tda || (mode != 3 && mode != 5))) {
+        continue;  // Debug: the QP level and exact evGW (TDA)
+      }
       const bool level = (mode == 3);
       DFTEngine::BSEGradientInput in;
       in.vmin = w.vmin;
@@ -1059,6 +1076,9 @@ BOOST_AUTO_TEST_CASE(uks_gradient_finite_differences) {
       0.23, 0.57, -0.29;
   d /= d.norm();
   for (bool tda : {true, false}) {
+    if (!kAllCases && !tda) {
+      continue;  // Debug: TDA only
+    }
     Orbitals o = orb;
     DFTEngine::BSEGradientInputUKS in;
     const double omega = SolveBSE_UKS(o, w, tda, &in);
@@ -1092,6 +1112,9 @@ BOOST_AUTO_TEST_CASE(uks_exciton_overlaps_root_following) {
   const std::string functional = "XC_HYB_GGA_XC_PBEH";
   const Windows w{0, 23, 0, 23};
   for (bool tda : {true, false}) {
+    if (!kAllCases && !tda) {
+      continue;  // Debug: TDA only
+    }
     DFTEngine d0;
     InitializeEngine(d0, functional, Eigen::Vector3d::Zero(), 1, 2);
     Orbitals o0 = RunSCF(WaterPositions(), d0, 1, 2);
@@ -1162,6 +1185,9 @@ BOOST_AUTO_TEST_CASE(uks_level_gradients_finite_differences) {
   for (const auto& target : targets) {
     const Index level = target.first;
     const Index spin = target.second;
+    if (!kAllCases && !(spin == 1 && level == homo_b + 1)) {
+      continue;  // Debug: beta LUMO only
+    }
     Orbitals o = orb;
     DFTEngine::BSEGradientInputUKS in;
     SolveBSE_UKS(o, w, true, &in);
