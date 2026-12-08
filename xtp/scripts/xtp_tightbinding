@@ -139,12 +139,20 @@ Coherent wavepacket dynamics
     master with it):
 
     master (thermalising, deterministic):
-        Markovian master equation (Davies / secular Bloch-Redfield) in the
-        eigenbasis of the orthogonalised H. Every basis state has its own
-        bath with the spectrum of the OU noise (--noise-sigma, --noise-tau)
-        made to obey detailed balance at --temperature: populations relax to
-        the Gibbs state, coherences dephase. Degenerate levels are treated
-        together. Second order in the system-bath coupling (weak coupling,
+        Markovian Bloch-Redfield master equation. Every basis state has its
+        own bath (--bath) with the spectrum of the OU noise (--noise-sigma,
+        --noise-tau) made to obey detailed balance at --temperature:
+        populations relax towards the Gibbs state, coherences dephase.
+        --master-form redfield (default): full Redfield equation, keeps the
+        coherences between eigenstates (local excitations spread at the
+        coherent speed, then diffuse); cost O(dim^3) per step; positivity
+        not guaranteed (most negative eigenvalue reported).
+        --master-form davies: secular form in the eigenbasis (degenerate
+        levels together), positive, exact Gibbs stationary state, but only
+        valid when level spacings exceed hbar * rates; in extended systems
+        it spreads local excitations unphysically fast (secular ratio
+        reported). Valid regime of both: sigma*tau/hbar < 1 (Markov) and
+        reorganisation sigma^2/(2kT) small against the couplings. Second order in the system-bath coupling (weak coupling,
         one-phonon): relaxation over gaps much larger than hbar/tau is
         suppressed by the Lorentzian tail of the OU spectrum. Incoherent
         (Marcus) hopping in the strong-coupling limit is the domain of the
@@ -2280,10 +2288,16 @@ class TBDynamics:
                          degeneracy_eV: float = 1e-6,
                          bath: str = 'state',
                          ct_scale: float = 1.0,
-                         tt_scale: float = 1.0) -> Dict:
+                         tt_scale: float = 1.0,
+                         form: str = 'davies',
+                         rtol: float = 1e-6) -> Dict:
         """
-        Thermalising Markovian master equation (Davies / secular
-        Bloch-Redfield) in the eigenbasis of the orthogonalised H.
+        Thermalising Markovian master equation in the eigenbasis of the
+        orthogonalised H. form='davies' (default): secular Bloch-Redfield,
+        described below. form='redfield': the full (non-secular) Redfield
+        equation, see propagate_redfield (rtol: its integrator tolerance).
+
+        Davies form:
 
         System-bath coupling H_SB = sum_b (sum_k A_bk |k><k|) B_b over the
         orthonormalised basis states k, with independent baths b
@@ -2308,8 +2322,24 @@ class TBDynamics:
         Deterministic: no realisations. Requires dim^2 memory and an
         eigendecomposition; cost O(dim^3) for the generator.
 
+        The secular approximation needs level spacings large compared with
+        the relaxation and dephasing rates. In extended systems (many
+        levels in a band) it fails: dropping the coherences between
+        eigenstates turns a local excitation into a mixture of delocalised
+        eigenstates within the dephasing time, far faster than the coherent
+        motion. 'secular_ratio' in the result is the median over eigenstates
+        of hbar * (outflow rate) / (gap to the nearest other level); values
+        >~ 1 mean the Davies form is not valid, use form='redfield'.
+
         Returns the same keys as propagate_pure plus 'temperature_K'.
         """
+        if form == 'redfield':
+            return self.propagate_redfield(
+                psi0_or_rho0, t_max_fs, dt_fs, sigma_eV, tau_fs, T_K=T_K,
+                bath=bath, ct_scale=ct_scale, tt_scale=tt_scale, rtol=rtol)
+        if form != 'davies':
+            raise ValueError(f"master form must be 'davies' or 'redfield', "
+                             f"not '{form}'")
         hbar = self.HBAR_EV_FS
         kT = 8.617333262e-5 * T_K
         if kT <= 0:
@@ -2323,15 +2353,7 @@ class TBDynamics:
         Eth = np.sign(U2.T @ self._carrier_sign) * E
 
         def spectrum(dE):
-            """C(dE/hbar) / hbar^2 [1/fs] for energy loss dE of the system."""
-            dE = np.asarray(dE, dtype=float)
-            w = dE / hbar
-            lor = 2.0 * sigma_eV ** 2 * tau_fs / (1.0 + (w * tau_fs) ** 2)
-            x = dE / kT
-            with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
-                f = np.where(np.abs(x) < 1e-8, 1.0 + 0.5 * x,
-                             x / (-np.expm1(-x)))
-            return lor * f / hbar ** 2
+            return self._ou_spectrum(dE, sigma_eV, tau_fs, kT)
 
         # clusters of (near-)degenerate eigenvalues
         clusters = []
@@ -2399,6 +2421,21 @@ class TBDynamics:
         # outflow K_a = sum_a' gam[cl(a), cl(a')] W[a', a] (singletons)
         G_state = gam[np.ix_(cl_of, cl_of)]
         Kd = np.einsum('ab,ba->a', G_state, W)
+        # validity of the secular approximation: outflow (+ pure
+        # dephasing) against the gap to the nearest level of another cluster
+        Ecl = Ec[cl_of]
+        gap = np.full(dim, np.inf)
+        if len(clusters) > 1:
+            Es = np.sort(Ec)
+            pos_c = np.searchsorted(Es, Ecl)
+            lo = np.where(pos_c > 0, Ecl - Es[np.maximum(pos_c - 1, 0)],
+                          np.inf)
+            hi = np.where(pos_c < len(Es) - 1,
+                          Es[np.minimum(pos_c + 1, len(Es) - 1)] - Ecl,
+                          np.inf)
+            gap = np.minimum(lo, hi)
+        secular_ratio = float(np.median(hbar * (Kd + g0 * np.diag(D))
+                                        / np.abs(gap)))
 
         def K_of(ci):
             return K_deg[ci] if ci in K_deg else \
@@ -2500,7 +2537,158 @@ class TBDynamics:
 
         result = dict(t=t_steps, populations=populations, purity=purity,
                       entropy=entropy, ipr=ipr, temperature_K=T_K,
-                      sigma_eV=sigma_eV, tau_fs=tau_fs)
+                      sigma_eV=sigma_eV, tau_fs=tau_fs, form='davies',
+                      secular_ratio=secular_ratio)
+        if tt_rows:
+            result['TT_population'] = tt_pop
+        if sep_rows:
+            result['TT_separated_population'] = tt_sep
+        if msd is not None:
+            result['msd'] = msd
+        return result
+
+    def _ou_spectrum(self, dE, sigma_eV: float, tau_fs: float, kT: float):
+        """C(dE/hbar) / hbar^2 [1/fs] for an energy loss dE of the system:
+        OU (Lorentzian) spectrum made to obey detailed balance at kT,
+        C(w) = 2 sigma^2 tau / (1 + w^2 tau^2) * x / (1 - exp(-x)),
+        x = hbar w / kT."""
+        hbar = self.HBAR_EV_FS
+        dE = np.asarray(dE, dtype=float)
+        w = dE / hbar
+        lor = 2.0 * sigma_eV ** 2 * tau_fs / (1.0 + (w * tau_fs) ** 2)
+        x = dE / kT
+        with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
+            f = np.where(np.abs(x) < 1e-8, 1.0 + 0.5 * x,
+                         x / (-np.expm1(-x)))
+        return lor * f / hbar ** 2
+
+    def _redfield_operators(self, sigma_eV, tau_fs, T_K, bath, ct_scale,
+                            tt_scale):
+        """Time-independent pieces of the Redfield dissipator for baths that
+        are diagonal in the (orthonormalised) basis,
+        A_b = sum_k a_bk |k><k|. With Lambda_b = sum_k a_bk Lambda^(k),
+        Lambda^(k) = U D_k G D_k U^T, D_k = diag(U[k, :]),
+        G_ab = 1/2 C(Eth_b - Eth_a) / hbar^2 (energy loss b -> a; Lamb
+        shift neglected), and Q = A^T A:
+          L    = sum_b A_b Lambda_b            (precomputed, dim x dim)
+          K(r) = sum_b Lambda_b r A_b          (pairs k, k' with Q != 0)
+        Cost O(s dim^3), s = basis states sharing a bath."""
+        kT = 8.617333262e-5 * T_K
+        if kT <= 0:
+            raise ValueError("Redfield needs T > 0")
+        E, U = np.linalg.eigh(self._H_orth)
+        U2 = U ** 2
+        Eth = np.sign(U2.T @ self._carrier_sign) * E
+        G = 0.5 * self._ou_spectrum(Eth[None, :] - Eth[:, None], sigma_eV,
+                                    tau_fs, kT)
+        A = self.bath_coupling(bath, ct_scale, tt_scale)
+        Q = A.T @ A
+        kp, kk = np.nonzero(np.abs(Q) > 1e-14)
+        q = Q[kp, kk]
+        P = U.T                                 # P[:, k] = U[k, :]
+        Sel = sp.csr_matrix((np.ones(len(kp)), (np.arange(len(kp)), kp)),
+                            shape=(len(kp), self.dim))
+        # rows of L: L[k', :] = sum_k Q_k'k ((u_k' o u_k)^T G o u_k^T) U^T
+        R = (G.T @ (P[:, kp] * P[:, kk])) * P[:, kk]
+        Lrow = (Sel.T @ (R * q).T)
+        L = np.asarray(Lrow) @ U.T
+        return dict(U=U, P=P, G=G, L=L, kp=kp, kk=kk, q=q, Sel=Sel, E=E,
+                    Eth=Eth)
+
+    def _redfield_rhs(self, rho, ops):
+        """d rho/dt of the full Redfield equation (orthonormal basis):
+        -i/hbar [H, rho] + K(rho) - L rho + h.c."""
+        H = self._H_orth
+        U, P, G = ops['U'], ops['P'], ops['G']
+        kp, kk, q, Sel = ops['kp'], ops['kk'], ops['q'], ops['Sel']
+        Y = U.T @ rho
+        Wp = P[:, kk] * Y[:, kp]
+        Vp = (q * P[:, kk]) * (G @ Wp)
+        K = U @ np.asarray((Sel.T @ Vp.T).T)
+        D = K - ops['L'] @ rho
+        return (-1j / self.HBAR_EV_FS) * (H @ rho - rho @ H) + D + D.conj().T
+
+    def propagate_redfield(self,
+                           psi0_or_rho0,
+                           t_max_fs: float,
+                           dt_fs: float,
+                           sigma_eV: float,
+                           tau_fs: float,
+                           T_K: float = 300.0,
+                           bath: str = 'state',
+                           ct_scale: float = 1.0,
+                           tt_scale: float = 1.0,
+                           rtol: float = 1e-6) -> Dict:
+        """
+        Full (non-secular) Bloch-Redfield equation, Markovian, second order
+        in the system-bath coupling, with the bath spectrum of
+        propagate_master (OU spectrum with detailed balance at T_K):
+
+          d rho/dt = -i/hbar [H, rho]
+                     + sum_b (Lambda_b rho A_b - A_b Lambda_b rho + h.c.),
+          Lambda_b = sum_ab 1/2 C(E_b - E_a)/hbar^2 (A_b)_ab |a><b|.
+
+        Unlike the Davies (secular) form it keeps the coherences between
+        eigenstates, so a local excitation in an extended system spreads at
+        the speed of the coherent dynamics and then diffuses. Population
+        rates between eigenstates and pure dephasing are those of the
+        Davies form. Validity: weak system-bath coupling (reorganisation
+        sigma^2/(2kT) small against the couplings) and a fast bath
+        (sigma tau / hbar < 1, Markov). Redfield does not guarantee a
+        positive density matrix; 'min_eigenvalue' (the most negative
+        eigenvalue of rho over the run) is reported. Integrated with
+        solve_ivp (RK45, rtol); cost O(dim^3) per right-hand side for
+        baths acting on single basis states.
+
+        Returns the keys of propagate_master plus 'min_eigenvalue'.
+        """
+        from scipy.integrate import solve_ivp
+        dim = self.dim
+        ops = self._redfield_operators(sigma_eV, tau_fs, T_K, bath,
+                                       ct_scale, tt_scale)
+        if np.ndim(psi0_or_rho0) == 2:
+            rho_o = self._sqrt_S @ psi0_or_rho0 @ self._sqrt_S
+        else:
+            psi_o = self._sqrt_S @ np.asarray(psi0_or_rho0, dtype=complex)
+            rho_o = np.outer(psi_o, psi_o.conj())
+        rho_o = rho_o.astype(complex)
+        t_steps = np.arange(0.0, t_max_fs + dt_fs, dt_fs)
+        t_steps = t_steps[t_steps <= t_max_fs + 1e-9]
+
+        def rhs(t, y):
+            return self._redfield_rhs(y.reshape(dim, dim), ops).ravel()
+
+        sol = solve_ivp(rhs, (0.0, t_steps[-1]), rho_o.ravel(),
+                        method='RK45', t_eval=t_steps, rtol=rtol,
+                        atol=rtol * 1e-3)
+        if not sol.success:
+            raise RuntimeError(f"Redfield integration failed: {sol.message}")
+        n_t = len(t_steps)
+        w_frag = self._mulliken_weight_matrix()
+        tt_rows = self._tt_rows()
+        sep_rows = self._tt_rows(separated=True)
+        populations = np.zeros((self.n_frags, n_t))
+        tt_pop = np.zeros(n_t)
+        tt_sep = np.zeros(n_t)
+        purity = np.zeros(n_t)
+        entropy = np.zeros(n_t)
+        ipr = np.zeros(n_t)
+        msd = np.zeros(n_t) if self.fragment_positions is not None else None
+        min_eig = 0.0
+        for ti in range(n_t):
+            rho_t = sol.y[:, ti].reshape(dim, dim)
+            rho_t = 0.5 * (rho_t + rho_t.conj().T)
+            min_eig = min(min_eig, float(np.linalg.eigvalsh(rho_t)[0]))
+            (populations[:, ti], tt_pop[ti], purity[ti], entropy[ti],
+             ipr[ti]) = self._observables_from_rho(rho_t, w_frag, tt_rows)
+            if sep_rows:
+                tt_sep[ti] = float(np.real(np.diag(rho_t))[sep_rows].sum())
+            if msd is not None:
+                msd[ti] = self._compute_msd(populations[:, ti])
+        result = dict(t=t_steps, populations=populations, purity=purity,
+                      entropy=entropy, ipr=ipr, temperature_K=T_K,
+                      sigma_eV=sigma_eV, tau_fs=tau_fs, form='redfield',
+                      min_eigenvalue=min_eig, n_rhs=int(sol.nfev))
         if tt_rows:
             result['TT_population'] = tt_pop
         if sep_rows:
@@ -2635,7 +2823,8 @@ def write_dynamics_hdf5(filepath: str,
 
         if 'decoherence_time' in result and result['decoherence_time'] is not None:
             grp.attrs['decoherence_time_fs'] = result['decoherence_time']
-        for key in ('n_realisations', 'sigma_eV', 'tau_fs', 'temperature_K'):
+        for key in ('n_realisations', 'sigma_eV', 'tau_fs', 'temperature_K',
+                    'form', 'secular_ratio', 'min_eigenvalue'):
             if key in result:
                 grp.attrs[key] = result[key]
 
@@ -2966,6 +3155,15 @@ def main():
                              "Gibbs state at --temperature, same noise "
                              "parameters). Default: coherent without "
                              "--noise-sigma, master with it")
+    parser.add_argument("--master-form", default="redfield",
+                        choices=["redfield", "davies"],
+                        help="master equation: redfield = full Bloch-Redfield "
+                             "(keeps the coherences between eigenstates; "
+                             "needed for extended systems, transport); "
+                             "davies = secular form (positive, Gibbs "
+                             "stationary state; valid only when level "
+                             "spacings exceed the rates, small systems). "
+                             "Default: redfield")
     parser.add_argument("--bath", default="state", choices=["state", "fragment"],
                         help="Energy fluctuations (master and sse): state = "
                              "independent per basis state; fragment = one "
@@ -3157,10 +3355,12 @@ def main():
         header2 = f"{'FE':>6}  {'CT':>6}  {'TT':>6}"
     else:
         header2 = f"{'FE':>6}  {'CT':>6}"
+    wide = len(fragments) > 12      # list the three largest fragments
     print(f"\n{'#':>4}  {'E (eV)':>10}  {'IPR':>6}  " + header2 + "  " +
-          "  ".join(f"{'f'+str(f):>6}" for f in fragments) +
+          ("largest fragment weights" if wide else
+           "  ".join(f"{'f'+str(f):>6}" for f in fragments)) +
           "  Dominant")
-    print("-" * (55 + 8 * len(fragments)))
+    print("-" * (55 + (40 if wide else 8 * len(fragments))))
 
     for n in range(len(evals)):
         evec = evecs[:, n]
@@ -3168,8 +3368,13 @@ def main():
         w = solver.state_weights(evec, assembler, fragments)
         dom_idx = np.argmax(np.abs(evec) ** 2)
         dom = labels[dom_idx] if dom_idx < len(labels) else "?"
-        frag_str = "  ".join(f"{w['fragments'].get(f, 0.0):>6.3f}"
-                              for f in fragments)
+        if wide:
+            top = sorted(fragments, key=lambda f: -w['fragments'].get(f, 0.0))
+            frag_str = "  ".join(f"f{f}:{w['fragments'].get(f, 0.0):.3f}"
+                                 for f in top[:3])
+        else:
+            frag_str = "  ".join(f"{w['fragments'].get(f, 0.0):>6.3f}"
+                                  for f in fragments)
         if args.model == 'transport':
             col2 = f"{w['hole']:>6.3f}  {w['electron']:>6.3f}"
         elif assembler.TT_idx:
@@ -3314,13 +3519,34 @@ def main():
                       f"{dyn_result['decoherence_time']:.1f} fs")
             dyn_mode = 'sse'
         elif prop == 'master':
-            print(f"  Propagation: thermalising master equation at "
-                  f"{args.temperature} K (bath: sigma={args.noise_sigma} meV, "
-                  f"tau={args.noise_tau} fs)")
+            print(f"  Propagation: thermalising master equation "
+                  f"({args.master_form}) at {args.temperature} K (bath: "
+                  f"sigma={args.noise_sigma} meV, tau={args.noise_tau} fs)")
+            markov = sigma_eV * args.noise_tau / dyn.HBAR_EV_FS
+            if markov > 1.0:
+                print(f"  WARNING: sigma*tau/hbar = {markov:.2f} > 1: slow "
+                      f"bath, the Markovian master equation is not valid "
+                      f"(use --propagation sse, or a shorter --noise-tau)")
             dyn_result = dyn.propagate_master(
                 psi0, args.t_max, args.dt, sigma_eV=sigma_eV,
                 tau_fs=args.noise_tau, T_K=args.temperature, bath=args.bath,
-                ct_scale=args.bath_ct_scale, tt_scale=args.bath_tt_scale)
+                ct_scale=args.bath_ct_scale, tt_scale=args.bath_tt_scale,
+                form=args.master_form)
+            if args.master_form == 'davies':
+                sr = dyn_result['secular_ratio']
+                print(f"  Secular ratio (median hbar*rate/level gap): "
+                      f"{sr:.3g}")
+                if sr > 1.0:
+                    print(f"  WARNING: the secular approximation is violated "
+                          f"(ratio > 1): the Davies form spreads local "
+                          f"excitations unphysically fast; use "
+                          f"--master-form redfield")
+            else:
+                me = dyn_result['min_eigenvalue']
+                print(f"  Most negative eigenvalue of rho: {me:.2e}")
+                if me < -1e-2:
+                    print(f"  WARNING: Redfield lost positivity (bath too "
+                          f"strong for second order); results unreliable")
             dyn_mode = 'master'
         else:
             print(f"  Propagation: coherent (exact, eigenbasis)")
@@ -3329,20 +3555,33 @@ def main():
             dyn_mode = 'coherent'
 
         # Print population dynamics summary
-        print(f"\n  Fragment populations at selected times:")
         t_report = dyn_result['t']
         pop = dyn_result['populations']
         t_indices = np.linspace(0, len(t_report)-1, min(6, len(t_report)),
                                 dtype=int)
-        header = f"  {'t(fs)':>8}  " + \
-                 '  '.join(f"{'f'+str(f):>6}" for f in fragments)
-        print(header)
-        print('  ' + '-' * (10 + 8*len(fragments)))
-        for ti in t_indices:
-            row = f"  {t_report[ti]:>8.1f}  " + \
-                  '  '.join(f"{pop[fi,ti]:>6.3f}"
-                            for fi in range(len(fragments)))
-            print(row)
+        if len(fragments) <= 12:
+            print(f"\n  Fragment populations at selected times:")
+            header = f"  {'t(fs)':>8}  " + \
+                     '  '.join(f"{'f'+str(f):>6}" for f in fragments)
+            print(header)
+            print('  ' + '-' * (10 + 8*len(fragments)))
+            for ti in t_indices:
+                row = f"  {t_report[ti]:>8.1f}  " + \
+                      '  '.join(f"{pop[fi,ti]:>6.3f}"
+                                for fi in range(len(fragments)))
+                print(row)
+        else:
+            print(f"\n  Fragment populations at selected times "
+                  f"({len(fragments)} fragments; full data in --output): "
+                  f"fragments carrying the population (1/sum P^2), the "
+                  f"largest three")
+            for ti in t_indices:
+                pp = pop[:, ti]
+                top = np.argsort(pp)[::-1][:3]
+                part = 1.0 / max(float(np.sum(pp ** 2)), 1e-300)
+                print(f"  {t_report[ti]:>8.1f}  {part:>7.1f}   " +
+                      '  '.join(f"f{fragments[i]}:{pp[i]:.3f}"
+                                for i in top))
         if 'TT_population' in dyn_result:
             tt = dyn_result['TT_population']
             sep = dyn_result.get('TT_separated_population')

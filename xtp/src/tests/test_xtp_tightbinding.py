@@ -1786,3 +1786,114 @@ class TestTransportSiteEnergies:
         with pytest.raises(ValueError, match="not in the basis"):
             TBAssembler(hp, hf).assemble(
                 external_site_energies={(0, 0, "hole"): -7.0})
+
+
+def _brute_redfield_rhs(dyn, rho, sigma, tau, T, bath, ct=1.0, tt=1.0):
+    kT = 8.617333262e-5 * T
+    E, U = np.linalg.eigh(dyn._H_orth)
+    Eth = np.sign((U ** 2).T @ dyn._carrier_sign) * E
+    G = 0.5 * dyn._ou_spectrum(Eth[None, :] - Eth[:, None], sigma, tau, kT)
+    out = (-1j / dyn.HBAR_EV_FS) * (dyn._H_orth @ rho - rho @ dyn._H_orth)
+    for a in dyn.bath_coupling(bath, ct, tt):
+        A = np.diag(a)
+        Lb = U @ ((U.T @ A @ U) * G) @ U.T
+        X = Lb @ rho @ A - A @ Lb @ rho
+        out += X + X.conj().T
+    return out
+
+
+def _hole_chain(n, j=-0.028, sigma_dis=0.0, seed=0):
+    PairData = _mod.PairData
+    rng = np.random.default_rng(seed)
+    e = -7.8 + rng.normal(0.0, sigma_dis, n) if sigma_dis else \
+        np.full(n, -7.8)
+    pairs = [PairData(frag_A=i, frag_B=i + 1, model="hole", n_A=1, n_B=1,
+                      monomer_energies_A=np.array([e[i]]),
+                      monomer_energies_B=np.array([e[i + 1]]),
+                      H_AA=np.array([[e[i]]]), S_AA=np.eye(1),
+                      H_BB=np.array([[e[i + 1]]]), S_BB=np.eye(1),
+                      H_AB=np.array([[j]]), S_AB=np.zeros((1, 1)),
+                      diagnostics=DFTDiagnostics(1.0, True))
+             for i in range(n - 1)]
+    asm = TBAssembler(pairs, list(range(n)))
+    H, S = asm.assemble(sparse=False)
+    pos = np.array([[4.0 * i, 0.0, 0.0] for i in range(n)])
+    return TBDynamics(H, S, asm, pos)
+
+
+class TestRedfield:
+
+    def test_rhs_matches_definition(self):
+        """Fast dissipator (site-local baths) = Redfield built from its
+        definition, for SF (FE/CT/TT, several states per fragment, both
+        bath models) and transport (holes with -E)."""
+        rng = np.random.default_rng(3)
+        cases = []
+        pairs, frags = parse_jobs_xml(TEST_XML_SF, "singlet")
+        cases.append(TBAssembler(pairs, frags, sf=True))
+        pairs, frags = parse_jobs_xml(TEST_XML, "transport")
+        cases.append(TBAssembler(pairs, frags))
+        for asm in cases:
+            dyn = TBDynamics(*asm.assemble(sparse=False), asm)
+            n = dyn.dim
+            X = rng.normal(size=(n, n)) + 1j * rng.normal(size=(n, n))
+            rho = X @ X.conj().T
+            rho /= np.trace(rho)
+            for bath in ("state", "fragment"):
+                ops = dyn._redfield_operators(0.03, 20.0, 300.0, bath,
+                                              0.8, 0.7)
+                r1 = dyn._redfield_rhs(rho, ops)
+                r2 = _brute_redfield_rhs(dyn, rho, 0.03, 20.0, 300.0, bath,
+                                         0.8, 0.7)
+                assert np.abs(r1 - r2).max() < 1e-12 * np.abs(r2).max()
+
+    def test_agrees_with_davies_when_secular(self):
+        """Two sites far apart in energy (gap >> rates): the secular
+        approximation holds and both forms give the same populations."""
+        asm, H, S = _two_site(2.4, 2.2, 0.02)
+        dyn = TBDynamics(H, S, asm)
+        kw = dict(sigma_eV=0.02, tau_fs=10.0, T_K=300.0)
+        rd = dyn.propagate_master(dyn.site_excitation(0, 0), 5000.0, 250.0,
+                                  form="davies", **kw)
+        rr = dyn.propagate_master(dyn.site_excitation(0, 0), 5000.0, 250.0,
+                                  form="redfield", rtol=1e-8, **kw)
+        assert rd["secular_ratio"] < 0.2
+        assert np.allclose(rr["populations"], rd["populations"], atol=2e-3)
+        assert np.allclose(rr["populations"].sum(axis=0), 1.0, atol=1e-6)
+        assert rr["min_eigenvalue"] > -1e-3
+        # stationary state close to Gibbs (second order in the coupling)
+        rl = dyn.propagate_master(dyn.site_excitation(0, 0), 1e5, 2.5e4,
+                                  form="redfield", **kw)
+        assert np.allclose(rl["populations"][:, -1],
+                           _gibbs_site_populations(dyn), atol=5e-3)
+
+    def test_extended_chain_spreading(self):
+        """40-site disordered hole chain: the Davies form violates the
+        secular condition and spreads the hole far faster than coherent
+        motion; Redfield follows the coherent spreading at short times."""
+        dyn = _hole_chain(40, sigma_dis=0.05, seed=1)
+        psi = dyn.site_excitation(20, 0)
+        kw = dict(sigma_eV=0.02, tau_fs=10.0, T_K=300.0)
+        coh = dyn.propagate_pure(psi, 20.0, 5.0)["msd"]
+        dav = dyn.propagate_master(psi, 20.0, 5.0, form="davies", **kw)
+        red = dyn.propagate_master(psi, 20.0, 5.0, form="redfield", **kw)
+        assert dav["secular_ratio"] > 1.0
+        assert dav["msd"][1] > 10 * coh[1]
+        assert red["msd"][2] == pytest.approx(coh[2], rel=0.2)
+        assert red["msd"][2] < coh[2] * 1.05
+
+    def test_redfield_hole_thermalises_up(self):
+        """Holes relax to the higher MO in the Redfield form too."""
+        PairData = _mod.PairData
+        p = PairData(frag_A=0, frag_B=1, model="hole", n_A=1, n_B=1,
+                     monomer_energies_A=np.array([-7.2]),
+                     monomer_energies_B=np.array([-7.0]),
+                     H_AA=np.array([[-7.2]]), S_AA=np.eye(1),
+                     H_BB=np.array([[-7.0]]), S_BB=np.eye(1),
+                     H_AB=np.array([[0.02]]), S_AB=np.zeros((1, 1)),
+                     diagnostics=DFTDiagnostics(1.0, True))
+        asm = TBAssembler([p], [0, 1])
+        dyn = TBDynamics(*asm.assemble(sparse=False), asm)
+        r = dyn.propagate_master(dyn.site_excitation(0, 0), 20000.0, 1000.0,
+                                 sigma_eV=0.03, tau_fs=10.0, form="redfield")
+        assert r["populations"][1, -1] > 0.98
