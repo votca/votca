@@ -56,15 +56,17 @@ Supported model types
 
 CT state treatment (singlet/triplet only)
 -----------------------------------------
-Adaptive (default): explicit CT basis for pairs where downfolding is unsafe
-    (xi >= threshold or large PT/RM discrepancy); effective J_diag coupling
-    of bsecoupling (CT folded in, orthogonalised FE basis: S_AB = 0) for
-    safe pairs. Smaller basis.
---explicit-ct: keep CT states for ALL pairs regardless of the safety
-    diagnostic. Avoids sign ambiguity of the scalar J_diag when CT states
-    are near-resonant with FE states (xi ~ 1). Recommended when optical
-    selection rules (J- vs H-aggregate character, oscillator strength
-    distribution) are of interest.
+Adaptive (default): for each pair, the FE (+ TT) and CT states are
+    Loewdin-orthogonalised and xi = max |V| / |E_kept - E_CT| is evaluated.
+    xi >= 0.3: the CT states stay explicit. Otherwise they are folded into
+    an effective Hamiltonian of the kept states, second-order
+    quasi-degenerate perturbation theory (symmetric van Vleck),
+        H_eff_pq = H_pq + 1/2 V_pQ [(E_p - H_QQ)^-1 + (E_q - H_QQ)^-1] V_Qq
+    (full CT block H_QQ): inter-fragment couplings, intra-fragment
+    couplings through the CT states and second-order shifts of the site
+    energies (added per pair). The same scheme is used for FE-FE and FE-TT;
+    the effective couplings of bsecoupling (j_diag, j_pert) are not used.
+--explicit-ct: keep CT states for ALL pairs.
 
 Site energy priority (FE/MO diagonal)
 --------------------------------------
@@ -97,17 +99,9 @@ TT site energy: E_T1(A) + E_T1(B) of the monomers (H_TT_TT; TT binding
 neglected). TT couples to the CT states of its own pair (H_CT_TT; the
 direct FE-TT coupling is not included, and TT states of different pairs
 are not coupled to each other). TT is orthogonal to all other basis
-states (S_CT_TT = 0). Adaptive CT treatment: a pair keeps its CT states
-explicit if FE-CT downfolding is unsafe (bsecoupling diagnostics) or if
-xi_TT = max |<CT|H|TT>| / |E_TT - E_CT| >= 0.3; otherwise the CT states
-are folded into an effective FE-TT coupling, second-order quasi-degenerate
-perturbation theory (symmetric van Vleck) in the Loewdin-orthogonalised
-FE + CT + TT basis of the pair:
-    J_iT = H_iT + 1/2 V_iQ [(E_i - H_QQ)^-1 + (E_T - H_QQ)^-1] V_QT
-(full CT block H_QQ; H_iT is the direct term from the orthogonalisation).
-The second-order shifts of the FE and TT energies are not added, as for
-the FE-FE couplings. --explicit-ct keeps all CT states. TT has no
-transition dipole; in fragment populations it
+states (S_CT_TT = 0). TT is a kept state of the adaptive CT treatment:
+downfolded pairs get the effective FE-TT couplings and the second-order
+TT shift from the same van Vleck Hamiltonian. TT has no transition dipole; in fragment populations it
 counts 0.5/0.5 for its two fragments like a CT state; the TT weight of
 eigenstates and the TT population in dynamics are reported separately.
 
@@ -120,14 +114,24 @@ HDF5 output
 Coherent wavepacket dynamics
 -----------------------------
 --dynamics: propagate a wavepacket under the TB Hamiltonian after solving.
-    Two modes depending on --noise-sigma:
+    Three modes (--propagation; default coherent without --noise-sigma,
+    master with it):
 
-    Noiseless (--noise-sigma 0, default):
+    master (thermalising, deterministic):
+        Markovian master equation (Davies / secular Bloch-Redfield) in the
+        eigenbasis of the orthogonalised H. Every basis state has its own
+        bath with the spectrum of the OU noise (--noise-sigma, --noise-tau)
+        made to obey detailed balance at --temperature: populations relax to
+        the Gibbs state, coherences dephase. Degenerate levels are treated
+        together. The physical choice for transport and relaxation (charges,
+        excitons, fission).
+
+    coherent (--noise-sigma 0):
         Unitary propagation, exact through the eigenbasis of the
         orthogonalised H (time-independent). Produces perfectly coherent
         oscillations.
 
-    Stochastic (--noise-sigma > 0):
+    sse (--propagation sse):
         Stochastic Schrödinger equation (SSE): each of N realisations
         propagates a pure state under H(t) = H_TB + δH(t), where δH(t) is
         Ornstein-Uhlenbeck noise held constant over each step (exact
@@ -154,12 +158,15 @@ Coherent wavepacket dynamics
         gaussian : Gaussian wavepacket centred on --init-frag, width
                    --init-sigma (in fragment units or Angstrom if positions
                    are provided)
-        thermal  : Boltzmann mixture of eigenstates at --thermal-T [K]
-                   (inherently mixed; only meaningful with stochastic mode)
+        thermal  : Boltzmann mixture of eigenstates at --temperature [K]
+                   (mixed; master or sse)
 
     Observables: fragment populations P_i(t), purity Tr(rho^2), von Neumann
     entropy, IPR, mean-square displacement (if fragment positions given),
-    and decoherence time (stochastic only).
+    and decoherence time (sse only). IPR = 1 / sum_i w_i^2 with the Mulliken
+    weights w_i of the basis states. Triplet-pair population with --sf.
+    Bath amplitudes: 1 for fragment and CT states, sqrt(2) for TT (master
+    and sse).
 
 Usage
 -----
@@ -176,21 +183,20 @@ Usage
     xtp_tightbinding --model singlet --input iqm_out.xml --explicit-ct \
         --dynamics --t-max 500 --dt 1 --init-state site --init-frag 0
 
-    # Stochastic dynamics (50 meV noise, 50 fs correlation, 200 realisations)
+    # Thermalising dynamics at 300 K (bath: 50 meV, 50 fs)
     xtp_tightbinding --model singlet --input iqm_out.xml --explicit-ct \
-        --dynamics --t-max 500 --dt 1 \
-        --noise-sigma 50 --noise-tau 50 --n-realisations 200 \
-        --output results.h5
+        --dynamics --t-max 2000 --dt 10 --noise-sigma 50 --noise-tau 50 \
+        --temperature 300 --output results.h5
 
-    # Stochastic dynamics with coupling noise also
-    xtp_tightbinding --model singlet --input iqm_out.xml --explicit-ct \
-        --dynamics --t-max 500 --dt 1 --noise-sigma 50 --noise-tau 50 \
-        --noise-couplings --noise-sigma-coupling 15 --n-realisations 200
+    # Hole transport, thermalising, starting on fragment 0
+    xtp_tightbinding --model hole --input iqm_out.xml --dynamics \
+        --t-max 5000 --dt 20 --noise-sigma 30 --noise-tau 100 --init-frag 0
 
-    # Gaussian wavepacket with thermal initial state
+    # Pure dephasing (classical noise, SSE) with coupling noise
     xtp_tightbinding --model singlet --input iqm_out.xml --explicit-ct \
-        --dynamics --init-state gaussian --init-frag 5 --init-sigma 2.0 \
-        --noise-sigma 30 --noise-tau 100 --n-realisations 500
+        --dynamics --propagation sse --t-max 500 --dt 1 --noise-sigma 50 \
+        --noise-tau 50 --noise-couplings --noise-sigma-coupling 15 \
+        --n-realisations 200
 """
 
 import numpy as np
@@ -594,41 +600,50 @@ def parse_jobs_xml(filepath: str, model: str) -> Tuple[List[PairData], List[int]
 # TB assembler
 # =============================================================================
 
-# Downfolding criterion, as in bsecoupling (BSECoupling::Diagnostics):
-# max |coupling| / |energy gap| to the CT states below this value
+# Downfolding criterion: max |coupling| / |energy gap| between the kept
+# states (FE, TT) and the CT states of a pair, in its orthogonalised basis
 XI_DOWNFOLDING = 0.3
 
 
-def _state_label(model: str, i: int) -> str:
-    return ('s' if model == 'singlet' else 't') + str(i + 1)
+def pair_fe_energies(p: PairData) -> np.ndarray:
+    """FE energies of a pair for the downfolding criterion: the monomer
+    energies when present, else the (normalised) dimer diagonal."""
+    if p.monomer_energies_A is not None and p.monomer_energies_B is not None:
+        return np.concatenate([p.monomer_energies_A[:p.n_A],
+                               p.monomer_energies_B[:p.n_B]])
+    return np.concatenate([np.diag(p.H_AA), np.diag(p.H_BB)])
 
 
-def pair_local_orthogonal(p: PairData, fe_energies: np.ndarray):
+def pair_local_orthogonal(p: PairData, fe_energies: np.ndarray,
+                          use_tt: bool = True):
     """
     The FE + CT (+ TT) basis of one BSE pair as the assembler builds it for
-    explicit CT states (FE diagonal = site energies, unit diagonal of S,
-    raw off-diagonal H and S from bsecoupling), Loewdin-orthogonalised.
+    explicit CT states (FE diagonal = site energies, no intra-fragment FE
+    couplings, unit diagonal of S, the normalised off-diagonal H and S of
+    bsecoupling), Loewdin-orthogonalised.
 
     Returns (H_orth, n_FE, n_CT, has_TT); order FE_A, FE_B, CT, TT.
     """
     n_fe = p.n_A + p.n_B
-    has_tt = p.n_TT > 0
+    has_tt = use_tt and p.n_TT > 0
     dim = n_fe + p.n_CT + (1 if has_tt else 0)
     H = np.zeros((dim, dim))
     S = np.eye(dim)
     H[np.arange(n_fe), np.arange(n_fe)] = fe_energies
     H[:p.n_A, p.n_A:n_fe] = p.H_AB
     S[:p.n_A, p.n_A:n_fe] = p.S_AB
-    q = slice(n_fe, n_fe + p.n_CT)
-    H[:n_fe, q] = p.H_FE_CT
-    S[:n_fe, q] = p.S_FE_CT
-    H[q, q] = p.H_CT_CT
-    S_cc = p.S_CT_CT.copy()
-    np.fill_diagonal(S_cc, 1.0)
-    S[q, q] = S_cc
+    if p.n_CT > 0:
+        q = slice(n_fe, n_fe + p.n_CT)
+        H[:n_fe, q] = p.H_FE_CT
+        S[:n_fe, q] = p.S_FE_CT
+        H[q, q] = p.H_CT_CT
+        S_cc = p.S_CT_CT.copy()
+        np.fill_diagonal(S_cc, 1.0)
+        S[q, q] = S_cc
+        if has_tt:
+            H[q, -1] = p.H_CT_TT
     if has_tt:
         H[-1, -1] = p.E_TT
-        H[q, -1] = p.H_CT_TT
     H = np.triu(H) + np.triu(H, 1).T
     S = np.triu(S) + np.triu(S, 1).T
     w, U = np.linalg.eigh(S)
@@ -639,41 +654,41 @@ def pair_local_orthogonal(p: PairData, fe_energies: np.ndarray):
     return Sm @ H @ Sm, n_fe, p.n_CT, has_tt
 
 
-def tt_downfolding_xi(p: PairData, fe_energies: np.ndarray) -> float:
-    """max_k |<CT_k|H|TT>| / |E_TT - E_CT_k| in the orthogonalised basis."""
-    Ho, n_fe, n_ct, _ = pair_local_orthogonal(p, fe_energies)
-    v = np.abs(Ho[n_fe:n_fe + n_ct, -1])
-    gap = np.abs(Ho[-1, -1] - np.diag(Ho)[n_fe:n_fe + n_ct])
-    return float(np.max(v / np.maximum(gap, 1e-12))) if n_ct else 0.0
-
-
-def effective_fe_tt_coupling(p: PairData, fe_energies: np.ndarray) -> np.ndarray:
+def pair_effective_hamiltonian(p: PairData, fe_energies: np.ndarray,
+                               use_tt: bool = True):
     """
-    Effective coupling of the FE states of a pair to its triplet pair TT
-    with the CT states folded in (second-order quasi-degenerate
-    perturbation theory, symmetric van Vleck form), in the
-    Loewdin-orthogonalised FE + CT + TT basis of the pair:
+    Effective Hamiltonian of the kept states P (FE_A, FE_B and, with
+    use_tt, TT) of one BSE pair with its CT states Q folded in:
+    second-order quasi-degenerate perturbation theory (symmetric van Vleck)
+    in the Loewdin-orthogonalised basis of the pair,
 
-      J_iT = H_iT + 1/2 V_iQ [(E_i - H_QQ)^-1 + (E_T - H_QQ)^-1] V_QT
+      H_eff_pq = H_pq + 1/2 V_pQ [(E_p - H_QQ)^-1 + (E_q - H_QQ)^-1] V_Qq
 
-    H_iT is the direct term that the orthogonalisation creates (TT itself
-    has no direct FE coupling), H_QQ the full CT block. Returns (n_A+n_B,)
-    in eV, FE_A first.
+    with E_p = H_pp and the full CT block H_QQ. This includes the
+    second-order shifts of the diagonal and the couplings between the
+    states of the same fragment through the CT states. Orthonormal basis.
+
+    Returns (H_eff, xi) with xi = max |V_pk| / |E_p - E_k| (p in P, k in Q).
     """
-    Ho, n_fe, n_ct, has_tt = pair_local_orthogonal(p, fe_energies)
-    if not has_tt:
-        raise ValueError(f"Pair {p.frag_A}-{p.frag_B} has no TT state")
-    q = slice(n_fe, n_fe + n_ct)
-    H_qq = Ho[q, q]
-    v_qt = Ho[q, -1]
-    e_t = Ho[-1, -1]
-    eye = np.eye(n_ct)
-    g_t = np.linalg.solve(e_t * eye - H_qq, v_qt)
-    J = np.zeros(n_fe)
-    for i in range(n_fe):
-        g_i = np.linalg.solve(Ho[i, i] * eye - H_qq, v_qt)
-        J[i] = Ho[i, -1] + 0.5 * Ho[i, q] @ (g_i + g_t)
-    return J
+    Ho, n_fe, n_ct, has_tt = pair_local_orthogonal(p, fe_energies, use_tt)
+    P = list(range(n_fe)) + ([n_fe + n_ct] if has_tt else [])
+    Q = list(range(n_fe, n_fe + n_ct))
+    H_pp = Ho[np.ix_(P, P)]
+    if not Q:
+        return H_pp, 0.0
+    V = Ho[np.ix_(P, Q)]
+    H_qq = Ho[np.ix_(Q, Q)]
+    E = np.diag(H_pp)
+    eye = np.eye(len(Q))
+    G = [np.linalg.solve(e * eye - H_qq, V.T) for e in E]   # (n_Q, n_P)
+    H_eff = H_pp.copy()
+    for a in range(len(P)):
+        for b in range(len(P)):
+            H_eff[a, b] += 0.5 * (V[a] @ G[a][:, b] + V[b] @ G[b][:, a])
+    H_eff = 0.5 * (H_eff + H_eff.T)
+    gap = np.abs(E[:, None] - np.diag(H_qq)[None, :])
+    xi = float(np.max(np.abs(V) / np.maximum(gap, 1e-12)))
+    return H_eff, xi
 
 
 class TBAssembler:
@@ -682,7 +697,7 @@ class TBAssembler:
 
     Works for all four model types (hole, electron, singlet, triplet).
     For singlet/triplet, applies the adaptive FE+CT basis strategy:
-    CT states are kept explicit for pairs where downfolding_safe=False,
+    CT states are kept explicit for pairs with xi >= XI_DOWNFOLDING,
     and effective J_diag couplings are used for safe pairs.
 
     Basis ordering:
@@ -711,9 +726,10 @@ class TBAssembler:
         self.state_idx: Dict[Tuple[int, int], int] = {}  # (frag, i) -> global
         self.CT_idx: Dict[Tuple[int, int, int], int] = {}  # (fA,fB,k) -> global
         self.TT_idx: Dict[Tuple[int, int], int] = {}  # (fA,fB) -> global
-        self.xi_TT: Dict[Tuple[int, int], float] = {}
-        # effective FE-TT couplings of downfolded pairs, set by assemble()
-        self.tt_effective: Dict[Tuple[int, int], np.ndarray] = {}
+        self.pair_xi: Dict[Tuple[int, int], float] = {}
+        # effective Hamiltonians of the downfolded BSE pairs (order FE_A,
+        # FE_B[, TT]), set by assemble()
+        self.pair_effective: Dict[Tuple[int, int], np.ndarray] = {}
         self.TT_pairs: List[PairData] = []
         self.explicit_CT_pairs: List[PairData] = []
         self.downfolded_pairs: List[PairData] = []
@@ -787,23 +803,21 @@ class TBAssembler:
         # Sort by (frag_A, frag_B) for deterministic index assignment
         # regardless of the order pairs appear in the XML file.
         is_bse = self.model in ('singlet', 'triplet')
+        # downfolding criterion of every BSE pair, from its own orthogonalised
+        # FE + CT (+ TT) basis (bsecoupling's downfolding_safe flag is not
+        # used: it refers to its own scheme)
+        self.pair_xi = {}
+        if is_bse:
+            for p in self.pairs:
+                _, xi = pair_effective_hamiltonian(
+                    p, pair_fe_energies(p), use_tt=self.sf)
+                self.pair_xi[(p.frag_A, p.frag_B)] = xi
         if self.explicit_ct and is_bse:
             all_unsafe = list(self.pairs)
             all_safe = []
         else:
-            # with sf a pair also keeps its CT states when they cannot be
-            # folded into the FE-TT coupling (xi_TT >= XI_DOWNFOLDING)
-            self.xi_TT = {}
-            if self.sf:
-                for p in self.pairs:
-                    if p.n_TT > 0:
-                        fe = np.concatenate([np.diag(p.H_AA), np.diag(p.H_BB)])
-                        self.xi_TT[(p.frag_A, p.frag_B)] = \
-                            tt_downfolding_xi(p, fe)
-            all_unsafe = [p for p in self.pairs
-                          if is_bse and (not p.downfolding_safe or
-                                         self.xi_TT.get((p.frag_A, p.frag_B),
-                                                        0.0) >= XI_DOWNFOLDING)]
+            all_unsafe = [p for p in self.pairs if is_bse and
+                          self.pair_xi[(p.frag_A, p.frag_B)] >= XI_DOWNFOLDING]
             all_safe = [p for p in self.pairs if p not in all_unsafe]
 
         self.explicit_CT_pairs = sorted(all_unsafe,
@@ -1042,30 +1056,53 @@ class TBAssembler:
                         H[kc, lc] = p.H_CT_CT[k, l]
                         S[kc, lc] = p.S_CT_CT[k, l]
 
-        # --- triplet pair states (sf): orthogonal to all other states ---
-        # explicit CT: TT couples to the CT states of its pair; downfolded:
-        # effective FE-TT coupling (CT folded in, orthogonalised pair basis)
-        self.tt_effective = {}
+        # --- triplet pair states (sf): orthogonal to all other states;
+        # with explicit CT they couple to the CT states of their pair ---
         for p in self.TT_pairs:
-            key = (p.frag_A, p.frag_B)
-            tt = self.TT_idx[key]
+            tt = self.TT_idx[(p.frag_A, p.frag_B)]
             H[tt, tt] = p.E_TT
             if (p.frag_A, p.frag_B, 0) in self.CT_idx:
                 for k in range(p.n_CT):
                     kc = self.CT_idx[(p.frag_A, p.frag_B, k)]
                     H[kc, tt] = H[tt, kc] = p.H_CT_TT[k]
-            else:
+
+        # --- downfolded BSE pairs: effective Hamiltonian of FE_A, FE_B
+        # (and TT) with the CT states folded in, orthonormal pair basis.
+        # Couplings are set, the second-order shifts and intra-fragment
+        # couplings of each pair are added to the site energies ---
+        self.pair_effective = {}
+        if self.model in ('singlet', 'triplet'):
+            for p in self.downfolded_pairs:
+                key = (p.frag_A, p.frag_B)
                 fe = np.array([site_energies.get((p.frag_A, i), 0.0)
                                for i in range(p.n_A)] +
                               [site_energies.get((p.frag_B, j), 0.0)
                                for j in range(p.n_B)])
-                J = effective_fe_tt_coupling(p, fe)
-                self.tt_effective[key] = J
-                fe_idx = ([self.state_idx[(p.frag_A, i)] for i in range(p.n_A)]
-                          + [self.state_idx[(p.frag_B, j)]
-                             for j in range(p.n_B)])
-                for gi, Ji in zip(fe_idx, J):
-                    H[gi, tt] = H[tt, gi] = Ji
+                use_tt = key in self.TT_idx
+                H_eff, _ = pair_effective_hamiltonian(p, fe, use_tt=use_tt)
+                self.pair_effective[key] = H_eff
+                idx = ([self.state_idx[(p.frag_A, i)] for i in range(p.n_A)]
+                       + [self.state_idx[(p.frag_B, j)] for j in range(p.n_B)])
+                n_fe = len(idx)
+                if use_tt:
+                    idx = idx + [self.TT_idx[key]]
+                bare = np.zeros(len(idx))
+                bare[:n_fe] = fe
+                if use_tt:
+                    bare[n_fe] = p.E_TT
+                for a, ga in enumerate(idx):
+                    for b, gb in enumerate(idx):
+                        same_fragment = (a < p.n_A and b < p.n_A) or \
+                            (p.n_A <= a < n_fe and p.n_A <= b < n_fe) or \
+                            (a == b)
+                        if same_fragment:
+                            # increments on top of the site energies (and of
+                            # other pairs' contributions)
+                            H[ga, gb] += H_eff[a, b] - (bare[a] if a == b
+                                                        else 0.0)
+                        else:
+                            H[ga, gb] = H_eff[a, b]
+                            S[ga, gb] = 0.0
 
         # --- off-diagonal blocks ---
         # pairs whose CT states are in the basis get the FE-CT blocks; this
@@ -1078,24 +1115,8 @@ class TBAssembler:
 
             if (self.model in ('hole', 'electron') or
                     (p.frag_A, p.frag_B) not in explicit):
-                # DFT: always direct (no CT downfolding concept)
-                # BSE safe: use effective J_diag
                 if self.model in ('singlet', 'triplet'):
-                    # downfolded pair: the effective coupling J_diag of
-                    # bsecoupling (CT folded in, Loewdin-orthogonalised FE
-                    # basis), so the FE states of the pair are orthogonal.
-                    # (H_AB is the raw projected block and contains no CT.)
-                    for i, ia in enumerate(idx_A):
-                        for j, jb in enumerate(idx_B):
-                            key = (_state_label(self.model, i),
-                                   _state_label(self.model, j))
-                            if key not in p.effective_couplings:
-                                raise ValueError(
-                                    f"Pair {p.frag_A}-{p.frag_B}: no "
-                                    f"effective coupling {key} in the XML")
-                            J = p.effective_couplings[key][0]  # j_diag
-                            H[ia, jb] = H[jb, ia] = J
-                            S[ia, jb] = S[jb, ia] = 0.0
+                    continue  # downfolded pair, done above
                 else:
                     # DFT hole/electron: raw H_AB
                     for i, ia in enumerate(idx_A):
@@ -1403,34 +1424,20 @@ class TBDynamics:
         self._isqrt_S = isqrt_S
         self._orthogonal = bool(np.allclose(S_dense, np.eye(len(S_dense)),
                                             atol=1e-14))
+        # carrier energy = sign * TB energy: holes occupy MO levels, the
+        # energy of a hole in level e is -e (thermal distributions)
+        self._carrier_sign = np.ones(self.dim)
+        if assembler.model == 'hole':
+            self._carrier_sign[:] = -1.0
+        elif assembler.model == 'transport':
+            for (frag, i, carrier), idx in assembler.state_idx.items():
+                if carrier == 'hole':
+                    self._carrier_sign[idx] = -1.0
         self._H_orth  = isqrt_S @ H_dense @ isqrt_S  # H̃ in orthonormal basis
         self._H_dense = H_dense  # original, for noise perturbation
 
-        # Pre-build fragment weight matrix W: W[i,j] = 1 if basis state j
-        # belongs to fragment i, 0 otherwise. Enables fast P_i = W @ |c|^2.
-        self._W = np.zeros((self.n_frags, self.dim))
-        if assembler.model == 'transport':
-            for (frag, si, carrier), idx in assembler.state_idx.items():
-                fi = self.frag_to_idx.get(frag, -1)
-                if fi >= 0:
-                    self._W[fi, idx] = 1.0
-        else:
-            for (frag, si), idx in assembler.state_idx.items():
-                fi = self.frag_to_idx.get(frag, -1)
-                if fi >= 0:
-                    self._W[fi, idx] = 1.0
-            # CT states: assign to frag_A by convention
-            for fA, fB, idx in assembler.pair_state_items():
-                fi = self.frag_to_idx.get(fA, -1)
-                if fi >= 0:
-                    self._W[fi, idx] = 0.5  # split between A and B
-                fi = self.frag_to_idx.get(fB, -1)
-                if fi >= 0:
-                    self._W[fi, idx] = 0.5
-
-        # Attach _W and S to assembler for use by TBSolver.state_weights
-        assembler._W = self._W
-        assembler._S = self._sqrt_S @ self._sqrt_S  # S matrix
+        # fragment weight matrix (1 per fragment state, 0.5/0.5 for CT/TT)
+        self._W = self._mulliken_weight_matrix()
 
     # -------------------------------------------------------------------------
     # Initial state constructors
@@ -1522,8 +1529,12 @@ class TBDynamics:
         evecs  : eigenvectors from TBSolver.solve()
         """
         kT = 8.617333e-5 * T_K  # eV
-        E_min = evals.min()
-        weights = np.exp(-(evals - E_min) / kT)
+        # carrier energies (-E for hole states), from the Mulliken weights
+        S = self._sqrt_S @ self._sqrt_S
+        sgn = np.array([np.sign(np.real(np.conj(v) * (S @ v)) @
+                                self._carrier_sign) for v in evecs.T])
+        e_th = sgn * evals
+        weights = np.exp(-(e_th - e_th.min()) / kT)
         weights /= weights.sum()
         # ρ₀ = Σ_n p_n |n><n|  in site basis
         rho = np.zeros((self.dim, self.dim), dtype=complex)
@@ -1600,15 +1611,15 @@ class TBDynamics:
 
             populations[:, ti] = self._mulliken_populations(psi_site)
             tt_pop[ti] = self._tt_population(psi_site)
-            probs = np.abs(psi_site)**2
-            ipr_arr[ti] = 1.0 / np.sum(probs**2) if np.sum(probs**2) > 0 else 1.0
+            w = np.real(np.conj(psi_site) * (self._sqrt_S @ psi_current))
+            ipr_arr[ti] = 1.0 / np.sum(w ** 2)
 
             if store_coherences:
                 rho_col = np.outer(psi_site, psi_site.conj())
                 coherences[:, :, ti] = np.abs(rho_col)
 
             if msd_arr is not None:
-                msd_arr[ti] = self._compute_msd(probs)
+                msd_arr[ti] = self._compute_msd(populations[:, ti])
 
 
         result = dict(t=t_steps, populations=populations,
@@ -1710,7 +1721,8 @@ class TBDynamics:
         # non-zero off-diagonal couplings (upper triangle, symmetrised)
         exp_dt = np.exp(-dt_fs / tau_fs) if tau_fs > 0 else 0.0
         ou_std = sigma_eV * np.sqrt(1.0 - exp_dt**2)
-        deps = rng.normal(0.0, sigma_eV, (N, dim))
+        scale = self._bath_scales()        # sqrt(2) for TT states
+        deps = rng.normal(0.0, sigma_eV, (N, dim)) * scale
         if noise_on_couplings:
             sigma_coup = (sigma_coupling_eV if sigma_coupling_eV is not None
                           else sigma_eV / 3.0)
@@ -1747,10 +1759,10 @@ class TBDynamics:
             populations[:, ti] = (w_frag @ mull).mean(axis=1)
             if tt_rows:
                 tt_pop[ti] = mull[tt_rows, :].sum(axis=0).mean()
-            probs = np.abs(C) ** 2
-            ipr_arr[ti] = np.mean(1.0 / np.sum(probs ** 2, axis=0))
+            ipr_arr[ti] = np.mean(1.0 / np.sum(mull ** 2, axis=0))
             if msd_arr is not None:
-                msd_arr[ti] = np.mean([self._compute_msd(probs[:, r])
+                fp = w_frag @ mull
+                msd_arr[ti] = np.mean([self._compute_msd(fp[:, r])
                                        for r in range(N)])
             if coh is not None:
                 A = np.abs(C)
@@ -1777,7 +1789,7 @@ class TBDynamics:
                 else:
                     Hr = H0 + (isq * deps[r]) @ isq
                 Psi[:, r] = expm_multiply((-1j * dt / hbar) * Hr, Psi[:, r])
-            deps = deps * exp_dt + rng.normal(0.0, ou_std, (N, dim))
+            deps = deps * exp_dt + rng.normal(0.0, ou_std, (N, dim)) * scale
             if noise_on_couplings:
                 dcoup = dcoup * exp_dt + rng.normal(0.0, ou_std_c, dcoup.shape)
 
@@ -1806,6 +1818,232 @@ class TBDynamics:
             result['msd'] = msd_arr
         if coh is not None:
             result['coherences'] = coh
+        if tt_rows:
+            result['TT_population'] = tt_pop
+        return result
+
+    def _bath_scales(self) -> np.ndarray:
+        """Amplitude of the energy fluctuations of each basis state, in units
+        of sigma: 1 for fragment (FE/MO) and CT states, sqrt(2) for a
+        triplet pair (two triplets fluctuating independently)."""
+        s = np.ones(self.dim)
+        for idx in self.assembler.TT_idx.values():
+            s[idx] = np.sqrt(2.0)
+        return s
+
+    def _observables_from_rho(self, rho_o: np.ndarray, w_frag, tt_rows):
+        """Fragment populations, TT population, purity, entropy and IPR of a
+        density matrix in the orthonormal basis (Mulliken weights of the
+        basis states: w_i = Re[(S^1/2 rho S^-1/2)_ii])."""
+        w = np.real(np.diag(self._sqrt_S @ rho_o @ self._isqrt_S))
+        pops = w_frag @ w
+        tt = float(w[tt_rows].sum()) if tt_rows else 0.0
+        lam = np.clip(np.linalg.eigvalsh(0.5 * (rho_o + rho_o.conj().T)),
+                      0.0, None)
+        purity = float(np.sum(lam ** 2))
+        lam = lam[lam > 1e-12]
+        entropy = float(-np.sum(lam * np.log(lam)))
+        ipr = float(1.0 / np.sum(w ** 2))
+        return pops, tt, purity, entropy, ipr
+
+    def propagate_master(self,
+                         psi0_or_rho0,
+                         t_max_fs: float,
+                         dt_fs: float,
+                         sigma_eV: float,
+                         tau_fs: float,
+                         T_K: float = 300.0,
+                         degeneracy_eV: float = 1e-6) -> Dict:
+        """
+        Thermalising Markovian master equation (Davies / secular
+        Bloch-Redfield) in the eigenbasis of the orthogonalised H.
+
+        System-bath coupling: every orthonormalised basis state k has its
+        own bath, H_SB = sum_k s_k |k><k| B_k (s_k = 1, sqrt(2) for TT),
+        with the bath correlation spectrum of the Ornstein-Uhlenbeck noise of
+        the SSE (variance sigma^2, correlation time tau) made to satisfy
+        detailed balance at T:
+
+          C(w) = 2 sigma^2 tau / (1 + w^2 tau^2) * x / (1 - exp(-x)),
+          x = hbar w / kT,   C(-w) = exp(-x) C(w).
+
+        Rates between eigenstates b -> a: |<a|A_k|b>|^2 C((E_b - E_a)/hbar)
+        / hbar^2 summed over k; coherences dephase with the secular rates
+        (pure dephasing from C(0) = 2 sigma^2 tau). Eigenvalues closer than
+        degeneracy_eV form a cluster: populations and coherences inside a
+        cluster are treated together (no secular approximation there), the
+        coherences between clusters evolve independently (coincident Bohr
+        frequencies of different cluster pairs are not coupled).
+
+        The stationary state is the Gibbs state exp(-H/kT)/Z. In the limit
+        kT >> level spacings the rates are symmetric (the SSE limit).
+        Deterministic: no realisations. Requires dim^2 memory and an
+        eigendecomposition; cost O(dim^3) for the generator.
+
+        Returns the same keys as propagate_pure plus 'temperature_K'.
+        """
+        hbar = self.HBAR_EV_FS
+        kT = 8.617333262e-5 * T_K
+        if kT <= 0:
+            raise ValueError("propagate_master needs T > 0")
+        dim = self.dim
+        E, U = np.linalg.eigh(self._H_orth)
+        sk2 = self._bath_scales() ** 2
+        U2 = U ** 2
+        # thermal (carrier) energies: -E for hole eigenstates (hole and
+        # electron blocks are not coupled, every eigenstate has one carrier)
+        Eth = np.sign(U2.T @ self._carrier_sign) * E
+
+        def spectrum(dE):
+            """C(dE/hbar) / hbar^2 [1/fs] for energy loss dE of the system."""
+            dE = np.asarray(dE, dtype=float)
+            w = dE / hbar
+            lor = 2.0 * sigma_eV ** 2 * tau_fs / (1.0 + (w * tau_fs) ** 2)
+            x = dE / kT
+            with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
+                f = np.where(np.abs(x) < 1e-8, 1.0 + 0.5 * x,
+                             x / (-np.expm1(-x)))
+            return lor * f / hbar ** 2
+
+        # clusters of (near-)degenerate eigenvalues
+        clusters = []
+        start = 0
+        for i in range(1, dim + 1):
+            if i == dim or E[i] - E[i - 1] > degeneracy_eV:
+                clusters.append(np.arange(start, i))
+                start = i
+        n_cl = len(clusters)
+        Ec = np.array([Eth[c].mean() for c in clusters])
+        # Q[k, c] = sum_{a in c} U_ka^2
+        Q = np.stack([U2[:, c].sum(axis=1) for c in clusters], axis=1)
+        gam = spectrum(Ec[:, None] - Ec[None, :])   # gam[c, c']: c -> c'
+        # K_c = sum_k s_k^2 g_kc U_kc U_kc^T, g_kc = sum_c' gam[c,c'] Q[k,c']
+        G_out = Q @ gam.T                            # (dim_k, n_cl)
+        K = [U[:, c].T @ ((sk2 * G_out[:, ci])[:, None] * U[:, c])
+             for ci, c in enumerate(clusters)]
+
+        # --- generator of the cluster-block-diagonal part ---
+        sizes = np.array([len(c) for c in clusters])
+        offs = np.concatenate([[0], np.cumsum(sizes ** 2)])
+        M = int(offs[-1])
+        single = sizes == 1
+        cl_of = np.empty(dim, dtype=int)
+        for ci, c in enumerate(clusters):
+            cl_of[c] = ci
+        state_single = single[cl_of]
+        W = U2.T @ (sk2[:, None] * U2)
+        Gen = np.zeros((M, M), dtype=complex)
+        # singleton -> singleton: Pauli rates R[a, b] (b -> a), vectorised
+        s_idx = np.nonzero(state_single)[0]
+        pos = offs[cl_of[s_idx]]
+        R = W[np.ix_(s_idx, s_idx)] * spectrum(Eth[s_idx][None, :]
+                                               - Eth[s_idx][:, None])
+        Gen[np.ix_(pos, pos)] = R
+        Kd_s = np.array([K[cl_of[a_]][0, 0] for a_ in s_idx])
+        Gen[pos, pos] = np.diag(R) - Kd_s
+        # blocks involving a degenerate cluster
+        for ci, c in enumerate(clusters):
+            Y = U[:, c]
+            n = len(c)
+            sl = slice(offs[ci], offs[ci + 1])
+            if not single[ci]:
+                Iy = np.eye(n)
+                Hc = np.diag(E[c] - E[c].mean())
+                Gen[sl, sl] += (-1j / hbar) * (np.kron(Iy, Hc)
+                                               - np.kron(Hc.T, Iy))
+                Gen[sl, sl] += -0.5 * (np.kron(Iy, K[ci])
+                                       + np.kron(K[ci].T, Iy))
+            for cj, c2 in enumerate(clusters):
+                if single[ci] and single[cj]:
+                    continue
+                # jumps c2 -> c: X = P_c A_k P_c2, vec(X rho X^T) =
+                # (X kron X) vec(rho); column-major vec: row a + n a',
+                # column b + n2 b'
+                Z = U[:, c2]
+                n2 = len(c2)
+                sl2 = slice(offs[cj], offs[cj + 1])
+                T = np.einsum('k,ka,kA,kb,kB->AaBb', sk2, Y, Y, Z, Z,
+                              optimize=True)
+                Gen[sl, sl2] += gam[cj, ci] * T.reshape(n * n, n2 * n2)
+
+        # --- coherences between clusters: independent linear maps ---
+        g0 = float(spectrum(0.0))
+        # between two singleton clusters: scalar rates, vectorised
+        Kd = np.array([K[cl_of[a]][0, 0] if state_single[a] else 0.0
+                       for a in range(dim)])
+        lam_coh = (-1j / hbar) * (E[:, None] - E[None, :]) \
+            - 0.5 * (Kd[:, None] + Kd[None, :]) + g0 * W
+        scalar_coh = (state_single[:, None] & state_single[None, :]
+                      & (cl_of[:, None] != cl_of[None, :]))
+        lam_coh = np.where(scalar_coh, lam_coh, 0.0)
+        step_coh = np.exp(lam_coh * dt_fs)
+        # pairs involving a degenerate cluster: small matrix maps
+        coh_maps = {}
+        for ci, c in enumerate(clusters):
+            for cj, c2 in enumerate(clusters):
+                if ci == cj or (single[ci] and single[cj]):
+                    continue
+                Y, Z = U[:, c], U[:, c2]
+                n, n2 = len(c), len(c2)
+                Mloc = (-1j / hbar) * (np.kron(np.eye(n2), np.diag(E[c]))
+                                       - np.kron(np.diag(E[c2]), np.eye(n)))
+                Mloc += -0.5 * (np.kron(np.eye(n2), K[ci])
+                                + np.kron(K[cj].T, np.eye(n)))
+                # vec(Xc rho Xc2^T) = (Xc2 kron Xc) vec(rho),
+                # column-major vec: index a + n b
+                T = np.einsum('k,ka,kA,kb,kB->baBA', sk2, Y, Y, Z, Z,
+                              optimize=True).reshape(n2 * n, n2 * n)
+                Mloc += g0 * T
+                coh_maps[(ci, cj)] = la.expm(Mloc * dt_fs)
+
+        # --- initial state in the eigenbasis ---
+        if np.ndim(psi0_or_rho0) == 2:
+            rho_o = self._sqrt_S @ psi0_or_rho0 @ self._sqrt_S
+        else:
+            psi_o = self._sqrt_S @ np.asarray(psi0_or_rho0, dtype=complex)
+            rho_o = np.outer(psi_o, psi_o.conj())
+        rho_e = U.T @ rho_o @ U
+
+        t_steps = np.arange(0.0, t_max_fs + dt_fs, dt_fs)
+        n_t = len(t_steps)
+        x0 = np.concatenate([rho_e[np.ix_(c, c)].reshape(-1, order='F')
+                             for c in clusters])
+        w_frag = self._mulliken_weight_matrix()
+        tt_rows = list(self.assembler.TT_idx.values())
+        populations = np.zeros((self.n_frags, n_t))
+        tt_pop = np.zeros(n_t)
+        purity = np.zeros(n_t)
+        entropy = np.zeros(n_t)
+        ipr = np.zeros(n_t)
+
+        P_blk = la.expm(Gen * dt_fs)          # uniform steps
+        x = x0.astype(complex)
+        coh_scalar = rho_e.astype(complex).copy()
+        coh_vecs = {key: rho_e[np.ix_(clusters[key[0]], clusters[key[1]])]
+                    .reshape(-1, order='F') for key in coh_maps}
+        for ti, t in enumerate(t_steps):
+            if ti > 0:
+                x = P_blk @ x
+                for key in coh_vecs:
+                    coh_vecs[key] = coh_maps[key] @ coh_vecs[key]
+            rho_t = np.zeros((dim, dim), dtype=complex)
+            for ci, c in enumerate(clusters):
+                n = len(c)
+                rho_t[np.ix_(c, c)] = x[offs[ci]:offs[ci + 1]].reshape(
+                    n, n, order='F')
+            if ti > 0:
+                coh_scalar = coh_scalar * step_coh
+            rho_t[scalar_coh] = coh_scalar[scalar_coh]
+            for (ci, cj), v in coh_vecs.items():
+                c, c2 = clusters[ci], clusters[cj]
+                rho_t[np.ix_(c, c2)] = v.reshape(len(c), len(c2), order='F')
+            rho_o_t = U @ rho_t @ U.T
+            (populations[:, ti], tt_pop[ti], purity[ti], entropy[ti],
+             ipr[ti]) = self._observables_from_rho(rho_o_t, w_frag, tt_rows)
+
+        result = dict(t=t_steps, populations=populations, purity=purity,
+                      entropy=entropy, ipr=ipr, temperature_K=T_K,
+                      sigma_eV=sigma_eV, tau_fs=tau_fs)
         if tt_rows:
             result['TT_population'] = tt_pop
         return result
@@ -1866,14 +2104,11 @@ class TBDynamics:
             raise ValueError("Initial state has zero norm under S")
         return psi / np.sqrt(norm_sq)
 
-    def _compute_msd(self, probs: np.ndarray) -> float:
-        """Mean-square displacement from fragment probabilities."""
+    def _compute_msd(self, frag_probs: np.ndarray) -> float:
+        """Spread <r^2> - <r>^2 of the (Mulliken) fragment populations."""
         if self.fragment_positions is None:
             return 0.0
-        # MSD = <r²> - <r>²
         pos = self.fragment_positions  # (n_frags, 3)
-        # fragment probability = sum of probabilities of states on that fragment
-        frag_probs = self._W @ probs  # (n_frags,)
         mean_r = frag_probs @ pos     # (3,)
         mean_r2 = frag_probs @ np.sum(pos**2, axis=1)
         return float(mean_r2 - np.sum(mean_r**2))
@@ -1930,7 +2165,7 @@ def write_dynamics_hdf5(filepath: str,
 
         if 'decoherence_time' in result and result['decoherence_time'] is not None:
             grp.attrs['decoherence_time_fs'] = result['decoherence_time']
-        for key in ('n_realisations', 'sigma_eV', 'tau_fs'):
+        for key in ('n_realisations', 'sigma_eV', 'tau_fs', 'temperature_K'):
             if key in result:
                 grp.attrs[key] = result[key]
 
@@ -2227,8 +2462,19 @@ def main():
                         help="Noise correlation time [fs] (default: 50)")
     parser.add_argument("--n-realisations", type=int, default=200,
                         help="Stochastic realisations (default: 200)")
-    parser.add_argument("--thermal-T", type=float, default=300.0,
-                        help="Temperature for thermal initial state [K] (default: 300)")
+    parser.add_argument("--propagation", default=None,
+                        choices=["coherent", "sse", "master"],
+                        help="coherent: noiseless unitary; sse: stochastic "
+                             "Schroedinger equation with classical OU noise "
+                             "(pure dephasing, high-temperature limit, no "
+                             "detailed balance); master: thermalising "
+                             "Markovian master equation (relaxation to the "
+                             "Gibbs state at --temperature, same noise "
+                             "parameters). Default: coherent without "
+                             "--noise-sigma, master with it")
+    parser.add_argument("--temperature", type=float, default=300.0,
+                        help="Temperature [K] of the master equation and of "
+                             "the thermal initial state (default: 300)")
     parser.add_argument("--noise-couplings", action="store_true",
                         help="Also apply OU noise to off-diagonal coupling elements. "
                              "Physical origin: intermolecular motions modulating J. "
@@ -2257,9 +2503,8 @@ def main():
     for p in pairs:
         safe_str = ""
         if isinstance(p.diagnostics, BSEDiagnostics):
-            safe_str = (f"  xi={p.diagnostics.xi:.4f} "
-                        f"PT/RM={p.diagnostics.pt_rm_discrepancy_eV*1000:.1f}meV "
-                        f"safe={p.diagnostics.downfolding_safe}")
+            safe_str = (f"  (bsecoupling: xi={p.diagnostics.xi:.4f} "
+                        f"PT/RM={p.diagnostics.pt_rm_discrepancy_eV*1000:.1f}meV)")
         elif isinstance(p.diagnostics, DFTDiagnostics):
             safe_str = (f"  minS={p.diagnostics.min_S_eigenvalue:.4f} "
                         f"ok={p.diagnostics.basis_ok}")
@@ -2287,7 +2532,11 @@ def main():
     if sf:
         print(f"  Triplet pairs:   {len(assembler.TT_idx)}")
     if args.model in ('singlet', 'triplet'):
-        ct_mode = "all pairs (--explicit-ct)" if explicit_ct else "adaptive"
+        ct_mode = "all pairs (--explicit-ct)" if explicit_ct else \
+            f"adaptive (explicit if xi >= {XI_DOWNFOLDING})"
+        print("  Pair xi (orthogonalised pair basis): " +
+              ", ".join(f"{a}-{b}: {x:.3f}"
+                        for (a, b), x in sorted(assembler.pair_xi.items())))
         print(f"  CT strategy:     {ct_mode}")
         if assembler.explicit_CT_pairs:
             print(f"  Explicit CT pairs:  "
@@ -2321,18 +2570,23 @@ def main():
             print(f"  CT f{fA}-f{fB} k{k+1}: {E:.6f}")
 
     if assembler.TT_idx:
-        print(f"\nTriplet pair (TT) site energies [eV], max |<TT|H|CT>| [eV]:")
+        print(f"\nTriplet pair (TT) energies E_T1(A)+E_T1(B) [eV], "
+              f"max |<TT|H|CT>| [eV]:")
         for p in assembler.TT_pairs:
-            key = (p.frag_A, p.frag_B)
-            line = (f"  TT f{p.frag_A}-f{p.frag_B}: {p.E_TT:.6f}   "
-                    f"{np.abs(p.H_CT_TT).max():.6f}   "
-                    f"xi_TT={assembler.xi_TT.get(key, 0.0):.3f}")
-            if key in assembler.tt_effective:
-                J = assembler.tt_effective[key]
-                line += ("   downfolded, J_FE,TT [meV]: " +
-                         " ".join(f"{1000*x:+.3f}" for x in J))
-            else:
-                line += "   explicit CT"
+            print(f"  TT f{p.frag_A}-f{p.frag_B}: {p.E_TT:.6f}   "
+                  f"{np.abs(p.H_CT_TT).max():.6f}")
+
+    if assembler.pair_effective:
+        print(f"\nDownfolded pairs: effective inter-fragment couplings [meV]")
+        for (fA, fB), He in sorted(assembler.pair_effective.items()):
+            p = next(q for q in assembler.pairs
+                     if (q.frag_A, q.frag_B) == (fA, fB))
+            n_fe = p.n_A + p.n_B
+            line = (f"  f{fA}-f{fB} (xi={assembler.pair_xi[(fA, fB)]:.3f}): "
+                    f"FE-FE {1000*He[0, p.n_A]:+.3f}")
+            if He.shape[0] > n_fe:
+                line += (" FE-TT " + " ".join(f"{1000*x:+.3f}"
+                                             for x in He[:n_fe, n_fe]))
             print(line)
 
     # check S
@@ -2442,14 +2696,16 @@ def main():
                   f"using {fragments[0]}")
             init_frag = fragments[0]
 
-        is_thermal = (args.init_state == 'thermal')
-        if is_thermal:
-            if 'evals' not in dir():
-                print("ERROR: thermal initial state requires eigenstate solution")
-                is_thermal = False
-            else:
-                psi0 = dyn.thermal_mixture(args.thermal_T, evals, evecs)
-                print(f"  Initial state: thermal mixture at {args.thermal_T} K")
+        if args.init_state == 'thermal':
+            if (args.propagation or ('master' if args.noise_sigma > 0
+                                     else 'coherent')) == 'coherent':
+                raise SystemExit("--init-state thermal is a mixed state: use "
+                                 "--propagation master or sse")
+            if len(evals) != assembler.total_dim:
+                raise SystemExit("--init-state thermal needs all eigenstates "
+                                 "(no --n-states)")
+            psi0 = dyn.thermal_mixture(args.temperature, evals, evecs)
+            print(f"  Initial state: thermal mixture at {args.temperature} K")
         elif args.init_state == 'gaussian':
             psi0 = dyn.gaussian_packet(init_frag, args.init_sigma,
                                        args.init_state_idx)
@@ -2460,14 +2716,23 @@ def main():
             print(f"  Initial state: site excitation on fragment {init_frag} "
                   f"state {args.init_state_idx}")
 
-        use_noise = (args.noise_sigma > 0)
         sigma_eV = args.noise_sigma * 1e-3  # meV -> eV
-        if use_noise and args.dt > args.noise_tau / 5.0:
+        prop = args.propagation or ('master' if sigma_eV > 0 else 'coherent')
+        if prop in ('sse', 'master') and sigma_eV <= 0:
+            raise SystemExit(f"--propagation {prop} needs --noise-sigma > 0")
+        if prop == 'coherent' and sigma_eV > 0:
+            raise SystemExit("--noise-sigma has no effect with --propagation "
+                             "coherent")
+        if prop == 'master' and getattr(args, 'noise_couplings', False):
+            raise SystemExit("--noise-couplings is only implemented for "
+                             "--propagation sse")
+        if prop == 'sse' and args.dt > args.noise_tau / 5.0:
             print(f"  WARNING: dt={args.dt} fs > tau/5={args.noise_tau/5:.1f} fs "
                   f"— the noise is held constant over a step, reduce --dt")
 
-        if use_noise:
-            print(f"  Propagation: stochastic SSE")
+        if prop == 'sse':
+            print(f"  Propagation: stochastic Schroedinger equation "
+                  f"(pure dephasing, no detailed balance)")
             print(f"  Noise: sigma={args.noise_sigma} meV, "
                   f"tau={args.noise_tau} fs, "
                   f"{args.n_realisations} realisations")
@@ -2489,12 +2754,20 @@ def main():
             if dyn_result['decoherence_time'] is not None:
                 print(f"  Decoherence time: "
                       f"{dyn_result['decoherence_time']:.1f} fs")
-            dyn_mode = 'stochastic'
+            dyn_mode = 'sse'
+        elif prop == 'master':
+            print(f"  Propagation: thermalising master equation at "
+                  f"{args.temperature} K (bath: sigma={args.noise_sigma} meV, "
+                  f"tau={args.noise_tau} fs)")
+            dyn_result = dyn.propagate_master(
+                psi0, args.t_max, args.dt, sigma_eV=sigma_eV,
+                tau_fs=args.noise_tau, T_K=args.temperature)
+            dyn_mode = 'master'
         else:
-            print(f"  Propagation: noiseless Krylov (expm_multiply)")
+            print(f"  Propagation: coherent (exact, eigenbasis)")
             print(f"  t_max={args.t_max} fs, dt={args.dt} fs")
             dyn_result = dyn.propagate_pure(psi0, args.t_max, args.dt)
-            dyn_mode = 'pure'
+            dyn_mode = 'coherent'
 
         # Print population dynamics summary
         print(f"\n  Fragment populations at selected times:")
@@ -2516,10 +2789,11 @@ def main():
             print(f"\n  Triplet pair population:")
             for ti in t_indices:
                 print(f"  {t_report[ti]:>8.1f}  {tt[ti]:>6.3f}")
-        n_mix = min(dyn_result.get('n_realisations', 1), assembler.total_dim)
+        bound = 1.0 / min(dyn_result.get('n_realisations',
+                                         assembler.total_dim),
+                          assembler.total_dim)
         print(f"\n  Final purity: {dyn_result['purity'][-1]:.4f} "
-              f"(1=pure; lower bound 1/min(N_realisations, dim)="
-              f"{1/n_mix:.3f})")
+              f"(1 = pure, lower bound {bound:.3f})")
 
         # Write dynamics to HDF5
         if args.output:

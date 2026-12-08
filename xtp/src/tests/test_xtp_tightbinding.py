@@ -886,14 +886,18 @@ def _overlap_pair():
 
 class TestDownfolding:
 
-    def test_safe_pair_uses_j_diag(self):
-        """Downfolded BSE pair: FE-FE coupling = j_diag, orthogonal FE states
-        (the raw H_AB block was used before)."""
-        p = _toy_pair(0.03, j_diag=0.0123)
+    def test_fe_fe_formula(self):
+        """Orthogonal toy, CT folded in (no TT): coupling and second-order
+        shifts by the van Vleck formula; j_diag of the XML is not used."""
+        p = _toy_pair(0.03, j_diag=123.0)
         asm = TBAssembler([p], [0, 1])
         assert not asm.CT_idx
         H, S = asm.assemble(sparse=False)
-        assert H[0, 1] == pytest.approx(0.0123)
+        EA, EB, EC, VA, VB = 2.2, 2.3, 2.6, 0.05, -0.04
+        J = 0.01 + 0.5 * VA * VB * (1 / (EA - EC) + 1 / (EB - EC))
+        assert H[0, 1] == pytest.approx(J, rel=1e-12)
+        assert H[0, 0] == pytest.approx(EA + VA ** 2 / (EA - EC), rel=1e-12)
+        assert H[1, 1] == pytest.approx(EB + VB ** 2 / (EB - EC), rel=1e-12)
         assert S[0, 1] == 0.0
 
     def test_tt_downfolded_basis(self):
@@ -902,10 +906,12 @@ class TestDownfolding:
         assert not asm.CT_idx                  # CT folded in
         assert (0, 1) in asm.TT_idx
         assert asm.total_dim == 3
-        assert asm.xi_TT[(0, 1)] == pytest.approx(0.03 / 0.6)
+        # xi over all kept states: max(0.05/0.4, 0.04/0.3, 0.03/0.6)
+        assert asm.pair_xi[(0, 1)] == pytest.approx(0.04 / 0.3)
 
-    def test_tt_effective_coupling_formula(self):
-        """Orthogonal toy: J_i = 1/2 V_iC V_CT [1/(E_i-E_C) + 1/(E_T-E_C)]."""
+    def test_tt_formula(self):
+        """Orthogonal toy: J_iT = 1/2 V_iC V_CT [1/(E_i-E_C) + 1/(E_T-E_C)]
+        and the TT shift V_CT^2/(E_T - E_C)."""
         p = _toy_pair(0.03, e_tt=2.0)
         asm = TBAssembler([p], [0, 1], sf=True)
         H, S = asm.assemble(sparse=False)
@@ -914,15 +920,17 @@ class TestDownfolding:
             ref = 0.5 * V_i * 0.03 * (1 / (E_i - 2.6) + 1 / (2.0 - 2.6))
             assert H[i, tt] == pytest.approx(ref, rel=1e-12)
             assert S[i, tt] == 0.0
-        assert np.allclose(asm.tt_effective[(0, 1)], H[:2, tt])
+        assert H[tt, tt] == pytest.approx(2.0 + 0.03 ** 2 / (2.0 - 2.6))
+        assert np.allclose(asm.pair_effective[(0, 1)][:2, 2], H[:2, tt])
 
-    def test_tt_effective_coupling_vs_exact(self):
-        """Non-orthogonal pair with two CT states: the effective FE-TT coupling
+    def test_effective_hamiltonian_vs_exact(self):
+        """Non-orthogonal pair with two CT states: the effective Hamiltonian
         agrees with the exact effective Hamiltonian of the explicit model
         (des Cloizeaux, P = FE_A, FE_B, TT) to third order in V/gap."""
         p = _overlap_pair()
         fe = np.array([2.20, 2.25])
-        J = _mod.effective_fe_tt_coupling(p, fe)
+        H_eff, xi = _mod.pair_effective_hamiltonian(p, fe)
+        assert xi < _mod.XI_DOWNFOLDING
         Ho, n_fe, n_ct, _ = _mod.pair_local_orthogonal(p, fe)
         P = [0, 1, n_fe + n_ct]
         w, C = np.linalg.eigh(Ho)
@@ -932,29 +940,60 @@ class TestDownfolding:
         lam = np.diag(w[sel])
         ev, U = np.linalg.eigh(X @ X.T)
         Xm = U @ np.diag(ev ** -0.5) @ U.T
-        H_eff = Xm @ X @ lam @ X.T @ Xm
+        H_ex = Xm @ X @ lam @ X.T @ Xm
         for i in range(2):
-            assert abs(H_eff[i, 2]) > 1e-3
-            assert J[i] == pytest.approx(H_eff[i, 2], rel=0.02)
+            assert H_eff[i, 2] == pytest.approx(H_ex[i, 2], rel=0.02)
+        assert H_eff[0, 1] == pytest.approx(H_ex[0, 1], rel=0.02)
+        assert np.allclose(np.diag(H_eff), np.diag(H_ex), atol=3e-4)
 
-    def test_large_xi_tt_keeps_ct(self):
-        p = _toy_pair(0.3, e_tt=2.0)           # |V|/gap = 0.5
+    def test_downfolded_vs_explicit_spectrum(self):
+        """With the second-order shifts included, the low-energy spectrum of
+        the downfolded model agrees with the explicit one (third order)."""
+        p = _overlap_pair()
+        exp = TBAssembler([p], [0, 1], explicit_ct=True, sf=True)
+        He, Se = exp.assemble(sparse=False)
+        ee = np.sort(la.eigh(He, Se, eigvals_only=True))[:3]
+        down = TBAssembler([p], [0, 1], sf=True)
+        assert not down.CT_idx
+        Hd, Sd = down.assemble(sparse=False)
+        ed = np.sort(la.eigh(Hd, Sd, eigvals_only=True))
+        assert np.allclose(ed, ee, atol=5e-4)
+
+    def test_large_xi_keeps_ct(self):
+        p = _toy_pair(0.3, e_tt=2.0)           # |V|/gap = 0.5 for TT
         asm = TBAssembler([p], [0, 1], sf=True)
-        assert asm.xi_TT[(0, 1)] >= _mod.XI_DOWNFOLDING
+        assert asm.pair_xi[(0, 1)] >= _mod.XI_DOWNFOLDING
         assert (0, 1, 0) in asm.CT_idx
         H, _ = asm.assemble(sparse=False)
         assert H[asm.CT_idx[(0, 1, 0)], asm.TT_idx[(0, 1)]] == \
             pytest.approx(0.3)
-        assert not asm.tt_effective
+        assert not asm.pair_effective
 
     def test_downfolded_dynamics_tt_population(self):
-        p = _toy_pair(0.03, e_tt=2.2)          # TT resonant with FE on A
+        p = _toy_pair(0.03, e_tt=2.2)          # TT near-resonant with FE on A
         asm = TBAssembler([p], [0, 1], sf=True)
         H, S = asm.assemble(sparse=False)
         dyn = TBDynamics(H, S, asm)
         res = dyn.propagate_pure(dyn.site_excitation(0, 0), 4000.0, 20.0)
         assert res["TT_population"].max() > 0.05
         assert np.allclose(res["populations"].sum(axis=0), 1.0, atol=1e-8)
+
+    def test_shared_fragment_shifts_add(self):
+        """Fragment 1 in two downfolded pairs: its site energy gets the
+        second-order shifts of both pairs."""
+        import copy
+        p01 = _toy_pair(0.03)
+        p12 = copy.deepcopy(p01)
+        p12.frag_A, p12.frag_B = 1, 2
+        p12.monomer_energies_A = np.array([2.3])
+        p12.H_AA = np.array([[2.3]])
+        asm = TBAssembler([p01, p12], [0, 1, 2])
+        H, _ = asm.assemble(sparse=False)
+        f1 = asm.state_idx[(1, 0)]
+        shift_01 = (-0.04) ** 2 / (2.3 - 2.6)   # fragment 1 = B in 0-1
+        shift_12 = 0.05 ** 2 / (2.3 - 2.6)      # fragment 1 = A in 1-2
+        assert H[f1, f1] == pytest.approx(2.3 + shift_01 + shift_12,
+                                          rel=1e-12)
 
 
 
@@ -1017,7 +1056,9 @@ class TestTetraceneDimers:
         p = parse_jobs_xml(TET_COF, "singlet")[0][0]
         assert np.abs(p.H_CT_TT).max() < 1e-3
         fe = np.concatenate([p.monomer_energies_A, p.monomer_energies_B])
-        assert np.abs(_mod.effective_fe_tt_coupling(p, fe)).max() < 1e-4
+        H_eff, _ = _mod.pair_effective_hamiltonian(p, fe)
+        n_fe = p.n_A + p.n_B
+        assert np.abs(H_eff[:n_fe, n_fe]).max() < 1e-4
 
     def test_slipped_ct_tt(self):
         p = parse_jobs_xml(TET_SLIP, "singlet")[0][0]
@@ -1031,7 +1072,7 @@ class TestTetraceneDimers:
         pairs, fragments = parse_jobs_xml(TET_SLIP, "singlet")
         asm = TBAssembler(pairs, fragments, sf=True)
         assert len(asm.CT_idx) == pairs[0].n_CT == 18
-        assert not asm.tt_effective
+        assert not asm.pair_effective
         H, S = asm.assemble(sparse=False)
         solver = TBSolver(H, S)
         evals, evecs = solver.solve()
@@ -1168,3 +1209,137 @@ class TestSolverEnds:
         Hd, Sd = asm.assemble(sparse=False)
         hd, _ = TBSolver(Hd, Sd).solve(n_states=2, which="highest")
         assert np.allclose(hd, ev_all[-2:])
+
+
+# =============================================================================
+# Thermalising master equation
+# =============================================================================
+
+KT300 = 8.617333262e-5 * 300.0
+
+
+def _gibbs_site_populations(dyn, T_K=300.0, sign=1.0):
+    kT = 8.617333262e-5 * T_K
+    E, U = np.linalg.eigh(dyn._H_orth)
+    p = np.exp(-(sign * E - np.min(sign * E)) / kT)
+    p /= p.sum()
+    rho = U @ np.diag(p) @ U.T
+    w = np.real(np.diag(dyn._sqrt_S @ rho @ dyn._isqrt_S))
+    return dyn._mulliken_weight_matrix() @ w
+
+
+class TestMasterEquation:
+
+    def test_relaxes_to_gibbs(self):
+        """Downhill two-site system: the populations relax to the Gibbs
+        state (the SSE goes to equal weights instead)."""
+        asm, H, S = _two_site(2.4, 2.2, 0.02)
+        dyn = TBDynamics(H, S, asm)
+        r = dyn.propagate_master(dyn.site_excitation(0, 0), 20000.0, 100.0,
+                                 sigma_eV=0.05, tau_fs=20.0, T_K=300.0)
+        assert np.allclose(r["populations"].sum(axis=0), 1.0, atol=1e-10)
+        assert np.allclose(r["populations"][:, -1],
+                           _gibbs_site_populations(dyn), atol=1e-6)
+        assert r["populations"][1, -1] > 0.98
+
+    def test_detailed_balance_rates(self):
+        """Rates k(a->b)/k(b->a) = exp(-(E_b - E_a)/kT): uphill relaxation
+        from the lower state reaches the same Gibbs state."""
+        asm, H, S = _two_site(2.4, 2.2, 0.02)
+        dyn = TBDynamics(H, S, asm)
+        r = dyn.propagate_master(dyn.site_excitation(1, 0), 20000.0, 100.0,
+                                 sigma_eV=0.05, tau_fs=20.0, T_K=300.0)
+        assert np.allclose(r["populations"][:, -1],
+                           _gibbs_site_populations(dyn), atol=1e-6)
+
+    def test_pure_dephasing_analytic(self):
+        """J = 0: coherence between the sites decays with
+        Gamma = C(0)/hbar^2 = 2 sigma^2 tau / hbar^2 (the Markov limit of the
+        OU noise), purity = 1/2 + 1/2 exp(-2 Gamma t)."""
+        asm, H, S = _two_site(2.3, 2.2, 0.0)
+        dyn = TBDynamics(H, S, asm)
+        psi = np.array([1.0, 1.0]) / np.sqrt(2.0)
+        r = dyn.propagate_master(psi, 200.0, 10.0, sigma_eV=0.02,
+                                 tau_fs=10.0, T_K=300.0)
+        g = 2 * 0.02 ** 2 * 10.0 / TBDynamics.HBAR_EV_FS ** 2
+        assert np.allclose(r["purity"], 0.5 + 0.5 * np.exp(-2 * g * r["t"]),
+                           atol=1e-10)
+        assert np.allclose(r["populations"], 0.5, atol=1e-12)
+
+    def test_degenerate_cluster(self):
+        """Two uncoupled identical sites (degenerate eigenvalues, cluster
+        path): same pure dephasing as the non-degenerate case, trace and
+        positivity preserved, equilibrium maximally mixed."""
+        asm, H, S = _two_site(2.3, 2.3, 0.0)
+        dyn = TBDynamics(H, S, asm)
+        psi = np.array([1.0, 1.0]) / np.sqrt(2.0)
+        r = dyn.propagate_master(psi, 300.0, 10.0, sigma_eV=0.02,
+                                 tau_fs=10.0, T_K=300.0)
+        g = 2 * 0.02 ** 2 * 10.0 / TBDynamics.HBAR_EV_FS ** 2
+        assert np.allclose(r["purity"], 0.5 + 0.5 * np.exp(-2 * g * r["t"]),
+                           atol=1e-10)
+        assert np.allclose(r["populations"].sum(axis=0), 1.0)
+
+    def test_high_temperature_equal_eigenstate_populations(self):
+        asm, H, S = _two_site(2.4, 2.2, 0.02)
+        dyn = TBDynamics(H, S, asm)
+        r = dyn.propagate_master(dyn.site_excitation(0, 0), 50000.0, 500.0,
+                                 sigma_eV=0.05, tau_fs=20.0, T_K=1e7)
+        assert np.allclose(r["populations"][:, -1], 0.5, atol=1e-3)
+        assert r["purity"][-1] == pytest.approx(0.5, abs=1e-3)
+
+    def test_nonorthogonal_gibbs(self):
+        """Explicit CT, S != 1 (formaldehyde fixture): long-time state is the
+        Gibbs state of the orthogonalised H."""
+        pairs, fragments = parse_jobs_xml(TEST_XML, "singlet")
+        asm = TBAssembler(pairs, fragments, explicit_ct=True)
+        H, S = asm.assemble(sparse=False)
+        dyn = TBDynamics(H, S, asm)
+        r = dyn.propagate_master(dyn.site_excitation(fragments[0], 0),
+                                 5e5, 5e4, sigma_eV=0.05, tau_fs=50.0)
+        assert np.allclose(r["populations"][:, -1],
+                           _gibbs_site_populations(dyn), atol=1e-3)
+
+    def test_hole_thermalises_to_high_mo(self):
+        """Hole model: the energy of a hole in MO level e is -e, so the hole
+        relaxes to the higher MO (fragment 1 at -7.0 eV vs -7.2 eV)."""
+        PairData = _mod.PairData
+        p = PairData(frag_A=0, frag_B=1, model="hole", n_A=1, n_B=1,
+                     monomer_energies_A=np.array([-7.2]),
+                     monomer_energies_B=np.array([-7.0]),
+                     H_AA=np.array([[-7.2]]), S_AA=np.eye(1),
+                     H_BB=np.array([[-7.0]]), S_BB=np.eye(1),
+                     H_AB=np.array([[0.02]]), S_AB=np.zeros((1, 1)),
+                     diagnostics=DFTDiagnostics(1.0, True))
+        asm = TBAssembler([p], [0, 1])
+        H, S = asm.assemble(sparse=False)
+        dyn = TBDynamics(H, S, asm)
+        r = dyn.propagate_master(dyn.site_excitation(0, 0), 20000.0, 100.0,
+                                 sigma_eV=0.05, tau_fs=20.0)
+        assert r["populations"][1, -1] > 0.98
+        assert np.allclose(r["populations"][:, -1],
+                           _gibbs_site_populations(dyn, sign=-1.0), atol=1e-6)
+        # thermal initial state follows the same convention
+        evals, evecs = TBSolver(H, S).solve()
+        rho0 = dyn.thermal_mixture(300.0, evals, evecs)
+        w = np.real(np.diag(dyn._sqrt_S @ rho0 @ dyn._sqrt_S))
+        assert w[1] > 0.98
+
+    def test_master_tt_population(self):
+        """SF toy: TT below the FE states fills up at 300 K (fission into a
+        downhill TT state), which the SSE cannot describe."""
+        p = _toy_pair(0.03, e_tt=2.0)
+        asm = TBAssembler([p], [0, 1], explicit_ct=True, sf=True)
+        H, S = asm.assemble(sparse=False)
+        dyn = TBDynamics(H, S, asm)
+        r = dyn.propagate_master(dyn.site_excitation(0, 0), 4e6, 4e4,
+                                 sigma_eV=0.05, tau_fs=50.0)
+        E, U = np.linalg.eigh(dyn._H_orth)
+        pg = np.exp(-(E - E[0]) / KT300)
+        pg /= pg.sum()
+        rho = U @ np.diag(pg) @ U.T
+        w = np.real(np.diag(dyn._sqrt_S @ rho @ dyn._isqrt_S))
+        tt_gibbs = w[asm.TT_idx[(0, 1)]]
+        assert r["TT_population"][0] == pytest.approx(0.0, abs=1e-12)
+        assert r["TT_population"][-1] == pytest.approx(tt_gibbs, abs=1e-4)
+        assert tt_gibbs > 0.95
