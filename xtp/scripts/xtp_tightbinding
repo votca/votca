@@ -144,8 +144,11 @@ Coherent wavepacket dynamics
         bath with the spectrum of the OU noise (--noise-sigma, --noise-tau)
         made to obey detailed balance at --temperature: populations relax to
         the Gibbs state, coherences dephase. Degenerate levels are treated
-        together. The physical choice for transport and relaxation (charges,
-        excitons, fission).
+        together. Second order in the system-bath coupling (weak coupling,
+        one-phonon): relaxation over gaps much larger than hbar/tau is
+        suppressed by the Lorentzian tail of the OU spectrum. Incoherent
+        (Marcus) hopping in the strong-coupling limit is the domain of the
+        kmc calculators of xtp.
 
     coherent (--noise-sigma 0):
         Unitary propagation, exact through the eigenbasis of the
@@ -746,7 +749,12 @@ def read_energy_file(path: str) -> Tuple[Dict, Dict]:
     (added), eV. One entry per line, '#' starts a comment:
         <fragment id> <state> <value>       state 1-based (s_f0_1 = 0 1)
         TT <fragment A> <fragment B> <value>
-    Returns ({(frag, state0): value}, {(fA, fB): value}).
+        H <fragment id> <level> <value>     transport model: hole level
+        E <fragment id> <level> <value>     transport model: electron level
+    (level 1-based as in the labels h_f0_1 / e_f0_1; values are MO
+    energies, i.e. the TB diagonal, also for holes).
+    Returns ({(frag, state0) or (frag, level0, 'hole'|'electron'): value},
+    {(fA, fB): value}).
     """
     fe: Dict = {}
     tt: Dict = {}
@@ -761,14 +769,20 @@ def read_energy_file(path: str) -> Tuple[Dict, Dict]:
                         raise ValueError
                     a, b = int(tok[1]), int(tok[2])
                     tt[(min(a, b), max(a, b))] = float(tok[3])
+                elif tok[0].upper() in ('H', 'E'):
+                    if len(tok) != 4 or int(tok[2]) < 1:
+                        raise ValueError
+                    carrier = 'hole' if tok[0].upper() == 'H' else 'electron'
+                    fe[(int(tok[1]), int(tok[2]) - 1, carrier)] = \
+                        float(tok[3])
                 else:
                     if len(tok) != 3 or int(tok[1]) < 1:
                         raise ValueError
                     fe[(int(tok[0]), int(tok[1]) - 1)] = float(tok[2])
             except ValueError:
-                raise ValueError(f"{path}:{n}: expected '<frag> <state> <eV>' "
-                                 f"or 'TT <fragA> <fragB> <eV>', got "
-                                 f"'{line.strip()}'")
+                raise ValueError(f"{path}:{n}: expected '<frag> <state> <eV>', "
+                                 f"'TT <fragA> <fragB> <eV>' or 'H|E <frag> "
+                                 f"<level> <eV>', got '{line.strip()}'")
     return fe, tt
 
 
@@ -1162,7 +1176,9 @@ class TBAssembler:
                 + (" (fallback)" if self.fe_reference == 'monomer' else ""))
 
     def _assemble_transport(self, sparse: bool = True,
-                            use_qp: bool = False):
+                            use_qp: bool = False,
+                            external_site_energies: Optional[Dict] = None,
+                            electrostatic_corrections: Optional[Dict] = None):
         """Assemble the combined hole+electron TB Hamiltonian for band structure.
 
         The Hamiltonian is block diagonal:
@@ -1174,7 +1190,18 @@ class TBAssembler:
         structure gives valence (hole) and conduction (electron) bands.
         Hole-electron off-diagonal coupling is zero -- this is a single-particle
         quasiparticle model, not a particle-hole (BSE) model.
+        Site energies {(frag, level, carrier): eV} of external_site_energies
+        replace the monomer MO energies, electrostatic_corrections are added
+        (MO energies: a correction that stabilises a hole lowers -E, i.e.
+        raises the level).
         """
+        unknown = [k for k in list((external_site_energies or {}).keys())
+                   + list((electrostatic_corrections or {}).keys())
+                   if k not in self.state_idx]
+        if unknown:
+            raise ValueError(f"site energies given for states not in the "
+                             f"basis (transport keys: (frag, level, "
+                             f"'hole'|'electron')): {unknown}")
         dim = self.total_dim
         H = np.zeros((dim, dim))
         S = np.zeros((dim, dim))
@@ -1223,9 +1250,19 @@ class TBAssembler:
         _fill_block(hole_pairs, 'hole')
         _fill_block(elec_pairs, 'electron')
 
+        self._site_energy_source = "monomer MO energies from XML"
+        for k, e in (external_site_energies or {}).items():
+            H[self.state_idx[k], self.state_idx[k]] = e
+        for k, d in (electrostatic_corrections or {}).items():
+            H[self.state_idx[k], self.state_idx[k]] += d
+        if external_site_energies:
+            self._site_energy_source += \
+                f" ({len(external_site_energies)} replaced)"
+        if electrostatic_corrections:
+            self._site_energy_source += \
+                f" + {len(electrostatic_corrections)} corrections"
         H = 0.5 * (H + H.T)
         S = 0.5 * (S + S.T)
-        self._site_energy_source = "monomer MO energies from XML"
 
         if sparse:
             return sp.csr_matrix(H), sp.csr_matrix(S)
@@ -1276,7 +1313,12 @@ class TBAssembler:
 
         # transport model uses its own assembly method
         if self.model == 'transport':
-            return self._assemble_transport(sparse, use_qp=use_qp)
+            if tt_energies or tt_corrections:
+                raise ValueError("TT energies given for the transport model")
+            return self._assemble_transport(
+                sparse, use_qp=use_qp,
+                external_site_energies=external_site_energies,
+                electrostatic_corrections=electrostatic_corrections)
 
         # --- site energies ---
         site_energies, source = self._resolve_site_energies(
@@ -2898,7 +2940,9 @@ def main():
     parser.add_argument("--site-energies", default=None, metavar="FILE",
                         help="Absolute site energies [eV] replacing those of "
                              "the XML, lines '<frag> <state> <eV>' (state "
-                             "1-based) or 'TT <fragA> <fragB> <eV>'")
+                             "1-based), 'TT <fragA> <fragB> <eV>', or for "
+                             "the transport model 'H|E <frag> <level> <eV>' "
+                             "(MO energies)")
     parser.add_argument("--site-corrections", default=None, metavar="FILE",
                         help="Site-energy corrections [eV] added (e.g. "
                              "electrostatic/polarization shifts), same format")
@@ -3026,9 +3070,6 @@ def main():
                       if args.site_energies else ({}, {}))
     cor_fe, cor_tt = (read_energy_file(args.site_corrections)
                       if args.site_corrections else ({}, {}))
-    if args.model == 'transport' and (ext_fe or cor_fe):
-        raise SystemExit("--site-energies/--site-corrections are not "
-                         "implemented for the transport model")
     H, S = assembler.assemble(sparse=not args.dense, use_qp=use_qp,
                               external_site_energies=ext_fe or None,
                               electrostatic_corrections=cor_fe or None,

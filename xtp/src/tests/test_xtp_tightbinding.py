@@ -1740,3 +1740,49 @@ class TestTripletSeparation:
         dyn = TBDynamics(H, S, asm)
         r = dyn.propagate_pure(_tt_psi(dyn, asm, (0, 1)), 10.0, 5.0)
         assert "TT_separated_population" not in r
+
+
+class TestTransportSiteEnergies:
+
+    def test_read_transport_keys(self, tmp_path):
+        f = tmp_path / "e.txt"
+        f.write_text("H 0 1 -7.1\nE 2 3 -1.5  # lumo+2\n0 1 2.0\n")
+        fe, tt = _mod.read_energy_file(str(f))
+        assert fe == {(0, 0, "hole"): -7.1, (2, 2, "electron"): -1.5,
+                      (0, 0): 2.0}
+        g = tmp_path / "bad.txt"
+        g.write_text("H 0 0 -7.1\n")
+        with pytest.raises(ValueError, match="H|E"):
+            _mod.read_energy_file(str(g))
+
+    def test_transport_overrides_and_corrections(self):
+        pairs, fragments = parse_jobs_xml(TEST_XML, "transport")
+        asm = TBAssembler(pairs, fragments)
+        H0, _ = asm.assemble(sparse=False)
+        kh = next(k for k in asm.state_idx if k[2] == "hole")
+        ke = next(k for k in asm.state_idx if k[2] == "electron")
+        H, _ = asm.assemble(sparse=False,
+                            external_site_energies={kh: -6.5},
+                            electrostatic_corrections={ke: 0.2, kh: -0.1})
+        ih, ie = asm.state_idx[kh], asm.state_idx[ke]
+        assert H[ih, ih] == pytest.approx(-6.6)
+        assert H[ie, ie] == pytest.approx(H0[ie, ie] + 0.2)
+        d = np.diag(H - H0).copy()
+        d[[ih, ie]] = 0.0
+        assert np.allclose(d, 0.0)
+        assert np.allclose(H - np.diag(np.diag(H)),
+                           H0 - np.diag(np.diag(H0)))
+        assert "replaced" in asm._site_energy_source
+
+    def test_transport_rejects_wrong_keys(self):
+        pairs, fragments = parse_jobs_xml(TEST_XML, "transport")
+        asm = TBAssembler(pairs, fragments)
+        with pytest.raises(ValueError, match="not in the basis"):
+            asm.assemble(external_site_energies={(0, 0): -7.0})
+        with pytest.raises(ValueError, match="TT"):
+            asm.assemble(tt_energies={(0, 1): 2.0})
+        # and a hole-model run rejects transport keys
+        hp, hf = parse_jobs_xml(TEST_XML, "hole")
+        with pytest.raises(ValueError, match="not in the basis"):
+            TBAssembler(hp, hf).assemble(
+                external_site_energies={(0, 0, "hole"): -7.0})
