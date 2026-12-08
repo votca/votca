@@ -1343,3 +1343,173 @@ class TestMasterEquation:
         assert r["TT_population"][0] == pytest.approx(0.0, abs=1e-12)
         assert r["TT_population"][-1] == pytest.approx(tt_gibbs, abs=1e-4)
         assert tt_gibbs > 0.95
+
+
+def _one_fragment_two_states():
+    """Two fragments with two states each (only fragment 0 is used),
+    no coupling: states of fragment 0 are eigenstates."""
+    PairData = _mod.PairData
+    p = PairData(
+        frag_A=0, frag_B=1, model="singlet", n_A=2, n_B=2, n_CT=0,
+        monomer_energies_A=np.array([2.2, 2.3]),
+        monomer_energies_B=np.array([2.5, 2.6]),
+        H_AA=np.diag([2.2, 2.3]), S_AA=np.eye(2),
+        H_BB=np.diag([2.5, 2.6]), S_BB=np.eye(2),
+        H_AB=np.zeros((2, 2)), S_AB=np.zeros((2, 2)),
+        diagnostics=BSEDiagnostics(0.0, 0.0, True))
+    asm = TBAssembler([p], [0, 1])
+    H, S = asm.assemble(sparse=False)
+    return asm, H, S
+
+
+class TestBathModels:
+
+    def test_bath_coupling_matrices(self):
+        p = _toy_pair(0.03)
+        asm = TBAssembler([p], [0, 1], explicit_ct=True, sf=True)
+        dyn = TBDynamics(*asm.assemble(sparse=False), asm)
+        A_s = dyn.bath_coupling("state")
+        A_f = dyn.bath_coupling("fragment")
+        tt = asm.TT_idx[(0, 1)]
+        ct = asm.CT_idx[(0, 1, 0)]
+        assert A_s.shape == (asm.total_dim, asm.total_dim)
+        assert A_s[tt, tt] == pytest.approx(np.sqrt(2.0))
+        assert A_f.shape == (2, asm.total_dim)
+        assert np.allclose(A_f[:, tt], 1.0)
+        assert np.allclose(A_f[:, ct], 1.0 / np.sqrt(2.0))
+        # variances: FE sigma^2, CT sigma^2, TT 2 sigma^2 in both models
+        assert np.allclose((A_s ** 2).sum(axis=0), (A_f ** 2).sum(axis=0))
+
+    def test_one_state_per_fragment_models_agree(self):
+        asm, H, S = _two_site(2.4, 2.2, 0.02)
+        dyn = TBDynamics(H, S, asm)
+        psi0 = dyn.site_excitation(0, 0)
+        a = dyn.propagate_master(psi0, 5000.0, 50.0, sigma_eV=0.05,
+                                 tau_fs=20.0, bath="state")
+        b = dyn.propagate_master(psi0, 5000.0, 50.0, sigma_eV=0.05,
+                                 tau_fs=20.0, bath="fragment")
+        assert np.allclose(a["populations"], b["populations"], atol=1e-12)
+        assert np.allclose(a["purity"], b["purity"], atol=1e-12)
+
+    def test_fragment_bath_no_intra_fragment_dephasing(self):
+        """Two states of one fragment share its bath: their superposition
+        does not dephase with the fragment bath, it does with state baths
+        (master and SSE alike)."""
+        asm, H, S = _one_fragment_two_states()
+        dyn = TBDynamics(H, S, asm)
+        psi = np.zeros(4, dtype=complex)
+        psi[asm.state_idx[(0, 0)]] = psi[asm.state_idx[(0, 1)]] = 1 / np.sqrt(2)
+        for bath, decays in (("fragment", False), ("state", True)):
+            r = dyn.propagate_master(psi, 300.0, 10.0, sigma_eV=0.02,
+                                     tau_fs=10.0, T_K=1e6, bath=bath)
+            assert (r["purity"][-1] < 0.9) == decays
+            st = dyn.propagate_stochastic(psi, 300.0, 1.0, sigma_eV=0.02,
+                                          tau_fs=10.0, n_realisations=20,
+                                          seed=4, bath=bath)
+            assert (st["purity"][-1] < 0.9) == decays
+
+    def test_fragment_bath_gibbs(self):
+        pairs, fragments = parse_jobs_xml(TEST_XML, "singlet")
+        asm = TBAssembler(pairs, fragments, explicit_ct=True)
+        H, S = asm.assemble(sparse=False)
+        dyn = TBDynamics(H, S, asm)
+        r = dyn.propagate_master(dyn.site_excitation(fragments[0], 0),
+                                 5e5, 5e4, sigma_eV=0.05, tau_fs=50.0,
+                                 bath="fragment")
+        assert np.allclose(r["populations"].sum(axis=0), 1.0, atol=1e-8)
+        assert np.allclose(r["populations"][:, -1],
+                           _gibbs_site_populations(dyn), atol=2e-3)
+
+
+# =============================================================================
+# Inputs: site energies, TT energies, positions; initial states
+# =============================================================================
+
+class TestInputs:
+
+    def test_read_energy_file(self, tmp_path):
+        f = tmp_path / "e.txt"
+        f.write_text("# comment\n0 1 2.50\n1 1 -0.05  # trailing\n"
+                     "TT 1 0 1.95\n")
+        fe, tt = _mod.read_energy_file(str(f))
+        assert fe == {(0, 0): 2.50, (1, 0): -0.05}
+        assert tt == {(0, 1): 1.95}
+        g = tmp_path / "bad.txt"
+        g.write_text("0 0 2.5\n")        # state is 1-based
+        with pytest.raises(ValueError, match="bad.txt:1"):
+            _mod.read_energy_file(str(g))
+
+    def test_site_energy_override_and_correction(self):
+        p = _toy_pair(0.03)
+        asm = TBAssembler([p], [0, 1], explicit_ct=True)
+        H, _ = asm.assemble(sparse=False,
+                            external_site_energies={(0, 0): 2.5},
+                            electrostatic_corrections={(0, 0): -0.1,
+                                                       (1, 0): 0.05})
+        assert H[asm.state_idx[(0, 0)], asm.state_idx[(0, 0)]] == \
+            pytest.approx(2.4)
+        assert H[asm.state_idx[(1, 0)], asm.state_idx[(1, 0)]] == \
+            pytest.approx(2.35)
+        with pytest.raises(ValueError, match="not in the basis"):
+            asm.assemble(sparse=False, external_site_energies={(5, 0): 1.0})
+
+    def test_tt_energy_override_downfolded(self):
+        """TT energy from the input enters the TT diagonal and the
+        downfolded effective Hamiltonian."""
+        p = _toy_pair(0.03, e_tt=2.0)
+        asm = TBAssembler([p], [0, 1], sf=True)
+        H, _ = asm.assemble(sparse=False, tt_energies={(0, 1): 2.1},
+                            tt_corrections={(0, 1): -0.05})
+        tt = asm.TT_idx[(0, 1)]
+        e_tt = 2.05
+        assert H[tt, tt] == pytest.approx(e_tt + 0.03 ** 2 / (e_tt - 2.6))
+        ref = 0.5 * 0.05 * 0.03 * (1 / (2.2 - 2.6) + 1 / (e_tt - 2.6))
+        assert H[0, tt] == pytest.approx(ref, rel=1e-12)
+        with pytest.raises(ValueError, match="triplet pair"):
+            asm.assemble(sparse=False, tt_energies={(0, 2): 2.0})
+
+    def test_positions_and_msd(self, tmp_path):
+        f = tmp_path / "pos.txt"
+        f.write_text("0 0 0 0\n1 10.0 0 0\n")
+        pos = _mod.read_positions(str(f), [0, 1])
+        asm, H, S = _two_site(2.3, 2.3, 0.02)
+        dyn = TBDynamics(H, S, asm, fragment_positions=pos)
+        r = dyn.propagate_pure(dyn.site_excitation(0, 0), 100.0, 5.0)
+        P = r["populations"]
+        assert r["msd"][0] == pytest.approx(0.0, abs=1e-12)
+        assert np.allclose(r["msd"], 100.0 * P[0] * P[1], atol=1e-8)
+        m = dyn.propagate_master(dyn.site_excitation(0, 0), 2000.0, 100.0,
+                                 sigma_eV=0.05, tau_fs=20.0)
+        assert m["msd"][-1] == pytest.approx(25.0, abs=1e-3)   # 50/50
+        with pytest.raises(ValueError, match="no position"):
+            _mod.read_positions(str(f), [0, 1, 2])
+
+    def test_optical_excitation(self, singlet_assembler, singlet_H_S,
+                                singlet_evals_evecs):
+        """Pure x-polarized excitation: weight of eigenstate n is
+        proportional to <n|mu_x|0>^2; iso is a normalised mixed state."""
+        H, S = singlet_H_S
+        evals, evecs = singlet_evals_evecs
+        dyn = TBDynamics(H, S, singlet_assembler)
+        psi = dyn.optical_excitation("x")
+        mu = np.zeros((singlet_assembler.total_dim, 3))
+        for key, idx in singlet_assembler.state_idx.items():
+            if key in singlet_assembler.transition_dipoles:
+                mu[idx] = singlet_assembler.transition_dipoles[key]
+        mu_n = evecs.T @ mu[:, 0]               # <n|mu_x|0>
+        c_n = evecs.T @ (S @ psi)               # eigenstate amplitudes
+        assert np.allclose(np.abs(c_n) ** 2, mu_n ** 2 / np.sum(mu_n ** 2),
+                           atol=1e-10)
+        rho = dyn.optical_excitation("iso")
+        assert np.real(np.trace(S @ rho)) == pytest.approx(1.0)
+        assert np.all(np.linalg.eigvalsh(dyn._sqrt_S @ rho @ dyn._sqrt_S)
+                      > -1e-12)
+
+    def test_eigenstate_is_stationary(self, singlet_assembler, singlet_H_S,
+                                      singlet_evals_evecs):
+        H, S = singlet_H_S
+        evals, evecs = singlet_evals_evecs
+        dyn = TBDynamics(H, S, singlet_assembler)
+        r = dyn.propagate_pure(dyn.eigenstate(3, evecs), 100.0, 10.0)
+        assert np.allclose(r["populations"], r["populations"][:, :1],
+                           atol=1e-10)

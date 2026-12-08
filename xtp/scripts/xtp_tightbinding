@@ -68,12 +68,16 @@ Adaptive (default): for each pair, the FE (+ TT) and CT states are
     the effective couplings of bsecoupling (j_diag, j_pert) are not used.
 --explicit-ct: keep CT states for ALL pairs.
 
-Site energy priority (FE/MO diagonal)
---------------------------------------
-1. external_site_energies dict passed to TBAssembler.assemble()
-2. Monomer energies from XML + optional electrostatic_corrections dict
-3. Averaged dimer diagonal H_FE_FE[i,i] (fallback, warns — inconsistent)
-
+Site energies (FE/MO diagonal, TT)
+----------------------------------
+Base: monomer energies of the XML (fallback: averaged dimer diagonal, with
+a warning); TT: E_T1(A) + E_T1(B). --site-energies FILE replaces single
+values (absolute), --site-corrections FILE adds shifts (e.g. electrostatic
+or polarization energies from an embedding calculation); format, eV:
+    <fragment id> <state> <value>        (state 1-based: s_f0_1 = "0 1")
+    TT <fragment A> <fragment B> <value>
+The same through the API: assemble(external_site_energies=...,
+electrostatic_corrections=..., tt_energies=..., tt_corrections=...).
 CT diagonal always comes from H_CT_CT in the pair XML.
 
 MO energies (hole/electron/transport)
@@ -160,13 +164,20 @@ Coherent wavepacket dynamics
                    are provided)
         thermal  : Boltzmann mixture of eigenstates at --temperature [K]
                    (mixed; master or sse)
+        optical  : mu.e|0> projected on the basis (pulse excitation; needs
+                   transition dipoles), --polarization x/y/z (pure) or iso
+                   (isotropic, mixed)
+        eigen    : eigenstate --init-eigen (0 = lowest)
+    --positions FILE ('<frag> <x> <y> <z>', Angstrom): Gaussian packets in
+    Angstrom and the spread <r^2>-<r>^2 of the fragment populations.
 
     Observables: fragment populations P_i(t), purity Tr(rho^2), von Neumann
     entropy, IPR, mean-square displacement (if fragment positions given),
     and decoherence time (sse only). IPR = 1 / sum_i w_i^2 with the Mulliken
     weights w_i of the basis states. Triplet-pair population with --sf.
-    Bath amplitudes: 1 for fragment and CT states, sqrt(2) for TT (master
-    and sse).
+    Baths (master and sse, --bath): 'state' = independent per basis state
+    (amplitude 1, sqrt(2) for TT); 'fragment' = one per fragment shared by
+    its states, CT with 1/sqrt(2) to both fragments, TT with 1 to both.
 
 Usage
 -----
@@ -615,7 +626,7 @@ def pair_fe_energies(p: PairData) -> np.ndarray:
 
 
 def pair_local_orthogonal(p: PairData, fe_energies: np.ndarray,
-                          use_tt: bool = True):
+                          use_tt: bool = True, e_tt: Optional[float] = None):
     """
     The FE + CT (+ TT) basis of one BSE pair as the assembler builds it for
     explicit CT states (FE diagonal = site energies, no intra-fragment FE
@@ -643,7 +654,7 @@ def pair_local_orthogonal(p: PairData, fe_energies: np.ndarray,
         if has_tt:
             H[q, -1] = p.H_CT_TT
     if has_tt:
-        H[-1, -1] = p.E_TT
+        H[-1, -1] = p.E_TT if e_tt is None else e_tt
     H = np.triu(H) + np.triu(H, 1).T
     S = np.triu(S) + np.triu(S, 1).T
     w, U = np.linalg.eigh(S)
@@ -655,7 +666,8 @@ def pair_local_orthogonal(p: PairData, fe_energies: np.ndarray,
 
 
 def pair_effective_hamiltonian(p: PairData, fe_energies: np.ndarray,
-                               use_tt: bool = True):
+                               use_tt: bool = True,
+                               e_tt: Optional[float] = None):
     """
     Effective Hamiltonian of the kept states P (FE_A, FE_B and, with
     use_tt, TT) of one BSE pair with its CT states Q folded in:
@@ -670,7 +682,8 @@ def pair_effective_hamiltonian(p: PairData, fe_energies: np.ndarray,
 
     Returns (H_eff, xi) with xi = max |V_pk| / |E_p - E_k| (p in P, k in Q).
     """
-    Ho, n_fe, n_ct, has_tt = pair_local_orthogonal(p, fe_energies, use_tt)
+    Ho, n_fe, n_ct, has_tt = pair_local_orthogonal(p, fe_energies, use_tt,
+                                                   e_tt)
     P = list(range(n_fe)) + ([n_fe + n_ct] if has_tt else [])
     Q = list(range(n_fe, n_fe + n_ct))
     H_pp = Ho[np.ix_(P, P)]
@@ -689,6 +702,56 @@ def pair_effective_hamiltonian(p: PairData, fe_energies: np.ndarray,
     gap = np.abs(E[:, None] - np.diag(H_qq)[None, :])
     xi = float(np.max(np.abs(V) / np.maximum(gap, 1e-12)))
     return H_eff, xi
+
+
+def read_energy_file(path: str) -> Tuple[Dict, Dict]:
+    """
+    Site-energy file for --site-energies (absolute) / --site-corrections
+    (added), eV. One entry per line, '#' starts a comment:
+        <fragment id> <state> <value>       state 1-based (s_f0_1 = 0 1)
+        TT <fragment A> <fragment B> <value>
+    Returns ({(frag, state0): value}, {(fA, fB): value}).
+    """
+    fe: Dict = {}
+    tt: Dict = {}
+    with open(path) as fh:
+        for n, line in enumerate(fh, 1):
+            tok = line.split('#', 1)[0].split()
+            if not tok:
+                continue
+            try:
+                if tok[0].upper() == 'TT':
+                    if len(tok) != 4:
+                        raise ValueError
+                    a, b = int(tok[1]), int(tok[2])
+                    tt[(min(a, b), max(a, b))] = float(tok[3])
+                else:
+                    if len(tok) != 3 or int(tok[1]) < 1:
+                        raise ValueError
+                    fe[(int(tok[0]), int(tok[1]) - 1)] = float(tok[2])
+            except ValueError:
+                raise ValueError(f"{path}:{n}: expected '<frag> <state> <eV>' "
+                                 f"or 'TT <fragA> <fragB> <eV>', got "
+                                 f"'{line.strip()}'")
+    return fe, tt
+
+
+def read_positions(path: str, fragments: List[int]) -> np.ndarray:
+    """Fragment positions for --positions (Angstrom): lines
+    '<fragment id> <x> <y> <z>'; every fragment of the model is needed."""
+    pos: Dict[int, np.ndarray] = {}
+    with open(path) as fh:
+        for n, line in enumerate(fh, 1):
+            tok = line.split('#', 1)[0].split()
+            if not tok:
+                continue
+            if len(tok) != 4:
+                raise ValueError(f"{path}:{n}: expected '<frag> <x> <y> <z>'")
+            pos[int(tok[0])] = np.array([float(x) for x in tok[1:]])
+    missing = [f for f in fragments if f not in pos]
+    if missing:
+        raise ValueError(f"{path}: no position for fragments {missing}")
+    return np.array([pos[f] for f in fragments])
 
 
 class TBAssembler:
@@ -727,6 +790,7 @@ class TBAssembler:
         self.CT_idx: Dict[Tuple[int, int, int], int] = {}  # (fA,fB,k) -> global
         self.TT_idx: Dict[Tuple[int, int], int] = {}  # (fA,fB) -> global
         self.pair_xi: Dict[Tuple[int, int], float] = {}
+        self.tt_energy: Dict[Tuple[int, int], float] = {}
         # effective Hamiltonians of the downfolded BSE pairs (order FE_A,
         # FE_B[, TT]), set by assemble()
         self.pair_effective: Dict[Tuple[int, int], np.ndarray] = {}
@@ -870,14 +934,27 @@ class TBAssembler:
             external_site_energies: Optional[Dict],
             electrostatic_corrections: Optional[Dict]
     ) -> Tuple[Dict, str]:
-        """Determine site energies with priority hierarchy."""
-        if external_site_energies is not None:
-            for key in self.state_idx:
-                if key not in external_site_energies:
-                    raise ValueError(
-                        f"external_site_energies missing ({key[0]}, {key[1]})")
-            return dict(external_site_energies), "external (environment-corrected)"
+        """Site energies: monomer energies of the XML (fallback: averaged
+        dimer diagonal), replaced by external_site_energies where given
+        (absolute), plus electrostatic_corrections (added to whatever the
+        source is)."""
+        base, source = self._base_site_energies()
+        unknown = [k for k in list((external_site_energies or {}).keys())
+                   + list((electrostatic_corrections or {}).keys())
+                   if k not in self.state_idx]
+        if unknown:
+            raise ValueError(f"site energies given for states not in the "
+                             f"basis: {unknown}")
+        if external_site_energies:
+            base.update(external_site_energies)
+            source += f" ({len(external_site_energies)} replaced)"
+        if electrostatic_corrections:
+            for k, d in electrostatic_corrections.items():
+                base[k] = base[k] + d
+            source += f" + {len(electrostatic_corrections)} corrections"
+        return base, source
 
+    def _base_site_energies(self) -> Tuple[Dict, str]:
         has_monomer = all(
             p.monomer_energies_A is not None and p.monomer_energies_B is not None
             for p in self.pairs
@@ -898,15 +975,8 @@ class TBAssembler:
                     warnings.warn(
                         f"Monomer energy for frag {key[0]} state {key[1]} "
                         f"varies by {spread*1000:.2f} meV across pairs.")
-                eps = float(np.mean(vals))
-                if electrostatic_corrections is not None:
-                    eps += electrostatic_corrections.get(key, 0.0)
-                site_energies[key] = eps
-
-            source = "monomer energies from XML"
-            if electrostatic_corrections:
-                source += " + electrostatic corrections"
-            return site_energies, source
+                site_energies[key] = float(np.mean(vals))
+            return site_energies, "monomer energies from XML"
 
         # Fallback
         warnings.warn(
@@ -1002,7 +1072,9 @@ class TBAssembler:
             external_site_energies: Optional[Dict] = None,
             electrostatic_corrections: Optional[Dict] = None,
             sparse: bool = True,
-            use_qp: bool = False
+            use_qp: bool = False,
+            tt_energies: Optional[Dict] = None,
+            tt_corrections: Optional[Dict] = None
     ) -> Tuple[object, object]:
         """
         Assemble H and S.
@@ -1010,9 +1082,13 @@ class TBAssembler:
         Parameters
         ----------
         external_site_energies : dict, optional
-            {(frag_id, state_idx): energy_eV} — highest priority site energies.
+            {(frag_id, state_idx): energy_eV} — replaces the site energies of
+            these states (absolute).
         electrostatic_corrections : dict, optional
-            {(frag_id, state_idx): delta_eV} — added to monomer XML energies.
+            {(frag_id, state_idx): delta_eV} — added to the site energies.
+        tt_energies, tt_corrections : dict, optional
+            {(frag_A, frag_B): eV} — triplet-pair energy (absolute, replaces
+            E_T1(A) + E_T1(B)) and correction (added).
         sparse : bool
             If True return scipy.sparse.csr_matrix, else numpy dense array.
 
@@ -1058,9 +1134,20 @@ class TBAssembler:
 
         # --- triplet pair states (sf): orthogonal to all other states;
         # with explicit CT they couple to the CT states of their pair ---
+        unknown = [k for k in list((tt_energies or {}).keys())
+                   + list((tt_corrections or {}).keys())
+                   if k not in self.TT_idx]
+        if unknown:
+            raise ValueError(f"TT energies given for pairs without a triplet "
+                             f"pair state: {unknown}")
+        self.tt_energy = {}
+        for p in self.TT_pairs:
+            key = (p.frag_A, p.frag_B)
+            self.tt_energy[key] = (float((tt_energies or {}).get(key, p.E_TT))
+                                   + float((tt_corrections or {}).get(key, 0.0)))
         for p in self.TT_pairs:
             tt = self.TT_idx[(p.frag_A, p.frag_B)]
-            H[tt, tt] = p.E_TT
+            H[tt, tt] = self.tt_energy[(p.frag_A, p.frag_B)]
             if (p.frag_A, p.frag_B, 0) in self.CT_idx:
                 for k in range(p.n_CT):
                     kc = self.CT_idx[(p.frag_A, p.frag_B, k)]
@@ -1079,7 +1166,9 @@ class TBAssembler:
                               [site_energies.get((p.frag_B, j), 0.0)
                                for j in range(p.n_B)])
                 use_tt = key in self.TT_idx
-                H_eff, _ = pair_effective_hamiltonian(p, fe, use_tt=use_tt)
+                H_eff, _ = pair_effective_hamiltonian(
+                    p, fe, use_tt=use_tt,
+                    e_tt=self.tt_energy.get(key) if use_tt else None)
                 self.pair_effective[key] = H_eff
                 idx = ([self.state_idx[(p.frag_A, i)] for i in range(p.n_A)]
                        + [self.state_idx[(p.frag_B, j)] for j in range(p.n_B)])
@@ -1089,7 +1178,7 @@ class TBAssembler:
                 bare = np.zeros(len(idx))
                 bare[:n_fe] = fe
                 if use_tt:
-                    bare[n_fe] = p.E_TT
+                    bare[n_fe] = self.tt_energy[key]
                 for a, ga in enumerate(idx):
                     for b, gb in enumerate(idx):
                         same_fragment = (a < p.n_A and b < p.n_A) or \
@@ -1216,8 +1305,10 @@ class TBSolver:
         return evals, evecs
 
     def participation_ratio(self, evec: np.ndarray) -> float:
-        p = np.abs(evec) ** 2
-        return np.sum(p) ** 2 / np.sum(p ** 2)
+        """1 / sum_i w_i^2 with the Mulliken weights w_i = Re[(S c)_i c_i*]
+        (sum w_i = 1 for S-normalised c), as in the dynamics."""
+        w = np.real(np.conj(evec) * np.asarray(self.S @ evec).ravel())
+        return float(np.sum(w) ** 2 / np.sum(w ** 2))
 
     def oscillator_strengths(
             self,
@@ -1514,6 +1605,45 @@ class TBDynamics:
 
         return self._normalise_site(psi)
 
+    def eigenstate(self, n: int, evecs: np.ndarray) -> np.ndarray:
+        """Pure state: eigenstate n (0-based, ascending energy) of the TB
+        Hamiltonian, S-normalised site-basis coefficients."""
+        if not 0 <= n < evecs.shape[1]:
+            raise ValueError(f"eigenstate {n} not available "
+                             f"(0..{evecs.shape[1] - 1})")
+        return self._normalise_site(evecs[:, n].astype(complex))
+
+    def optical_excitation(self, polarization: str = 'iso'):
+        """
+        State created by a short optical pulse from the ground state:
+        mu.e |0> projected onto the basis, c = S^-1 (mu_i . e) with the
+        transition dipoles mu_i of the basis states (CT, TT: zero).
+        polarization 'x', 'y', 'z': pure state; 'iso': isotropic average,
+        the mixed state sum_alpha |mu_alpha><mu_alpha| (normalised), for
+        master or sse propagation.
+        """
+        tdips = self.assembler.transition_dipoles
+        if not tdips:
+            raise ValueError("optical excitation needs transition dipoles "
+                             "(singlet model, bsecoupling with output_tb)")
+        mu = np.zeros((self.dim, 3))
+        for key, idx in self.assembler.state_idx.items():
+            if key in tdips:
+                mu[idx] = tdips[key]
+        S_inv = self._isqrt_S @ self._isqrt_S
+        S = self._sqrt_S @ self._sqrt_S
+        if polarization in ('x', 'y', 'z'):
+            c = S_inv @ mu[:, 'xyz'.index(polarization)]
+            if np.allclose(c, 0.0):
+                raise ValueError(f"no transition dipole along {polarization}")
+            return self._normalise_site(c.astype(complex))
+        if polarization == 'iso':
+            C = S_inv @ mu                                  # (dim, 3)
+            rho = (C @ C.T).astype(complex)
+            return rho / np.real(np.trace(S @ rho))
+        raise ValueError(f"polarization must be x, y, z or iso, not "
+                         f"'{polarization}'")
+
     def thermal_mixture(self, T_K: float,
                         evals: np.ndarray,
                         evecs: np.ndarray) -> np.ndarray:
@@ -1647,7 +1777,8 @@ class TBDynamics:
                              noise_on_couplings: bool = False,
                              sigma_coupling_eV: Optional[float] = None,
                              store_coherences: bool = False,
-                             seed: Optional[int] = None) -> Dict:
+                             seed: Optional[int] = None,
+                             bath: str = 'state') -> Dict:
         """
         Stochastic Schrödinger equation dynamics.
 
@@ -1721,8 +1852,11 @@ class TBDynamics:
         # non-zero off-diagonal couplings (upper triangle, symmetrised)
         exp_dt = np.exp(-dt_fs / tau_fs) if tau_fs > 0 else 0.0
         ou_std = sigma_eV * np.sqrt(1.0 - exp_dt**2)
-        scale = self._bath_scales()        # sqrt(2) for TT states
-        deps = rng.normal(0.0, sigma_eV, (N, dim)) * scale
+        # independent OU baths, coupled to the orthonormalised basis states
+        # as in propagate_master (bath_coupling)
+        Acoup = self.bath_coupling(bath)
+        n_b = Acoup.shape[0]
+        deps = rng.normal(0.0, sigma_eV, (N, n_b))
         if noise_on_couplings:
             sigma_coup = (sigma_coupling_eV if sigma_coupling_eV is not None
                           else sigma_eV / 3.0)
@@ -1778,18 +1912,16 @@ class TBDynamics:
             if ti == n_t - 1:
                 break
             dt = t_steps[ti + 1] - t_steps[ti]
+            d_state = deps @ Acoup                       # (N, dim)
             for r in range(N):
+                Hr = H0 + np.diag(d_state[r])
                 if noise_on_couplings:
-                    dH = np.diag(deps[r])
+                    dH = np.zeros((dim, dim))
                     dH[ci, cj] = dcoup[r]
                     dH[cj, ci] = dcoup[r]
-                    Hr = H0 + (dH if self._orthogonal else isq @ dH @ isq)
-                elif self._orthogonal:
-                    Hr = H0 + np.diag(deps[r])
-                else:
-                    Hr = H0 + (isq * deps[r]) @ isq
+                    Hr = Hr + (dH if self._orthogonal else isq @ dH @ isq)
                 Psi[:, r] = expm_multiply((-1j * dt / hbar) * Hr, Psi[:, r])
-            deps = deps * exp_dt + rng.normal(0.0, ou_std, (N, dim)) * scale
+            deps = deps * exp_dt + rng.normal(0.0, ou_std, (N, n_b))
             if noise_on_couplings:
                 dcoup = dcoup * exp_dt + rng.normal(0.0, ou_std_c, dcoup.shape)
 
@@ -1822,14 +1954,39 @@ class TBDynamics:
             result['TT_population'] = tt_pop
         return result
 
-    def _bath_scales(self) -> np.ndarray:
-        """Amplitude of the energy fluctuations of each basis state, in units
-        of sigma: 1 for fragment (FE/MO) and CT states, sqrt(2) for a
-        triplet pair (two triplets fluctuating independently)."""
-        s = np.ones(self.dim)
-        for idx in self.assembler.TT_idx.values():
-            s[idx] = np.sqrt(2.0)
-        return s
+    def bath_coupling(self, model: str = 'state') -> np.ndarray:
+        """
+        Coupling of the (orthonormalised) basis states to independent baths,
+        A[b, k]: the energy fluctuation of basis state k is
+        sum_b A[b, k] dE_b with independent dE_b of variance sigma^2.
+
+        'state'    : one bath per basis state; amplitude 1, sqrt(2) for a
+                     triplet pair (two triplets)
+        'fragment' : one bath per fragment; all states of a fragment move
+                     together (amplitude 1); a CT state couples with
+                     1/sqrt(2) to both fragments (variance sigma^2,
+                     correlated with both), a triplet pair with 1 to both
+                     (variance 2 sigma^2)
+        """
+        asm = self.assembler
+        if model == 'state':
+            A = np.eye(self.dim)
+            for idx in asm.TT_idx.values():
+                A[idx, idx] = np.sqrt(2.0)
+            return A
+        if model == 'fragment':
+            A = np.zeros((self.n_frags, self.dim))
+            for key, idx in asm.state_idx.items():
+                A[self.frag_to_idx[key[0]], idx] = 1.0
+            for (fA, fB, k), idx in asm.CT_idx.items():
+                A[self.frag_to_idx[fA], idx] = 1.0 / np.sqrt(2.0)
+                A[self.frag_to_idx[fB], idx] = 1.0 / np.sqrt(2.0)
+            for (fA, fB), idx in asm.TT_idx.items():
+                A[self.frag_to_idx[fA], idx] = 1.0
+                A[self.frag_to_idx[fB], idx] = 1.0
+            return A
+        raise ValueError(f"bath model must be 'state' or 'fragment', not "
+                         f"'{model}'")
 
     def _observables_from_rho(self, rho_o: np.ndarray, w_frag, tt_rows):
         """Fragment populations, TT population, purity, entropy and IPR of a
@@ -1853,14 +2010,16 @@ class TBDynamics:
                          sigma_eV: float,
                          tau_fs: float,
                          T_K: float = 300.0,
-                         degeneracy_eV: float = 1e-6) -> Dict:
+                         degeneracy_eV: float = 1e-6,
+                         bath: str = 'state') -> Dict:
         """
         Thermalising Markovian master equation (Davies / secular
         Bloch-Redfield) in the eigenbasis of the orthogonalised H.
 
-        System-bath coupling: every orthonormalised basis state k has its
-        own bath, H_SB = sum_k s_k |k><k| B_k (s_k = 1, sqrt(2) for TT),
-        with the bath correlation spectrum of the Ornstein-Uhlenbeck noise of
+        System-bath coupling H_SB = sum_b (sum_k A_bk |k><k|) B_b over the
+        orthonormalised basis states k, with independent baths b
+        (bath_coupling(bath): one per basis state, or one per fragment),
+        each with the bath correlation spectrum of the Ornstein-Uhlenbeck noise of
         the SSE (variance sigma^2, correlation time tau) made to satisfy
         detailed balance at T:
 
@@ -1888,8 +2047,8 @@ class TBDynamics:
             raise ValueError("propagate_master needs T > 0")
         dim = self.dim
         E, U = np.linalg.eigh(self._H_orth)
-        sk2 = self._bath_scales() ** 2
         U2 = U ** 2
+        Acoup = self.bath_coupling(bath)
         # thermal (carrier) energies: -E for hole eigenstates (hole and
         # electron blocks are not coupled, every eigenstate has one carrier)
         Eth = np.sign(U2.T @ self._carrier_sign) * E
@@ -1912,17 +2071,9 @@ class TBDynamics:
             if i == dim or E[i] - E[i - 1] > degeneracy_eV:
                 clusters.append(np.arange(start, i))
                 start = i
-        n_cl = len(clusters)
         Ec = np.array([Eth[c].mean() for c in clusters])
-        # Q[k, c] = sum_{a in c} U_ka^2
-        Q = np.stack([U2[:, c].sum(axis=1) for c in clusters], axis=1)
         gam = spectrum(Ec[:, None] - Ec[None, :])   # gam[c, c']: c -> c'
-        # K_c = sum_k s_k^2 g_kc U_kc U_kc^T, g_kc = sum_c' gam[c,c'] Q[k,c']
-        G_out = Q @ gam.T                            # (dim_k, n_cl)
-        K = [U[:, c].T @ ((sk2 * G_out[:, ci])[:, None] * U[:, c])
-             for ci, c in enumerate(clusters)]
-
-        # --- generator of the cluster-block-diagonal part ---
+        g0 = float(spectrum(0.0))
         sizes = np.array([len(c) for c in clusters])
         offs = np.concatenate([[0], np.cumsum(sizes ** 2)])
         M = int(offs[-1])
@@ -1931,7 +2082,60 @@ class TBDynamics:
         for ci, c in enumerate(clusters):
             cl_of[c] = ci
         state_single = single[cl_of]
-        W = U2.T @ (sk2[:, None] * U2)
+        deg = [ci for ci in range(len(clusters)) if not single[ci]]
+        blk_pairs = [(ci, cj) for ci in range(len(clusters))
+                     for cj in range(len(clusters))
+                     if not (single[ci] and single[cj])]
+
+        # bath matrix elements in the eigenbasis, M_b = U^T diag(A_b) U:
+        # W_ab = sum_b M_b,ab^2 (rates), D_ab = sum_b M_b,aa M_b,bb (pure
+        # dephasing), and the blocks of degenerate clusters
+        W = np.zeros((dim, dim))
+        for a_b in Acoup:
+            nz = np.nonzero(a_b)[0]
+            Mb = U[nz].T @ (a_b[nz, None] * U[nz])
+            W += Mb ** 2
+        dg = Acoup @ U2                         # dg[b, a] = M_b,aa
+        D = dg.T @ dg
+
+        def Mblock(c, c2):
+            """M_b restricted to clusters c x c2 for all baths: (n_b, n, n2)."""
+            return np.einsum('bk,ka,kc->bac', Acoup, U[:, c], U[:, c2],
+                             optimize=True)
+
+        K_deg = {}
+        for ci in deg:
+            Mc = Mblock(np.arange(dim), clusters[ci])      # (n_b, dim, n)
+            gvec = gam[ci, cl_of]
+            K_deg[ci] = np.einsum('bac,a,bad->cd', Mc, gvec, Mc,
+                                  optimize=True)
+        # vec(X rho X^T) = (X kron X) vec(rho) (column-major vec):
+        # T[(a + n a'), (b + n2 b')] = sum_b X[a', b'] X[a, b]
+        T_blk = {}
+        for (ci, cj) in blk_pairs:
+            X = Mblock(clusters[ci], clusters[cj])
+            n, n2 = sizes[ci], sizes[cj]
+            T_blk[(ci, cj)] = np.einsum('bpq,brs->prqs', X, X).reshape(
+                n * n, n2 * n2)
+        # vec(Xc rho Xc2^T) = (Xc2 kron Xc) vec(rho)
+        T_coh = {}
+        for (ci, cj) in blk_pairs:
+            if ci == cj:
+                continue
+            Xc = Mblock(clusters[ci], clusters[ci])
+            Xc2 = Mblock(clusters[cj], clusters[cj])
+            n, n2 = sizes[ci], sizes[cj]
+            T_coh[(ci, cj)] = np.einsum('bpq,brs->prqs', Xc2, Xc).reshape(
+                n2 * n, n2 * n)
+        # outflow K_a = sum_a' gam[cl(a), cl(a')] W[a', a] (singletons)
+        G_state = gam[np.ix_(cl_of, cl_of)]
+        Kd = np.einsum('ab,ba->a', G_state, W)
+
+        def K_of(ci):
+            return K_deg[ci] if ci in K_deg else \
+                np.array([[Kd[clusters[ci][0]]]])
+
+        # --- generator of the cluster-block-diagonal part ---
         Gen = np.zeros((M, M), dtype=complex)
         # singleton -> singleton: Pauli rates R[a, b] (b -> a), vectorised
         s_idx = np.nonzero(state_single)[0]
@@ -1939,62 +2143,38 @@ class TBDynamics:
         R = W[np.ix_(s_idx, s_idx)] * spectrum(Eth[s_idx][None, :]
                                                - Eth[s_idx][:, None])
         Gen[np.ix_(pos, pos)] = R
-        Kd_s = np.array([K[cl_of[a_]][0, 0] for a_ in s_idx])
-        Gen[pos, pos] = np.diag(R) - Kd_s
-        # blocks involving a degenerate cluster
-        for ci, c in enumerate(clusters):
-            Y = U[:, c]
+        Gen[pos, pos] = np.diag(R) - Kd[s_idx]
+        for ci in deg:
+            c = clusters[ci]
             n = len(c)
             sl = slice(offs[ci], offs[ci + 1])
-            if not single[ci]:
-                Iy = np.eye(n)
-                Hc = np.diag(E[c] - E[c].mean())
-                Gen[sl, sl] += (-1j / hbar) * (np.kron(Iy, Hc)
-                                               - np.kron(Hc.T, Iy))
-                Gen[sl, sl] += -0.5 * (np.kron(Iy, K[ci])
-                                       + np.kron(K[ci].T, Iy))
-            for cj, c2 in enumerate(clusters):
-                if single[ci] and single[cj]:
-                    continue
-                # jumps c2 -> c: X = P_c A_k P_c2, vec(X rho X^T) =
-                # (X kron X) vec(rho); column-major vec: row a + n a',
-                # column b + n2 b'
-                Z = U[:, c2]
-                n2 = len(c2)
-                sl2 = slice(offs[cj], offs[cj + 1])
-                T = np.einsum('k,ka,kA,kb,kB->AaBb', sk2, Y, Y, Z, Z,
-                              optimize=True)
-                Gen[sl, sl2] += gam[cj, ci] * T.reshape(n * n, n2 * n2)
+            Iy = np.eye(n)
+            Hc = np.diag(E[c] - E[c].mean())
+            Gen[sl, sl] += (-1j / hbar) * (np.kron(Iy, Hc) - np.kron(Hc.T, Iy))
+            Gen[sl, sl] += -0.5 * (np.kron(Iy, K_deg[ci])
+                                   + np.kron(K_deg[ci].T, Iy))
+        for (ci, cj), T in T_blk.items():
+            # jumps cj -> ci
+            Gen[offs[ci]:offs[ci + 1], offs[cj]:offs[cj + 1]] += \
+                gam[cj, ci] * T
 
         # --- coherences between clusters: independent linear maps ---
-        g0 = float(spectrum(0.0))
-        # between two singleton clusters: scalar rates, vectorised
-        Kd = np.array([K[cl_of[a]][0, 0] if state_single[a] else 0.0
-                       for a in range(dim)])
         lam_coh = (-1j / hbar) * (E[:, None] - E[None, :]) \
-            - 0.5 * (Kd[:, None] + Kd[None, :]) + g0 * W
+            - 0.5 * (Kd[:, None] + Kd[None, :]) + g0 * D
         scalar_coh = (state_single[:, None] & state_single[None, :]
                       & (cl_of[:, None] != cl_of[None, :]))
         lam_coh = np.where(scalar_coh, lam_coh, 0.0)
         step_coh = np.exp(lam_coh * dt_fs)
-        # pairs involving a degenerate cluster: small matrix maps
         coh_maps = {}
-        for ci, c in enumerate(clusters):
-            for cj, c2 in enumerate(clusters):
-                if ci == cj or (single[ci] and single[cj]):
-                    continue
-                Y, Z = U[:, c], U[:, c2]
-                n, n2 = len(c), len(c2)
-                Mloc = (-1j / hbar) * (np.kron(np.eye(n2), np.diag(E[c]))
-                                       - np.kron(np.diag(E[c2]), np.eye(n)))
-                Mloc += -0.5 * (np.kron(np.eye(n2), K[ci])
-                                + np.kron(K[cj].T, np.eye(n)))
-                # vec(Xc rho Xc2^T) = (Xc2 kron Xc) vec(rho),
-                # column-major vec: index a + n b
-                T = np.einsum('k,ka,kA,kb,kB->baBA', sk2, Y, Y, Z, Z,
-                              optimize=True).reshape(n2 * n, n2 * n)
-                Mloc += g0 * T
-                coh_maps[(ci, cj)] = la.expm(Mloc * dt_fs)
+        for (ci, cj), T in T_coh.items():
+            c, c2 = clusters[ci], clusters[cj]
+            n, n2 = len(c), len(c2)
+            Mloc = (-1j / hbar) * (np.kron(np.eye(n2), np.diag(E[c]))
+                                   - np.kron(np.diag(E[c2]), np.eye(n)))
+            Mloc += -0.5 * (np.kron(np.eye(n2), K_of(ci))
+                            + np.kron(K_of(cj).T, np.eye(n)))
+            Mloc += g0 * T
+            coh_maps[(ci, cj)] = la.expm(Mloc * dt_fs)
 
         # --- initial state in the eigenbasis ---
         if np.ndim(psi0_or_rho0) == 2:
@@ -2015,6 +2195,7 @@ class TBDynamics:
         purity = np.zeros(n_t)
         entropy = np.zeros(n_t)
         ipr = np.zeros(n_t)
+        msd = np.zeros(n_t) if self.fragment_positions is not None else None
 
         P_blk = la.expm(Gen * dt_fs)          # uniform steps
         x = x0.astype(complex)
@@ -2040,12 +2221,16 @@ class TBDynamics:
             rho_o_t = U @ rho_t @ U.T
             (populations[:, ti], tt_pop[ti], purity[ti], entropy[ti],
              ipr[ti]) = self._observables_from_rho(rho_o_t, w_frag, tt_rows)
+            if msd is not None:
+                msd[ti] = self._compute_msd(populations[:, ti])
 
         result = dict(t=t_steps, populations=populations, purity=purity,
                       entropy=entropy, ipr=ipr, temperature_K=T_K,
                       sigma_eV=sigma_eV, tau_fs=tau_fs)
         if tt_rows:
             result['TT_population'] = tt_pop
+        if msd is not None:
+            result['msd'] = msd
         return result
 
     def _mulliken_weight_matrix(self) -> np.ndarray:
@@ -2209,9 +2394,8 @@ def write_hdf5(filepath: str,
         eigenvalues     (n_states,)       [eV]
         eigenvectors    (dim, n_states)   S-normalised
         participation_ratios  (n_states,)
-        FE_weights      (n_states,)
-        CT_weights      (n_states,)
-        TT_weights      (n_states,)       — with sf
+        class_weights/<class>  (n_states,)  Mulliken weight of every basis
+                        state class present (FE, CT, TT, hole, electron)
         fragment_weights  (n_states, n_fragments)
         dominant_basis  (n_states,) int   — index of largest |coeff|
     /optical/                           — only present for singlet model
@@ -2279,17 +2463,15 @@ def write_hdf5(filepath: str,
     # per-eigenstate arrays
     iprs = np.array([solver.participation_ratio(evecs[:, n])
                      for n in range(n_states)])
-    fe_w = np.zeros(n_states)
-    ct_w = np.zeros(n_states)
-    tt_w = np.zeros(n_states)
+    classes = sorted(set(str(t) for t in basis_state_types))
+    class_w = {c: np.zeros(n_states) for c in classes}
     frag_w = np.zeros((n_states, n_frags))
     dominant = np.argmax(np.abs(evecs), axis=0)[:n_states]
 
     for n in range(n_states):
         w = solver.state_weights(evecs[:, n], assembler, fragments)
-        fe_w[n] = w['FE']
-        ct_w[n] = w['CT']
-        tt_w[n] = w['TT']
+        for c in classes:
+            class_w[c][n] = w[c]
         for fi, frag in enumerate(fragments):
             frag_w[n, fi] = w['fragments'].get(frag, 0.0)
 
@@ -2342,10 +2524,9 @@ def write_hdf5(filepath: str,
         eig.create_dataset('eigenvalues',         data=evals)
         eig.create_dataset('eigenvectors',        data=evecs[:, :n_states])
         eig.create_dataset('participation_ratios', data=iprs)
-        eig.create_dataset('FE_weights',          data=fe_w)
-        eig.create_dataset('CT_weights',          data=ct_w)
-        if assembler.TT_idx:
-            eig.create_dataset('TT_weights',      data=tt_w)
+        cw = eig.create_group('class_weights')   # Mulliken, per class
+        for c, arr in class_w.items():
+            cw.create_dataset(c, data=arr)
         eig.create_dataset('fragment_weights',    data=frag_w)
         eig.create_dataset('dominant_basis',      data=dominant)
         eig.attrs['fragment_ids'] = np.array(fragments, dtype=np.int32)
@@ -2448,10 +2629,29 @@ def main():
     parser.add_argument("--dt", type=float, default=1.0,
                         help="Output timestep [fs] (default: 1)")
     parser.add_argument("--init-state", default="site",
-                        choices=["site", "gaussian", "thermal"],
+                        choices=["site", "gaussian", "thermal", "optical",
+                                 "eigen"],
                         help="Initial state type (default: site)")
     parser.add_argument("--init-frag", type=int, default=None,
                         help="Fragment ID for initial excitation (default: first)")
+    parser.add_argument("--polarization", default="iso",
+                        choices=["x", "y", "z", "iso"],
+                        help="--init-state optical: pulse polarization; iso is "
+                             "the isotropic (mixed) average (default: iso)")
+    parser.add_argument("--init-eigen", type=int, default=0,
+                        help="--init-state eigen: eigenstate index, 0 = lowest "
+                             "(default: 0)")
+    parser.add_argument("--positions", default=None, metavar="FILE",
+                        help="Fragment positions [Angstrom], lines "
+                             "'<frag> <x> <y> <z>': enables the MSD and "
+                             "Gaussian packets in Angstrom")
+    parser.add_argument("--site-energies", default=None, metavar="FILE",
+                        help="Absolute site energies [eV] replacing those of "
+                             "the XML, lines '<frag> <state> <eV>' (state "
+                             "1-based) or 'TT <fragA> <fragB> <eV>'")
+    parser.add_argument("--site-corrections", default=None, metavar="FILE",
+                        help="Site-energy corrections [eV] added (e.g. "
+                             "electrostatic/polarization shifts), same format")
     parser.add_argument("--init-state-idx", type=int, default=0,
                         help="State index within fragment (default: 0)")
     parser.add_argument("--init-sigma", type=float, default=1.0,
@@ -2472,6 +2672,12 @@ def main():
                              "Gibbs state at --temperature, same noise "
                              "parameters). Default: coherent without "
                              "--noise-sigma, master with it")
+    parser.add_argument("--bath", default="state", choices=["state", "fragment"],
+                        help="Energy fluctuations (master and sse): state = "
+                             "independent per basis state; fragment = one "
+                             "bath per fragment, shared by all its states, CT "
+                             "with 1/sqrt(2) to both fragments, TT with 1 to "
+                             "both (default: state)")
     parser.add_argument("--temperature", type=float, default=300.0,
                         help="Temperature [K] of the master equation and of "
                              "the thermal initial state (default: 300)")
@@ -2546,7 +2752,18 @@ def main():
                   f"{[(p.frag_A, p.frag_B) for p in assembler.downfolded_pairs]}")
 
     use_qp = getattr(args, 'qp_energies', False)
-    H, S = assembler.assemble(sparse=not args.dense, use_qp=use_qp)
+    ext_fe, ext_tt = (read_energy_file(args.site_energies)
+                      if args.site_energies else ({}, {}))
+    cor_fe, cor_tt = (read_energy_file(args.site_corrections)
+                      if args.site_corrections else ({}, {}))
+    if args.model == 'transport' and (ext_fe or cor_fe):
+        raise SystemExit("--site-energies/--site-corrections are not "
+                         "implemented for the transport model")
+    H, S = assembler.assemble(sparse=not args.dense, use_qp=use_qp,
+                              external_site_energies=ext_fe or None,
+                              electrostatic_corrections=cor_fe or None,
+                              tt_energies=ext_tt or None,
+                              tt_corrections=cor_tt or None)
     print(f"\nSite energy source: {assembler._site_energy_source}")
     if args.model in ('hole', 'electron', 'transport'):
         energy_type = 'QPpert (GW)' if use_qp else 'KS (DFT)'
@@ -2570,10 +2787,11 @@ def main():
             print(f"  CT f{fA}-f{fB} k{k+1}: {E:.6f}")
 
     if assembler.TT_idx:
-        print(f"\nTriplet pair (TT) energies E_T1(A)+E_T1(B) [eV], "
-              f"max |<TT|H|CT>| [eV]:")
+        print(f"\nTriplet pair (TT) energies [eV] (E_T1(A)+E_T1(B) from the "
+              f"XML, used), max |<TT|H|CT>| [eV]:")
         for p in assembler.TT_pairs:
-            print(f"  TT f{p.frag_A}-f{p.frag_B}: {p.E_TT:.6f}   "
+            print(f"  TT f{p.frag_A}-f{p.frag_B}: {p.E_TT:.6f}  "
+                  f"{assembler.tt_energy[(p.frag_A, p.frag_B)]:.6f}   "
                   f"{np.abs(p.H_CT_TT).max():.6f}")
 
     if assembler.pair_effective:
@@ -2686,7 +2904,10 @@ def main():
         # Need dense matrices for dynamics
         H_dyn = H.toarray() if sp.issparse(H) else H
         S_dyn = S.toarray() if sp.issparse(S) else S
-        dyn = TBDynamics(H_dyn, S_dyn, assembler)
+        positions = (read_positions(args.positions, fragments)
+                     if args.positions else None)
+        dyn = TBDynamics(H_dyn, S_dyn, assembler,
+                         fragment_positions=positions)
 
         # Initial state
         init_frag = args.init_frag if args.init_frag is not None \
@@ -2706,6 +2927,19 @@ def main():
                                  "(no --n-states)")
             psi0 = dyn.thermal_mixture(args.temperature, evals, evecs)
             print(f"  Initial state: thermal mixture at {args.temperature} K")
+        elif args.init_state == 'optical':
+            psi0 = dyn.optical_excitation(args.polarization)
+            if np.ndim(psi0) == 2 and (args.propagation or (
+                    'master' if args.noise_sigma > 0 else 'coherent')) \
+                    == 'coherent':
+                raise SystemExit("--polarization iso is a mixed state: use "
+                                 "--propagation master or sse, or x/y/z")
+            print(f"  Initial state: optical excitation, polarization "
+                  f"{args.polarization}")
+        elif args.init_state == 'eigen':
+            psi0 = dyn.eigenstate(args.init_eigen, evecs)
+            print(f"  Initial state: eigenstate {args.init_eigen} "
+                  f"(E = {evals[args.init_eigen]:.4f} eV)")
         elif args.init_state == 'gaussian':
             psi0 = dyn.gaussian_packet(init_frag, args.init_sigma,
                                        args.init_state_idx)
@@ -2750,7 +2984,7 @@ def main():
                 sigma_eV=sigma_eV, tau_fs=args.noise_tau,
                 n_realisations=args.n_realisations,
                 noise_on_couplings=noise_on_coup,
-                sigma_coupling_eV=sigma_coup_eV)
+                sigma_coupling_eV=sigma_coup_eV, bath=args.bath)
             if dyn_result['decoherence_time'] is not None:
                 print(f"  Decoherence time: "
                       f"{dyn_result['decoherence_time']:.1f} fs")
@@ -2761,7 +2995,7 @@ def main():
                   f"tau={args.noise_tau} fs)")
             dyn_result = dyn.propagate_master(
                 psi0, args.t_max, args.dt, sigma_eV=sigma_eV,
-                tau_fs=args.noise_tau, T_K=args.temperature)
+                tau_fs=args.noise_tau, T_K=args.temperature, bath=args.bath)
             dyn_mode = 'master'
         else:
             print(f"  Propagation: coherent (exact, eigenbasis)")
@@ -2792,6 +3026,10 @@ def main():
         bound = 1.0 / min(dyn_result.get('n_realisations',
                                          assembler.total_dim),
                           assembler.total_dim)
+        if 'msd' in dyn_result:
+            print(f"\n  Spread of the fragment populations <r^2>-<r>^2 "
+                  f"[Angstrom^2]: {dyn_result['msd'][0]:.3f} -> "
+                  f"{dyn_result['msd'][-1]:.3f}")
         print(f"\n  Final purity: {dyn_result['purity'][-1]:.4f} "
               f"(1 = pure, lower bound {bound:.3f})")
 
