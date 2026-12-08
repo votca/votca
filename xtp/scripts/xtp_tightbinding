@@ -104,13 +104,27 @@ Adds one triplet-pair state TT = T1(A) T1(B) (singlet-coupled) per pair
 that carries it in the XML (bsecoupling with output_tb and output_tb_sf).
 TT site energy: E_T1(A) + E_T1(B) of the monomers (H_TT_TT; TT binding
 neglected). TT couples to the CT states of its own pair (H_CT_TT; the
-direct FE-TT coupling is not included, and TT states of different pairs
-are not coupled to each other). TT is orthogonal to all other basis
+direct FE-TT coupling is not included; TT states of different pairs
+couple only with --tt-separation). TT is orthogonal to all other basis
 states (S_CT_TT = 0). TT is a kept state of the adaptive CT treatment:
 downfolded pairs get the effective FE-TT couplings and the second-order
 TT shift from the same van Vleck Hamiltonian. TT has no transition dipole; in fragment populations it
 counts 0.5/0.5 for its two fragments like a CT state; the TT weight of
 eigenstates and the TT population in dynamics are reported separately.
+
+Triplet separation (--tt-separation, with --sf): adds the triplet pairs
+T1(i) T1(j) of fragments that are not a computed pair (separated triplets;
+--tt-max-hops N limits them to N hops in the graph of computed pairs) and
+couples TT states sharing one fragment by triplet hopping,
+<T_i T_k|H|T_i T_j> = J_T(j,k) (spin coupling of the pair is kept, factor 1).
+J_T is the T1-T1 coupling of the triplet channel of pair (j,k) with its CT
+states folded in (same van Vleck as for the singlets); hops through pairs
+that were not computed are zero. Needs the triplet channel of every pair
+(bsecoupling with spin all and output_tb). Separated TT energies are
+E_T1(i) + E_T1(j) of the triplet channel (overridable with TT lines in
+--site-energies/--site-corrections); they are orthogonal to all other
+states and have no CT, FE or dipole coupling. Dynamics report the
+population of TT states at least two hops apart (TT_separated_population).
 
 HDF5 output
 -----------
@@ -177,7 +191,8 @@ Coherent wavepacket dynamics
     Observables: fragment populations P_i(t), purity Tr(rho^2), von Neumann
     entropy, IPR, mean-square displacement (if fragment positions given),
     and decoherence time (sse only). IPR = 1 / sum_i w_i^2 with the Mulliken
-    weights w_i of the basis states. Triplet-pair population with --sf.
+    weights w_i of the basis states. Triplet-pair population with --sf,
+    separated triplet-pair population with --tt-separation.
     Baths (master and sse, --bath): 'state' = independent per basis state
     (amplitude 1, sqrt(2) for TT); 'fragment' = one per fragment shared by
     its states, CT with 1/sqrt(2) to both fragments, TT with 1 to both.
@@ -192,6 +207,7 @@ Usage
     xtp_tightbinding --model singlet --input iqm_out.xml --n-states 20
     xtp_tightbinding --model singlet --input iqm_out.xml --output results.h5
     xtp_tightbinding --model singlet --input iqm_out.xml --sf
+    xtp_tightbinding --model singlet --input iqm_out.xml --sf --tt-separation
 
     # Noiseless dynamics
     xtp_tightbinding --model singlet --input iqm_out.xml --explicit-ct \
@@ -288,6 +304,9 @@ class PairData:
     # CT states of the dimer [e*bohr], (n_A+n_B, 3) and (n_CT, 3)
     D_FE: Optional[np.ndarray] = None
     D_CT: Optional[np.ndarray] = None
+    # singlet model: the triplet channel of the same pair (bsecoupling spin
+    # all), for triplet energies and triplet hopping (TT separation)
+    triplet: Optional['PairData'] = None
     H_CT_TT: Optional[np.ndarray] = None   # (n_CT,) eV
     E_TT: Optional[float] = None           # eV, E_T1(A) + E_T1(B)
 
@@ -610,6 +629,11 @@ def parse_jobs_xml(filepath: str, model: str) -> Tuple[List[PairData], List[int]
                 warnings.warn(f"Job {frag_A}-{frag_B}: no '{model}' block in "
                               f"bsecoupling, skipping")
                 continue
+            if model == 'singlet':
+                tnode = bse.find('triplet')
+                if tnode is not None and tnode.find('tb_matrices') is not None:
+                    pair.triplet = parse_bse_spin(tnode, frag_A, frag_B,
+                                                  'triplet')
 
         pairs.append(pair)
         frag_set.add(frag_A)
@@ -829,7 +853,9 @@ class TBAssembler:
 
     def __init__(self, pairs: List[PairData], fragments: List[int],
                  explicit_ct: bool = False, sf: bool = False,
-                 fe_reference: str = 'monomer'):
+                 fe_reference: str = 'monomer',
+                 tt_separation: bool = False,
+                 tt_max_hops: Optional[int] = None):
         self.pairs = pairs
         self.fragments = fragments
         models = set(p.model for p in pairs)
@@ -837,6 +863,10 @@ class TBAssembler:
                      (pairs[0].model if pairs else None)
         self.explicit_ct = explicit_ct
         self.sf = sf
+        self.tt_separation = tt_separation
+        self.tt_max_hops = tt_max_hops
+        if tt_separation and not sf:
+            raise ValueError("tt_separation needs sf")
         if fe_reference not in ('monomer', 'dimer'):
             raise ValueError("fe_reference must be 'monomer' or 'dimer'")
         # site energies of FE/MO states: isolated monomers, or the average
@@ -854,6 +884,11 @@ class TBAssembler:
         self.state_idx: Dict[Tuple[int, int], int] = {}  # (frag, i) -> global
         self.CT_idx: Dict[Tuple[int, int, int], int] = {}  # (fA,fB,k) -> global
         self.TT_idx: Dict[Tuple[int, int], int] = {}  # (fA,fB) -> global
+        # TT states of fragments that are not a computed pair (separated
+        # triplets), and the hop distance of every TT state in the pair graph
+        self.TT_separated: List[Tuple[int, int]] = []
+        self.TT_hops: Dict[Tuple[int, int], int] = {}
+        self.triplet_energy: Dict[int, float] = {}
         self.pair_xi: Dict[Tuple[int, int], float] = {}
         self.tt_energy: Dict[Tuple[int, int], float] = {}
         self.basis_dipoles: Optional[np.ndarray] = None
@@ -970,7 +1005,10 @@ class TBAssembler:
                               f"(no output_tb_sf): {missing}")
             for p in self.TT_pairs:
                 self.TT_idx[(p.frag_A, p.frag_B)] = idx
+                self.TT_hops[(p.frag_A, p.frag_B)] = 1
                 idx += 1
+            if self.tt_separation:
+                idx = self._assign_separated_tt(idx)
 
         self.total_dim = idx
 
@@ -994,6 +1032,66 @@ class TBAssembler:
                             f"Transition dipole for fragment {frag} state {i} "
                             f"inconsistent across pairs — using first occurrence.")
         # CT states always have zero transition dipole (no direct ground-state coupling)
+
+    def _assign_separated_tt(self, idx: int) -> int:
+        """Triplet-pair states T1(i) T1(j) (singlet-coupled) of fragments
+        that are not a computed pair, up to tt_max_hops in the pair graph:
+        the separated triplets that a triplet hop reaches from the TT states
+        of the pairs. Triplet energies from the triplet channel."""
+        for p in self.pairs:
+            t = p.triplet
+            if t is None or t.monomer_energies_A is None:
+                raise ValueError(
+                    f"tt_separation: pair {p.frag_A}-{p.frag_B} has no "
+                    f"triplet channel (run bsecoupling with spin all and "
+                    f"output_tb)")
+            for frag, e in ((p.frag_A, t.monomer_energies_A[0]),
+                            (p.frag_B, t.monomer_energies_B[0])):
+                if frag in self.triplet_energy and \
+                        abs(self.triplet_energy[frag] - e) > 1e-4:
+                    warnings.warn(f"T1 energy of fragment {frag} differs "
+                                  f"between pairs")
+                self.triplet_energy.setdefault(frag, float(e))
+        # hop distances in the graph of computed pairs (BFS)
+        nbr: Dict[int, set] = {f: set() for f in self.fragments}
+        for p in self.pairs:
+            nbr[p.frag_A].add(p.frag_B)
+            nbr[p.frag_B].add(p.frag_A)
+        for a in self.fragments:
+            dist = {a: 0}
+            front = [a]
+            while front:
+                nxt = []
+                for u in front:
+                    for v in nbr[u]:
+                        if v not in dist:
+                            dist[v] = dist[u] + 1
+                            nxt.append(v)
+                front = nxt
+            for b in self.fragments:
+                if b <= a or b not in dist or (a, b) in self.TT_idx:
+                    continue
+                if self.tt_max_hops is not None and dist[b] > self.tt_max_hops:
+                    continue
+                self.TT_idx[(a, b)] = idx
+                self.TT_hops[(a, b)] = dist[b]
+                self.TT_separated.append((a, b))
+                idx += 1
+        return idx
+
+    def triplet_hopping(self) -> Dict[Tuple[int, int], float]:
+        """T1-T1 couplings J_T(j, k) [eV] of the computed pairs: effective
+        coupling of the triplet channel with its CT states folded in
+        (pair_effective_hamiltonian), monomer T1 energies as site energies."""
+        J = {}
+        for p in self.pairs:
+            t = p.triplet
+            if t is None:
+                continue
+            fe = pair_fe_energies(t)
+            H_eff, _ = pair_effective_hamiltonian(t, fe, use_tt=False)
+            J[(p.frag_A, p.frag_B)] = float(H_eff[0, t.n_A])
+        return J
 
     def _resolve_site_energies(
             self,
@@ -1211,6 +1309,26 @@ class TBAssembler:
             key = (p.frag_A, p.frag_B)
             self.tt_energy[key] = (float((tt_energies or {}).get(key, p.E_TT))
                                    + float((tt_corrections or {}).get(key, 0.0)))
+        for key in self.TT_separated:
+            e0 = self.triplet_energy[key[0]] + self.triplet_energy[key[1]]
+            self.tt_energy[key] = (float((tt_energies or {}).get(key, e0))
+                                   + float((tt_corrections or {}).get(key, 0.0)))
+            H[self.TT_idx[key], self.TT_idx[key]] = self.tt_energy[key]
+        # triplet hops between TT states sharing one fragment:
+        # <T_i T_k|H|T_i T_j> = J_T(j, k) (spin coupling of the pair kept)
+        if self.tt_separation:
+            JT = self.triplet_hopping()
+            keys = list(self.TT_idx)
+            for n1, k1 in enumerate(keys):
+                for k2 in keys[n1 + 1:]:
+                    common = set(k1) & set(k2)
+                    if len(common) != 1:
+                        continue
+                    j = (set(k1) - common).pop()
+                    k = (set(k2) - common).pop()
+                    jt = JT.get((min(j, k), max(j, k)), 0.0)
+                    a, b = self.TT_idx[k1], self.TT_idx[k2]
+                    H[a, b] = H[b, a] = jt
         for p in self.TT_pairs:
             tt = self.TT_idx[(p.frag_A, p.frag_B)]
             H[tt, tt] = self.tt_energy[(p.frag_A, p.frag_B)]
@@ -1799,6 +1917,7 @@ class TBDynamics:
 
         populations = np.zeros((self.n_frags, n_t))
         tt_pop      = np.zeros(n_t)
+        tt_sep      = np.zeros(n_t)
         purity      = np.ones(n_t)   # always 1 for pure state
         entropy     = np.zeros(n_t)  # always 0 for pure state
         ipr_arr     = np.zeros(n_t)
@@ -1826,6 +1945,7 @@ class TBDynamics:
 
             populations[:, ti] = self._mulliken_populations(psi_site)
             tt_pop[ti] = self._tt_population(psi_site)
+            tt_sep[ti] = self._tt_population(psi_site, separated=True)
             w = np.real(np.conj(psi_site) * (self._sqrt_S @ psi_current))
             ipr_arr[ti] = 1.0 / np.sum(w ** 2)
 
@@ -1842,6 +1962,8 @@ class TBDynamics:
                       ipr=ipr_arr, psi_history=psi_history)
         if self.assembler.TT_idx:
             result['TT_population'] = tt_pop
+        if self.assembler.TT_separated:
+            result['TT_separated_population'] = tt_sep
         if msd_arr is not None:
             result['msd'] = msd_arr
         if coherences is not None:
@@ -1963,10 +2085,12 @@ class TBDynamics:
         isq = self._isqrt_S
         S_site = self._sqrt_S @ self._sqrt_S
         w_frag = self._mulliken_weight_matrix()        # (n_frags, dim)
-        tt_rows = list(self.assembler.TT_idx.values())
+        tt_rows = self._tt_rows()
+        sep_rows = self._tt_rows(separated=True)
 
         populations = np.zeros((self.n_frags, n_t))
         tt_pop = np.zeros(n_t)
+        tt_sep = np.zeros(n_t)
         ipr_arr = np.zeros(n_t)
         purity_arr = np.zeros(n_t)
         entropy_arr = np.zeros(n_t)
@@ -1980,6 +2104,8 @@ class TBDynamics:
             populations[:, ti] = (w_frag @ mull).mean(axis=1)
             if tt_rows:
                 tt_pop[ti] = mull[tt_rows, :].sum(axis=0).mean()
+            if sep_rows:
+                tt_sep[ti] = mull[sep_rows, :].sum(axis=0).mean()
             ipr_arr[ti] = np.mean(1.0 / np.sum(mull ** 2, axis=0))
             if msd_arr is not None:
                 fp = w_frag @ mull
@@ -2039,6 +2165,8 @@ class TBDynamics:
             result['coherences'] = coh
         if tt_rows:
             result['TT_population'] = tt_pop
+        if sep_rows:
+            result['TT_separated_population'] = tt_sep
         return result
 
     def bath_coupling(self, model: str = 'state', ct_scale: float = 1.0,
@@ -2288,9 +2416,11 @@ class TBDynamics:
         x0 = np.concatenate([rho_e[np.ix_(c, c)].reshape(-1, order='F')
                              for c in clusters])
         w_frag = self._mulliken_weight_matrix()
-        tt_rows = list(self.assembler.TT_idx.values())
+        tt_rows = self._tt_rows()
+        sep_rows = self._tt_rows(separated=True)
         populations = np.zeros((self.n_frags, n_t))
         tt_pop = np.zeros(n_t)
+        tt_sep = np.zeros(n_t)
         purity = np.zeros(n_t)
         entropy = np.zeros(n_t)
         ipr = np.zeros(n_t)
@@ -2320,6 +2450,9 @@ class TBDynamics:
             rho_o_t = U @ rho_t @ U.T
             (populations[:, ti], tt_pop[ti], purity[ti], entropy[ti],
              ipr[ti]) = self._observables_from_rho(rho_o_t, w_frag, tt_rows)
+            if sep_rows:
+                # TT states are orthogonal to all others: weight = rho_ii
+                tt_sep[ti] = float(np.real(np.diag(rho_o_t))[sep_rows].sum())
             if msd is not None:
                 msd[ti] = self._compute_msd(populations[:, ti])
 
@@ -2328,6 +2461,8 @@ class TBDynamics:
                       sigma_eV=sigma_eV, tau_fs=tau_fs)
         if tt_rows:
             result['TT_population'] = tt_pop
+        if sep_rows:
+            result['TT_separated_population'] = tt_sep
         if msd is not None:
             result['msd'] = msd
         return result
@@ -2372,12 +2507,19 @@ class TBDynamics:
                     pop[fi] += val
         return pop
 
-    def _tt_population(self, c: np.ndarray) -> float:
+    def _tt_rows(self, separated: bool = False) -> List[int]:
+        """Indices of the triplet-pair states; separated=True: only those of
+        fragments at least two hops apart (separated triplets)."""
+        a = self.assembler
+        return [i for k, i in a.TT_idx.items()
+                if not separated or a.TT_hops.get(k, 1) >= 2]
+
+    def _tt_population(self, c: np.ndarray, separated: bool = False) -> float:
         """Mulliken weight of the triplet pair states (0 without sf). TT is
         orthogonal to all other states, so this is sum |c_TT|^2."""
-        if not self.assembler.TT_idx:
+        idx = self._tt_rows(separated)
+        if not idx:
             return 0.0
-        idx = list(self.assembler.TT_idx.values())
         Sc = self._sqrt_S @ (self._sqrt_S @ c)
         return float(np.real(np.sum(Sc[idx] * np.conj(c[idx]))))
 
@@ -2419,6 +2561,7 @@ def write_dynamics_hdf5(filepath: str,
             ipr             (n_t,)
             msd             (n_t,)   if available
             TT_population   (n_t,)   with sf
+            TT_separated_population (n_t,)  with tt_separation
             coherences      (dim, dim, n_t)  if stored
             psi_history     (dim, n_t)  pure only
             decoherence_time  float    stochastic only
@@ -2443,7 +2586,8 @@ def write_dynamics_hdf5(filepath: str,
         grp.attrs['fragment_ids'] = np.array(assembler.fragments, dtype=np.int32)
         grp.attrs['model'] = assembler.model
 
-        for key in ('msd', 'coherences', 'psi_history', 'TT_population'):
+        for key in ('msd', 'coherences', 'psi_history', 'TT_population',
+                    'TT_separated_population'):
             if key in result:
                 grp.create_dataset(key, data=result[key])
 
@@ -2709,6 +2853,17 @@ def main():
                              "T1(A)T1(B) of each pair (singlet model; needs "
                              "bsecoupling with output_tb_sf). Downfolded pairs "
                              "get an effective FE-TT coupling (CT folded in)")
+    parser.add_argument("--tt-separation", action="store_true",
+                        help="With --sf: add the triplet pair states of "
+                             "fragments that are not a computed pair "
+                             "(separated triplets) and couple TT states that "
+                             "share a fragment by triplet hopping (T1-T1 "
+                             "couplings from the triplet channel of each "
+                             "pair; bsecoupling with spin all and output_tb)")
+    parser.add_argument("--tt-max-hops", type=int, default=None, metavar="N",
+                        help="With --tt-separation: only triplet pairs at most "
+                             "N hops apart in the graph of computed pairs "
+                             "(default: all)")
     parser.add_argument("--qp-energies", action="store_true",
                         help="Use GW QPpert energies as MO site energies "
                              "instead of KS eigenvalues (hole/electron/transport "
@@ -2831,8 +2986,13 @@ def main():
 
     explicit_ct = getattr(args, 'explicit_ct', False)
     sf = getattr(args, 'sf', False)
+    tt_sep = getattr(args, 'tt_separation', False)
+    if tt_sep and not sf:
+        raise SystemExit("--tt-separation needs --sf")
     assembler = TBAssembler(pairs, fragments, explicit_ct=explicit_ct, sf=sf,
-                            fe_reference=args.fe_energies)
+                            fe_reference=args.fe_energies,
+                            tt_separation=tt_sep,
+                            tt_max_hops=getattr(args, 'tt_max_hops', None))
     labels = assembler.basis_labels()
 
     print(f"\nBasis: {assembler.total_dim} states total")
@@ -2844,7 +3004,9 @@ def main():
         print(f"  Electron states: {n_elec}")
     print(f"  Explicit CT:     {len(assembler.CT_idx)}")
     if sf:
-        print(f"  Triplet pairs:   {len(assembler.TT_idx)}")
+        print(f"  Triplet pairs:   {len(assembler.TT_idx)}"
+              + (f" ({len(assembler.TT_separated)} separated)"
+                 if tt_sep else ""))
     if args.model in ('singlet', 'triplet'):
         ct_mode = "all pairs (--explicit-ct)" if explicit_ct else \
             f"adaptive (explicit if xi >= {XI_DOWNFOLDING})"
@@ -2901,6 +3063,18 @@ def main():
             print(f"  TT f{p.frag_A}-f{p.frag_B}: {p.E_TT:.6f}  "
                   f"{assembler.tt_energy[(p.frag_A, p.frag_B)]:.6f}   "
                   f"{np.abs(p.H_CT_TT).max():.6f}")
+        if assembler.TT_separated:
+            print(f"\nSeparated triplet pairs (E_T1+E_T1 of the triplet "
+                  f"channel, used) [eV], hops:")
+            for key in assembler.TT_separated:
+                e0 = (assembler.triplet_energy[key[0]]
+                      + assembler.triplet_energy[key[1]])
+                print(f"  TT f{key[0]}-f{key[1]}: {e0:.6f}  "
+                      f"{assembler.tt_energy[key]:.6f}   "
+                      f"{assembler.TT_hops[key]}")
+            print(f"\nTriplet hopping J_T [meV] (CT folded in):")
+            for (a, b), jt in sorted(assembler.triplet_hopping().items()):
+                print(f"  f{a}-f{b}: {1000*jt:+.3f}")
 
     if assembler.pair_effective:
         print(f"\nDownfolded pairs: effective inter-fragment couplings [meV]")
@@ -3130,9 +3304,12 @@ def main():
             print(row)
         if 'TT_population' in dyn_result:
             tt = dyn_result['TT_population']
-            print(f"\n  Triplet pair population:")
+            sep = dyn_result.get('TT_separated_population')
+            print(f"\n  Triplet pair population"
+                  + (" (all / separated):" if sep is not None else ":"))
             for ti in t_indices:
-                print(f"  {t_report[ti]:>8.1f}  {tt[ti]:>6.3f}")
+                print(f"  {t_report[ti]:>8.1f}  {tt[ti]:>6.3f}"
+                      + (f"  {sep[ti]:>6.3f}" if sep is not None else ""))
         bound = 1.0 / min(dyn_result.get('n_realisations',
                                          assembler.total_dim),
                           assembler.total_dim)

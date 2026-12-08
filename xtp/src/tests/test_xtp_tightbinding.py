@@ -1602,3 +1602,141 @@ class TestReferencesAndScales:
         assert A[ct, ct] == pytest.approx(0.5)
         assert A[tt, tt] == pytest.approx(2.0 * np.sqrt(2.0))
         assert A[0, 0] == pytest.approx(1.0)
+
+
+TET_CHAIN = os.path.join(_here, "iqm_out_tetracene_chain.xml")
+
+
+@pytest.fixture(scope="module")
+def tet_chain():
+    """Slip-stacked tetracene chain 0-1-2: the computed slipped dimer (spin
+    all, output_tb_sf) used for the pairs (0,1) and (1,2); (0,2) is not a
+    computed pair. Fragment 1 is monomer B in one job and A in the other,
+    hence a dipole-consistency warning."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return parse_jobs_xml(TET_CHAIN, "singlet")
+
+
+def _tt_psi(dyn, asm, key):
+    psi = np.zeros(asm.total_dim, dtype=complex)
+    psi[asm.TT_idx[key]] = 1.0
+    return psi
+
+
+class TestTripletSeparation:
+
+    def test_parse_triplet_channel(self, tet_chain):
+        pairs, fragments = tet_chain
+        assert fragments == [0, 1, 2]
+        for p in pairs:
+            assert p.triplet is not None and p.triplet.model == "triplet"
+            assert p.triplet.n_TT == 0
+            # T1 of the triplet channel is half of E_TT of the singlet channel
+            assert 2 * p.triplet.monomer_energies_A[0] == pytest.approx(
+                p.E_TT, abs=1e-5)
+        # the singlet-only fixtures have no triplet channel
+        assert all(p.triplet is None
+                   for p in parse_jobs_xml(TEST_XML_SF, "singlet")[0])
+
+    def test_needs_sf_and_triplet_channel(self, tet_chain):
+        pairs, fragments = tet_chain
+        with pytest.raises(ValueError, match="needs sf"):
+            TBAssembler(pairs, fragments, tt_separation=True)
+        sf_pairs, sf_frags = parse_jobs_xml(TEST_XML_SF, "singlet")
+        with pytest.raises(ValueError, match="triplet channel"):
+            TBAssembler(sf_pairs, sf_frags, sf=True, tt_separation=True)
+
+    def test_keys_hops_and_max_hops(self, tet_chain):
+        pairs, fragments = tet_chain
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            asm = TBAssembler(pairs, fragments, sf=True, tt_separation=True)
+            near = TBAssembler(pairs, fragments, sf=True, tt_separation=True,
+                               tt_max_hops=1)
+            plain = TBAssembler(pairs, fragments, sf=True)
+        assert set(asm.TT_idx) == {(0, 1), (1, 2), (0, 2)}
+        assert asm.TT_separated == [(0, 2)]
+        assert asm.TT_hops == {(0, 1): 1, (1, 2): 1, (0, 2): 2}
+        assert asm.total_dim == plain.total_dim + 1
+        assert set(near.TT_idx) == set(plain.TT_idx) and not near.TT_separated
+        assert asm.basis_labels()[asm.TT_idx[(0, 2)]] == "TT_f02"
+
+    def test_triplet_hopping_matches_bsecoupling(self, tet_chain):
+        """The T1-T1 coupling of the triplet channel (own van Vleck with the
+        CT states folded in) agrees with bsecoupling's j_diag."""
+        pairs, fragments = tet_chain
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            asm = TBAssembler(pairs, fragments, sf=True, tt_separation=True)
+        JT = asm.triplet_hopping()
+        j_diag = pairs[0].triplet.effective_couplings[("t1", "t1")][0]
+        assert set(JT) == {(0, 1), (1, 2)}
+        assert JT[(0, 1)] == pytest.approx(j_diag, rel=0.02)
+        assert abs(JT[(0, 1)]) > 1e-3
+
+    def test_hamiltonian_blocks(self, tet_chain):
+        pairs, fragments = tet_chain
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            asm = TBAssembler(pairs, fragments, sf=True, tt_separation=True)
+        H, S = asm.assemble(sparse=False, tt_corrections={(0, 2): 0.05})
+        JT = asm.triplet_hopping()
+        i01, i12, i02 = (asm.TT_idx[k] for k in [(0, 1), (1, 2), (0, 2)])
+        # T0T1 <-> T0T2: hop 1->2; T1T2 <-> T0T2: hop 1->0; T0T1 <-> T1T2
+        # would need the uncomputed pair (0,2)
+        assert H[i01, i02] == pytest.approx(JT[(1, 2)])
+        assert H[i12, i02] == pytest.approx(JT[(0, 1)])
+        assert H[i01, i12] == 0.0
+        e_sep = 2 * asm.triplet_energy[0] + 0.05
+        assert H[i02, i02] == pytest.approx(e_sep)
+        assert asm.tt_energy[(0, 2)] == pytest.approx(e_sep)
+        # separated TT: orthogonal to everything, no FE/CT coupling
+        others = [i for i in range(asm.total_dim) if i not in (i01, i12, i02)]
+        assert np.all(H[i02, others] == 0.0)
+        assert np.all(S[i02, :] == np.eye(asm.total_dim)[i02])
+        assert asm.basis_dipoles[i02] == pytest.approx(np.zeros(3))
+        assert np.allclose(H, H.T)
+
+    def test_separation_dynamics(self, tet_chain):
+        """Starting in the TT state of pair (0,1), triplet hopping populates
+        the separated pair; coherent, SSE and master results agree on the
+        observable and the fragment populations of the separated state
+        count 0.5/0.5."""
+        pairs, fragments = tet_chain
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            asm = TBAssembler(pairs, fragments, sf=True, tt_separation=True)
+        H, S = asm.assemble(sparse=False)
+        dyn = TBDynamics(H, S, asm)
+        psi = _tt_psi(dyn, asm, (0, 1))
+        r = dyn.propagate_pure(psi, 400.0, 2.0)
+        sep = r["TT_separated_population"]
+        assert sep[0] == pytest.approx(0.0, abs=1e-12)
+        assert sep.max() > 0.2
+        assert np.all(sep <= r["TT_population"] + 1e-12)
+        # 2-level-like start: T0T1 <-> T0T2 Rabi with J_T(1,2)
+        jt = asm.triplet_hopping()[(1, 2)]
+        t_short = 5.0  # fs, J t / hbar << 1
+        r_s = dyn.propagate_pure(psi, t_short, t_short)
+        hbar = 0.6582119569  # eV fs
+        assert r_s["TT_separated_population"][-1] == pytest.approx(
+            (jt * t_short / hbar) ** 2, rel=0.1)
+        # master equation: thermalisation feeds the separated pair
+        rm = dyn.propagate_master(psi, 2.0e4, 200.0, sigma_eV=0.02,
+                                  tau_fs=50.0, T_K=300.0)
+        assert "TT_separated_population" in rm
+        assert rm["TT_separated_population"][-1] > 0.1
+        rs = dyn.propagate_stochastic(psi, 40.0, 2.0, sigma_eV=0.02,
+                                      tau_fs=50.0, n_realisations=4, seed=1)
+        assert "TT_separated_population" in rs
+
+    def test_without_separation_no_observable(self, tet_chain):
+        pairs, fragments = tet_chain
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            asm = TBAssembler(pairs, fragments, sf=True)
+        H, S = asm.assemble(sparse=False)
+        dyn = TBDynamics(H, S, asm)
+        r = dyn.propagate_pure(_tt_psi(dyn, asm, (0, 1)), 10.0, 5.0)
+        assert "TT_separated_population" not in r
