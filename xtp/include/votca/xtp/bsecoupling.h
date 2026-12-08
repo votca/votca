@@ -251,6 +251,10 @@ class BSECoupling : public CouplingBase {
   // (ascending, last = HOMO)
   Eigen::MatrixXd F_vA_oB_;
   Eigen::MatrixXd F_vB_oA_;
+  // transition dipoles <state|mu|0> of the raw projected singlet FE and CT
+  // states (e*bohr), written with output_tb
+  Eigen::MatrixXd dipoles_FE_singlet_;
+  Eigen::MatrixXd dipoles_CT_singlet_;
   void CalculateTripletPairCoupling(const Orbitals& orbitalsA,
                                     const Orbitals& orbitalsB,
                                     const Eigen::MatrixXd& Hqp_bse,

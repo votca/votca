@@ -1513,3 +1513,92 @@ class TestInputs:
         r = dyn.propagate_pure(dyn.eigenstate(3, evecs), 100.0, 10.0)
         assert np.allclose(r["populations"], r["populations"][:, :1],
                            atol=1e-10)
+
+
+# =============================================================================
+# Transition dipoles of CT states and of downfolded pairs
+# =============================================================================
+
+def _toy_pair_dipoles(h_ct_tt=0.03, e_tt=2.0):
+    p = _toy_pair(h_ct_tt, e_tt=e_tt)
+    p.transition_dipoles_A = np.array([[1.0, 0.0, 0.0]])
+    p.transition_dipoles_B = np.array([[0.0, 1.0, 0.0]])
+    p.D_FE = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+    p.D_CT = np.array([[0.0, 0.0, 0.5]])
+    return p
+
+
+class TestDipoles:
+
+    def test_tetracene_projected_dipoles(self):
+        """bsecoupling's projected FE dipoles (normalised) reproduce the
+        monomer transition dipoles, including the sign of each monomer."""
+        for xml in (TET_COF, TET_SLIP):
+            p = parse_jobs_xml(xml, "singlet")[0][0]
+            mono = np.vstack([p.transition_dipoles_A, p.transition_dipoles_B])
+            assert p.D_FE.shape == mono.shape
+            assert np.allclose(p.D_FE, mono, atol=0.02)
+            assert p.D_CT.shape == (p.n_CT, 3)
+            assert np.linalg.norm(p.D_CT, axis=1).max() > 0.1
+
+    def test_explicit_ct_dipoles(self):
+        p = _toy_pair_dipoles()
+        asm = TBAssembler([p], [0, 1], explicit_ct=True, sf=True)
+        asm.assemble(sparse=False)
+        assert np.allclose(asm.basis_dipoles[asm.CT_idx[(0, 1, 0)]],
+                           [0, 0, 0.5])
+        assert np.allclose(asm.basis_dipoles[asm.TT_idx[(0, 1)]], 0.0)
+
+    def test_downfolded_dipole_borrowing(self):
+        """Orthogonal toy: CT admixture to first order, FE_A gets
+        mu_CT V_A/(E_A - E_C), TT borrows mu_CT V_CT,TT/(E_T - E_C)."""
+        p = _toy_pair_dipoles(0.03, e_tt=2.0)
+        asm = TBAssembler([p], [0, 1], sf=True)
+        assert not asm.CT_idx
+        asm.assemble(sparse=False)
+        mu = asm.basis_dipoles
+        a, b = asm.state_idx[(0, 0)], asm.state_idx[(1, 0)]
+        tt = asm.TT_idx[(0, 1)]
+        assert np.allclose(mu[a], [1.0, 0.0, 0.5 * 0.05 / (2.2 - 2.6)])
+        assert np.allclose(mu[b], [0.0, 1.0, 0.5 * -0.04 / (2.3 - 2.6)])
+        assert np.allclose(mu[tt], [0.0, 0.0, 0.5 * 0.03 / (2.0 - 2.6)])
+
+    def test_oscillator_strength_downfolded_vs_explicit(self):
+        """Weak coupling: the oscillator strengths of the low states agree
+        between explicit and downfolded treatment (second order)."""
+        p = _toy_pair_dipoles(0.03, e_tt=2.0)
+        res = []
+        for explicit in (True, False):
+            asm = TBAssembler([p], [0, 1], explicit_ct=explicit, sf=True)
+            H, S = asm.assemble(sparse=False)
+            solver = TBSolver(H, S)
+            ev, vec = solver.solve()
+            res.append(solver.oscillator_strengths(vec, ev, asm)[:3])
+        assert np.allclose(res[0], res[1], rtol=0.05, atol=2e-5)
+
+
+class TestReferencesAndScales:
+
+    def test_fe_reference_dimer(self):
+        pairs, fragments = parse_jobs_xml(TEST_XML_SF, "singlet")
+        asm = TBAssembler(pairs, fragments, explicit_ct=True,
+                          fe_reference="dimer")
+        H, _ = asm.assemble(sparse=False)
+        # fragment 1 appears in both pairs (identical data): its energy is the
+        # normalised dimer diagonal
+        p = pairs[0]
+        assert H[asm.state_idx[(0, 0)], asm.state_idx[(0, 0)]] == \
+            pytest.approx(p.H_AA[0, 0])
+        mono = TBAssembler(pairs, fragments, explicit_ct=True)
+        Hm, _ = mono.assemble(sparse=False)
+        assert Hm[0, 0] == pytest.approx(p.monomer_energies_A[0])
+
+    def test_bath_scales(self):
+        p = _toy_pair(0.03)
+        asm = TBAssembler([p], [0, 1], explicit_ct=True, sf=True)
+        dyn = TBDynamics(*asm.assemble(sparse=False), asm)
+        A = dyn.bath_coupling("state", ct_scale=0.5, tt_scale=2.0)
+        ct, tt = asm.CT_idx[(0, 1, 0)], asm.TT_idx[(0, 1)]
+        assert A[ct, ct] == pytest.approx(0.5)
+        assert A[tt, tt] == pytest.approx(2.0 * np.sqrt(2.0))
+        assert A[0, 0] == pytest.approx(1.0)

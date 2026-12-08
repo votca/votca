@@ -79,6 +79,9 @@ or polarization energies from an embedding calculation); format, eV:
 The same through the API: assemble(external_site_energies=...,
 electrostatic_corrections=..., tt_energies=..., tt_corrections=...).
 CT diagonal always comes from H_CT_CT in the pair XML.
+--fe-energies dimer uses the dimer-projected FE diagonal (averaged over the
+pairs) instead of the monomer energies, i.e. the same reference as the CT
+energies.
 
 MO energies (hole/electron/transport)
 --------------------------------------
@@ -89,11 +92,11 @@ MO energies (hole/electron/transport)
 
 Oscillator strengths (singlet only)
 ------------------------------------
-Computed from monomer transition dipoles written into the XML by the updated
-bsecoupling. Formula: f = (2/3) * E[Hrt] * |sum_i c_i * mu_i|^2.
-CT basis states contribute zero dipole (no direct ground-state coupling).
-Known limitations: cross-fragment dipole terms and CT brightness via charge
-separation (dQ * R_AB) are not yet included.
+Basis-state transition dipoles: FE from the monomers; explicit CT states
+from bsecoupling (D_CT, projected dimer states; older XML: zero);
+downfolded pairs add the first-order CT admixture to the FE dipoles and
+give TT a borrowed dipole (pair_dipole_corrections).
+Formula: f = (2/3) * E[Hrt] * |sum_i c_i * mu_i|^2.
 
 Singlet fission (--sf, singlet model only)
 ------------------------------------------
@@ -281,6 +284,10 @@ class PairData:
 
     # singlet fission (bsecoupling output_tb_sf): triplet pair T1(A) T1(B)
     n_TT: int = 0
+    # transition dipoles <state|mu|0> of the (normalised) projected FE and
+    # CT states of the dimer [e*bohr], (n_A+n_B, 3) and (n_CT, 3)
+    D_FE: Optional[np.ndarray] = None
+    D_CT: Optional[np.ndarray] = None
     H_CT_TT: Optional[np.ndarray] = None   # (n_CT,) eV
     E_TT: Optional[float] = None           # eV, E_T1(A) + E_T1(B)
 
@@ -478,6 +485,11 @@ def parse_bse_spin(node, frag_A: int, frag_B: int,
     S_AB = S_FF[:nA, nA:]
 
     H_FE_CT, S_FE_CT, H_CT_CT, S_CT_CT = H_FC, S_FC, H_CC, S_CC
+    D_FE = D_CT = None
+    if tb.find("D_FE") is not None:
+        D_FE = parse_matrix(tb.find("D_FE")) * nF_[:, None]
+    if nCT > 0 and tb.find("D_CT") is not None:
+        D_CT = parse_matrix(tb.find("D_CT")) * nC_[:, None]
 
     # triplet pair (bsecoupling output_tb_sf), singlet channel only
     nTT = int(tb.get("n_TT", 0)) if model == 'singlet' else 0
@@ -506,7 +518,7 @@ def parse_bse_spin(node, frag_A: int, frag_B: int,
         H_AB=H_AB, S_AB=S_AB,
         H_FE_CT=H_FE_CT, S_FE_CT=S_FE_CT,
         H_CT_CT=H_CT_CT, S_CT_CT=S_CT_CT,
-        n_TT=nTT, H_CT_TT=H_CT_TT, E_TT=E_TT,
+        n_TT=nTT, H_CT_TT=H_CT_TT, E_TT=E_TT, D_FE=D_FE, D_CT=D_CT,
         diagnostics=diag, effective_couplings=eff
     )
 
@@ -754,6 +766,52 @@ def read_positions(path: str, fragments: List[int]) -> np.ndarray:
     return np.array([pos[f] for f in fragments])
 
 
+def pair_dipole_corrections(p: PairData, fe_energies: np.ndarray,
+                            use_tt: bool = True,
+                            e_tt: Optional[float] = None) -> np.ndarray:
+    """
+    First-order change of the transition dipoles of the kept states (FE_A,
+    FE_B[, TT]) of a downfolded pair by their CT admixture,
+        mu_eff_p - mu_p = sum_Q mu_Q (E_p - H_QQ)^-1 V_Qp
+    in the Loewdin-orthogonalised pair basis (mu_p: orthogonalised FE
+    dipole minus the normalised projected one, plus the CT term). Needs the
+    projected dipoles (D_FE, D_CT) of bsecoupling; zeros otherwise.
+    Returns (n_P, 3) [e*bohr].
+    """
+    n_fe = p.n_A + p.n_B
+    has_tt = use_tt and p.n_TT > 0
+    n_p = n_fe + (1 if has_tt else 0)
+    if p.D_FE is None or p.D_CT is None or p.n_CT == 0:
+        return np.zeros((n_p, 3))
+    # orthogonalisation of the pair basis (same as pair_local_orthogonal)
+    dim = n_fe + p.n_CT + (1 if has_tt else 0)
+    S = np.eye(dim)
+    S[:p.n_A, p.n_A:n_fe] = p.S_AB
+    q = slice(n_fe, n_fe + p.n_CT)
+    S[:n_fe, q] = p.S_FE_CT
+    S_cc = p.S_CT_CT.copy()
+    np.fill_diagonal(S_cc, 1.0)
+    S[q, q] = S_cc
+    S = np.triu(S) + np.triu(S, 1).T
+    w, U = np.linalg.eigh(S)
+    Sm = U @ np.diag(w ** -0.5) @ U.T
+    mu = np.zeros((dim, 3))
+    mu[:n_fe] = p.D_FE
+    mu[q] = p.D_CT
+    mu_o = Sm @ mu                       # dipoles of the orthogonalised states
+    Ho, _, _, _ = pair_local_orthogonal(p, fe_energies, use_tt, e_tt)
+    P = list(range(n_fe)) + ([dim - 1] if has_tt else [])
+    Q = list(range(n_fe, n_fe + p.n_CT))
+    H_qq = Ho[np.ix_(Q, Q)]
+    dmu = np.zeros((n_p, 3))
+    for a, pa in enumerate(P):
+        g = np.linalg.solve(Ho[pa, pa] * np.eye(len(Q)) - H_qq, Ho[Q, pa])
+        dmu[a] = mu_o[Q].T @ g
+        if pa < n_fe:
+            dmu[a] += mu_o[pa] - p.D_FE[pa]
+    return dmu
+
+
 class TBAssembler:
     """
     Assembles the TB Hamiltonian H and overlap S from pairwise data.
@@ -770,7 +828,8 @@ class TBAssembler:
     """
 
     def __init__(self, pairs: List[PairData], fragments: List[int],
-                 explicit_ct: bool = False, sf: bool = False):
+                 explicit_ct: bool = False, sf: bool = False,
+                 fe_reference: str = 'monomer'):
         self.pairs = pairs
         self.fragments = fragments
         models = set(p.model for p in pairs)
@@ -778,6 +837,12 @@ class TBAssembler:
                      (pairs[0].model if pairs else None)
         self.explicit_ct = explicit_ct
         self.sf = sf
+        if fe_reference not in ('monomer', 'dimer'):
+            raise ValueError("fe_reference must be 'monomer' or 'dimer'")
+        # site energies of FE/MO states: isolated monomers, or the average
+        # of the (normalised) dimer-projected diagonals over the pairs, the
+        # same reference as the CT energies (H_CT_CT of the dimer)
+        self.fe_reference = fe_reference
         if sf:
             if self.model != 'singlet':
                 raise ValueError("sf (singlet fission) needs the singlet model")
@@ -791,6 +856,7 @@ class TBAssembler:
         self.TT_idx: Dict[Tuple[int, int], int] = {}  # (fA,fB) -> global
         self.pair_xi: Dict[Tuple[int, int], float] = {}
         self.tt_energy: Dict[Tuple[int, int], float] = {}
+        self.basis_dipoles: Optional[np.ndarray] = None
         # effective Hamiltonians of the downfolded BSE pairs (order FE_A,
         # FE_B[, TT]), set by assemble()
         self.pair_effective: Dict[Tuple[int, int], np.ndarray] = {}
@@ -955,7 +1021,7 @@ class TBAssembler:
         return base, source
 
     def _base_site_energies(self) -> Tuple[Dict, str]:
-        has_monomer = all(
+        has_monomer = self.fe_reference == 'monomer' and all(
             p.monomer_energies_A is not None and p.monomer_energies_B is not None
             for p in self.pairs
         )
@@ -978,11 +1044,10 @@ class TBAssembler:
                 site_energies[key] = float(np.mean(vals))
             return site_energies, "monomer energies from XML"
 
-        # Fallback
-        warnings.warn(
-            "monomer_energies not in XML — falling back to averaged dimer "
-            "diagonal as site energies (pairwise-inconsistent).",
-            UserWarning)
+        if self.fe_reference == 'monomer':
+            warnings.warn(
+                "monomer_energies not in XML — falling back to the averaged "
+                "dimer diagonal as site energies.", UserWarning)
         energy_sum: Dict = {}
         energy_count: Dict = {}
         for p in self.pairs:
@@ -995,7 +1060,8 @@ class TBAssembler:
                 energy_sum[key] = energy_sum.get(key, 0.0) + p.H_BB[j, j]
                 energy_count[key] = energy_count.get(key, 0) + 1
         return ({k: energy_sum[k]/energy_count[k] for k in energy_sum},
-                "averaged dimer diagonal (fallback)")
+                "dimer-projected diagonal averaged over the pairs"
+                + (" (fallback)" if self.fe_reference == 'monomer' else ""))
 
     def _assemble_transport(self, sparse: bool = True,
                             use_qp: bool = False):
@@ -1230,6 +1296,34 @@ class TBAssembler:
         H = 0.5 * (H + H.T)
         S = 0.5 * (S + S.T)
 
+        # --- transition dipoles <basis state|mu|0> [e*bohr] ---
+        # FE: monomer dipoles; explicit CT: projected CT dipoles (zero if the
+        # XML has none); downfolded pairs: first-order CT admixture added to
+        # the FE (and TT) dipoles; TT has no dipole of its own
+        self.basis_dipoles = np.zeros((dim, 3))
+        for key, idx in self.state_idx.items():
+            if key in self.transition_dipoles:
+                self.basis_dipoles[idx] = self.transition_dipoles[key]
+        for p in self.explicit_CT_pairs:
+            if p.D_CT is not None:
+                for k in range(p.n_CT):
+                    self.basis_dipoles[self.CT_idx[(p.frag_A, p.frag_B, k)]] \
+                        = p.D_CT[k]
+        if self.model in ('singlet', 'triplet') and self.transition_dipoles:
+            for p in self.downfolded_pairs:
+                key = (p.frag_A, p.frag_B)
+                fe = np.array([site_energies.get((p.frag_A, i), 0.0)
+                               for i in range(p.n_A)] +
+                              [site_energies.get((p.frag_B, j), 0.0)
+                               for j in range(p.n_B)])
+                use_tt = key in self.TT_idx
+                dmu = pair_dipole_corrections(
+                    p, fe, use_tt, self.tt_energy.get(key) if use_tt else None)
+                idx = ([self.state_idx[(p.frag_A, i)] for i in range(p.n_A)]
+                       + [self.state_idx[(p.frag_B, j)] for j in range(p.n_B)]
+                       + ([self.TT_idx[key]] if use_tt else []))
+                self.basis_dipoles[idx] += dmu
+
         if sparse:
             return sp.csr_matrix(H), sp.csr_matrix(S)
         return H, S
@@ -1323,7 +1417,8 @@ class TBSolver:
 
         where mu_n = sum_i c_i^(n) * mu_i is built from the eigenvector
         coefficients and the basis state transition dipoles [e*bohr].
-        CT basis states always contribute zero (no direct ground-state dipole).
+        Basis-state dipoles from assemble(): FE monomer dipoles, projected CT
+        dipoles of explicit CT states, CT admixture of downfolded pairs.
 
         Returns array of shape (n_states,).
         Units: dimensionless oscillator strength (consistent with GW-BSE output).
@@ -1333,14 +1428,7 @@ class TBSolver:
                 "No transition dipoles available. Re-run bsecoupling with "
                 "updated code that writes tdx/tdy/tdz to the XML output.")
 
-        dim = assembler.total_dim
-        # Build (dim x 3) transition dipole matrix for all basis states
-        mu_basis = np.zeros((dim, 3))
-        for (frag, i), idx in assembler.state_idx.items():
-            tdip = assembler.transition_dipoles.get((frag, i))
-            if tdip is not None:
-                mu_basis[idx] = tdip
-        # CT states remain zero
+        mu_basis = assembler.basis_dipoles      # set by assemble()
 
         # Standard formula: f = (2/3) * E[Hartree] * |<0|r|n>|^2[bohr^2]
         # Energies in assembler are in eV; convert to Hartree before use.
@@ -1617,7 +1705,7 @@ class TBDynamics:
         """
         State created by a short optical pulse from the ground state:
         mu.e |0> projected onto the basis, c = S^-1 (mu_i . e) with the
-        transition dipoles mu_i of the basis states (CT, TT: zero).
+        transition dipoles mu_i of the basis states (assembler.basis_dipoles).
         polarization 'x', 'y', 'z': pure state; 'iso': isotropic average,
         the mixed state sum_alpha |mu_alpha><mu_alpha| (normalised), for
         master or sse propagation.
@@ -1626,10 +1714,7 @@ class TBDynamics:
         if not tdips:
             raise ValueError("optical excitation needs transition dipoles "
                              "(singlet model, bsecoupling with output_tb)")
-        mu = np.zeros((self.dim, 3))
-        for key, idx in self.assembler.state_idx.items():
-            if key in tdips:
-                mu[idx] = tdips[key]
+        mu = self.assembler.basis_dipoles
         S_inv = self._isqrt_S @ self._isqrt_S
         S = self._sqrt_S @ self._sqrt_S
         if polarization in ('x', 'y', 'z'):
@@ -1778,7 +1863,9 @@ class TBDynamics:
                              sigma_coupling_eV: Optional[float] = None,
                              store_coherences: bool = False,
                              seed: Optional[int] = None,
-                             bath: str = 'state') -> Dict:
+                             bath: str = 'state',
+                             ct_scale: float = 1.0,
+                             tt_scale: float = 1.0) -> Dict:
         """
         Stochastic Schrödinger equation dynamics.
 
@@ -1854,7 +1941,7 @@ class TBDynamics:
         ou_std = sigma_eV * np.sqrt(1.0 - exp_dt**2)
         # independent OU baths, coupled to the orthonormalised basis states
         # as in propagate_master (bath_coupling)
-        Acoup = self.bath_coupling(bath)
+        Acoup = self.bath_coupling(bath, ct_scale, tt_scale)
         n_b = Acoup.shape[0]
         deps = rng.normal(0.0, sigma_eV, (N, n_b))
         if noise_on_couplings:
@@ -1954,7 +2041,8 @@ class TBDynamics:
             result['TT_population'] = tt_pop
         return result
 
-    def bath_coupling(self, model: str = 'state') -> np.ndarray:
+    def bath_coupling(self, model: str = 'state', ct_scale: float = 1.0,
+                      tt_scale: float = 1.0) -> np.ndarray:
         """
         Coupling of the (orthonormalised) basis states to independent baths,
         A[b, k]: the energy fluctuation of basis state k is
@@ -1967,7 +2055,16 @@ class TBDynamics:
                      1/sqrt(2) to both fragments (variance sigma^2,
                      correlated with both), a triplet pair with 1 to both
                      (variance 2 sigma^2)
+        ct_scale, tt_scale multiply the amplitudes of the CT and TT states.
         """
+        A = self._bath_coupling_base(model)
+        for idx in self.assembler.CT_idx.values():
+            A[:, idx] *= ct_scale
+        for idx in self.assembler.TT_idx.values():
+            A[:, idx] *= tt_scale
+        return A
+
+    def _bath_coupling_base(self, model: str) -> np.ndarray:
         asm = self.assembler
         if model == 'state':
             A = np.eye(self.dim)
@@ -2011,7 +2108,9 @@ class TBDynamics:
                          tau_fs: float,
                          T_K: float = 300.0,
                          degeneracy_eV: float = 1e-6,
-                         bath: str = 'state') -> Dict:
+                         bath: str = 'state',
+                         ct_scale: float = 1.0,
+                         tt_scale: float = 1.0) -> Dict:
         """
         Thermalising Markovian master equation (Davies / secular
         Bloch-Redfield) in the eigenbasis of the orthogonalised H.
@@ -2048,7 +2147,7 @@ class TBDynamics:
         dim = self.dim
         E, U = np.linalg.eigh(self._H_orth)
         U2 = U ** 2
-        Acoup = self.bath_coupling(bath)
+        Acoup = self.bath_coupling(bath, ct_scale, tt_scale)
         # thermal (carrier) energies: -E for hole eigenstates (hole and
         # electron blocks are not coupled, every eigenstate has one carrier)
         Eth = np.sign(U2.T @ self._carrier_sign) * E
@@ -2477,11 +2576,7 @@ def write_hdf5(filepath: str,
 
     # transition dipoles per eigenstate
     if f_osc is not None:
-        mu_basis = np.zeros((dim, 3))
-        for (frag, i), idx in assembler.state_idx.items():
-            tdip = assembler.transition_dipoles.get((frag, i))
-            if tdip is not None:
-                mu_basis[idx] = tdip
+        mu_basis = assembler.basis_dipoles
         eV2Hrt = 1.0 / 27.211386245988
         td_states = np.array([mu_basis.T @ evecs[:, n] for n in range(n_states)])
 
@@ -2678,6 +2773,18 @@ def main():
                              "bath per fragment, shared by all its states, CT "
                              "with 1/sqrt(2) to both fragments, TT with 1 to "
                              "both (default: state)")
+    parser.add_argument("--bath-ct-scale", type=float, default=1.0,
+                        help="Factor on the bath amplitudes of CT states "
+                             "(default: 1)")
+    parser.add_argument("--bath-tt-scale", type=float, default=1.0,
+                        help="Factor on the bath amplitudes of TT states "
+                             "(default: 1)")
+    parser.add_argument("--fe-energies", default="monomer",
+                        choices=["monomer", "dimer"],
+                        help="Site energies of fragment states: isolated "
+                             "monomers, or the dimer-projected diagonal "
+                             "averaged over the pairs (same reference as the "
+                             "CT energies). Default: monomer")
     parser.add_argument("--temperature", type=float, default=300.0,
                         help="Temperature [K] of the master equation and of "
                              "the thermal initial state (default: 300)")
@@ -2724,7 +2831,8 @@ def main():
 
     explicit_ct = getattr(args, 'explicit_ct', False)
     sf = getattr(args, 'sf', False)
-    assembler = TBAssembler(pairs, fragments, explicit_ct=explicit_ct, sf=sf)
+    assembler = TBAssembler(pairs, fragments, explicit_ct=explicit_ct, sf=sf,
+                            fe_reference=args.fe_energies)
     labels = assembler.basis_labels()
 
     print(f"\nBasis: {assembler.total_dim} states total")
@@ -2984,7 +3092,8 @@ def main():
                 sigma_eV=sigma_eV, tau_fs=args.noise_tau,
                 n_realisations=args.n_realisations,
                 noise_on_couplings=noise_on_coup,
-                sigma_coupling_eV=sigma_coup_eV, bath=args.bath)
+                sigma_coupling_eV=sigma_coup_eV, bath=args.bath,
+                ct_scale=args.bath_ct_scale, tt_scale=args.bath_tt_scale)
             if dyn_result['decoherence_time'] is not None:
                 print(f"  Decoherence time: "
                       f"{dyn_result['decoherence_time']:.1f} fs")
@@ -2995,7 +3104,8 @@ def main():
                   f"tau={args.noise_tau} fs)")
             dyn_result = dyn.propagate_master(
                 psi0, args.t_max, args.dt, sigma_eV=sigma_eV,
-                tau_fs=args.noise_tau, T_K=args.temperature, bath=args.bath)
+                tau_fs=args.noise_tau, T_K=args.temperature, bath=args.bath,
+                ct_scale=args.bath_ct_scale, tt_scale=args.bath_tt_scale)
             dyn_mode = 'master'
         else:
             print(f"  Propagation: coherent (exact, eigenbasis)")

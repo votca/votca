@@ -244,6 +244,14 @@ void BSECoupling::Addoutput(Property& type_summary, const Orbitals& orbitalsA,
           WriteMatrixToProperty(tb_prop, "S_CT_CT",
                                 S_dimer.bottomRightCorner(ct, ct));
         }
+        // transition dipoles of the raw projected states [e*bohr]
+        if (spin_type == QMStateType::Singlet &&
+            dipoles_CT_singlet_.rows() == ct) {
+          WriteMatrixToProperty(tb_prop, "D_FE", dipoles_FE_singlet_);
+          if (ct > 0) {
+            WriteMatrixToProperty(tb_prop, "D_CT", dipoles_CT_singlet_);
+          }
+        }
       }
     }  // output_tb_
 
@@ -633,6 +641,32 @@ void BSECoupling::CalculateCouplings(const Orbitals& orbitalsA,
         bseB, B_AB, bseB_vtotal, bseB_ctotal, bseAB_vtotal, bseAB_ctotal);
     Eigen::MatrixXd CTStates = SetupCTStates(
         bseA_vtotal, bseB_vtotal, bseAB_vtotal, bseAB_ctotal, A_AB, B_AB);
+    if (output_tb_) {
+      // transition dipoles <state|mu|0> of the projected FE and CT states
+      // (raw, as H/S), singlet: -sqrt(2) sum_vc X_vc <c|r|v> over the dimer
+      // BSE window (vector index c + ctotal * v)
+      AODipole aodip;
+      aodip.Fill(orbitalsAB.getDftBasis());
+      const Eigen::MatrixXd occ = MOsAB.leftCols(bseAB_vtotal);
+      const Eigen::MatrixXd vir = MOsAB.rightCols(bseAB_ctotal);
+      std::array<Eigen::MatrixXd, 3> d_cv;
+      for (Index i = 0; i < 3; ++i) {
+        d_cv[i] = vir.transpose() * aodip.Matrix()[i] * occ;
+      }
+      auto dipoles = [&](const Eigen::MatrixXd& states) {
+        Eigen::MatrixXd D(states.cols(), 3);
+        for (Index k = 0; k < states.cols(); ++k) {
+          Eigen::Map<const Eigen::MatrixXd> X(states.col(k).data(),
+                                              bseAB_ctotal, bseAB_vtotal);
+          for (Index i = 0; i < 3; ++i) {
+            D(k, i) = -std::sqrt(2.0) * X.cwiseProduct(d_cv[i]).sum();
+          }
+        }
+        return D;
+      };
+      dipoles_FE_singlet_ = dipoles(FE_AB);
+      dipoles_CT_singlet_ = dipoles(CTStates);
+    }
     JAB_singlet =
         ProjectExcitons(FE_AB, CTStates, bse.getSingletOperator_TDA(),
                         J_dimer_singlet_, S_dimer_singlet_, diag_singlet_);

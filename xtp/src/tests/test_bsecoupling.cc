@@ -356,6 +356,17 @@ BOOST_AUTO_TEST_CASE(tb_output_test) {
                        .getAttribute<Index>("rows");
   BOOST_CHECK_EQUAL(hcc_rows, 18);
 
+  // transition dipoles of the projected FE and CT states
+  BOOST_CHECK_EQUAL(output.get("bsecoupling.singlet.tb_matrices.D_FE")
+                        .getAttribute<Index>("rows"),
+                    2);
+  BOOST_CHECK_EQUAL(output.get("bsecoupling.singlet.tb_matrices.D_CT")
+                        .getAttribute<Index>("rows"),
+                    18);
+  BOOST_CHECK_EQUAL(output.get("bsecoupling.singlet.tb_matrices.D_CT")
+                        .getAttribute<Index>("cols"),
+                    3);
+
   // -------------------------------------------------------------------------
   // H_FE_FE matrix: raw non-orthogonal projected BSE Hamiltonian.
   // H_FE_FE is in the non-normalised dimer projection basis BEFORE Lowdin
