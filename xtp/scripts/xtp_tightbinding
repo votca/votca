@@ -123,18 +123,20 @@ Coherent wavepacket dynamics
     Two modes depending on --noise-sigma:
 
     Noiseless (--noise-sigma 0, default):
-        Unitary propagation via Krylov-subspace matrix exponential
-        (scipy expm_multiply). Exact to machine precision, no stepsize
-        restriction. Produces perfectly coherent oscillations.
+        Unitary propagation, exact through the eigenbasis of the
+        orthogonalised H (time-independent). Produces perfectly coherent
+        oscillations.
 
     Stochastic (--noise-sigma > 0):
         Stochastic Schrödinger equation (SSE): each of N realisations
-        propagates a pure state under H(t) = H_TB + δH(t) via RK4, where
-        δH(t) is Ornstein-Uhlenbeck noise. The ensemble average
-        rho(t) = <|psi(r)(t)><psi(r)(t)|> is a mixed state whose purity
-        Tr(rho^2) decays from 1 (pure) toward 1/N_frags (fully dephased).
-        Equivalent to the Redfield master equation in the Markovian limit.
-        Stability requires dt << hbar/sigma and dt << tau/5.
+        propagates a pure state under H(t) = H_TB + δH(t), where δH(t) is
+        Ornstein-Uhlenbeck noise held constant over each step (exact
+        propagator per step, so dt is limited only by dt << tau). The
+        ensemble average rho(t) = <|psi(r)(t)><psi(r)(t)|> is a mixed state
+        whose purity Tr(rho^2) decays from 1 (pure) toward 1/dim (fully
+        dephased). Classical noise is the high-temperature limit: there is
+        no detailed balance, populations relax toward equal weights
+        regardless of the energies (not a thermal distribution).
 
         Noise sources (can be combined):
         --noise-sigma [meV]: site energy noise (diagonal dH). Physical
@@ -1160,30 +1162,37 @@ class TBSolver:
         self.S = S
         self._sparse = sp.issparse(H)
 
-    def solve(self, n_states: Optional[int] = None
+    def solve(self, n_states: Optional[int] = None, which: str = 'lowest'
               ) -> Tuple[np.ndarray, np.ndarray]:
         """
-        Solve the generalized eigenvalue problem.
+        Solve the generalized eigenvalue problem H c = E S c.
 
         Parameters
         ----------
         n_states : int, optional
-            Number of lowest eigenstates to compute. If None, compute all.
-            For sparse matrices, n_states must be given and < dim - 1.
+            Number of eigenstates to compute. If None, compute all (dense).
+        which : 'lowest' or 'highest'
+            End of the spectrum for n_states (algebraic, not magnitude:
+            e.g. the top of a hole band is 'highest').
+
+        Returns eigenvalues in ascending order and S-normalised eigenvectors.
         """
-        if self._sparse:
-            if n_states is None:
-                # fall back to dense for full spectrum
-                H = self.H.toarray()
-                S = self.S.toarray()
-                return la.eigh(H, S)
-            else:
-                return spla.eigsh(self.H, k=n_states, M=self.S, which='SM')
-        else:
-            evals, evecs = la.eigh(self.H, self.S)
-            if n_states is not None:
-                return evals[:n_states], evecs[:, :n_states]
-            return evals, evecs
+        if which not in ('lowest', 'highest'):
+            raise ValueError(f"which must be 'lowest' or 'highest', not {which}")
+        dim = self.H.shape[0]
+        if self._sparse and n_states is not None and n_states < dim - 1:
+            evals, evecs = spla.eigsh(self.H, k=n_states, M=self.S,
+                                      which='SA' if which == 'lowest' else 'LA')
+            order = np.argsort(evals)
+            return evals[order], evecs[:, order]
+        H = self.H.toarray() if self._sparse else self.H
+        S = self.S.toarray() if self._sparse else self.S
+        evals, evecs = la.eigh(H, S)
+        if n_states is not None:
+            sel = slice(0, n_states) if which == 'lowest' else \
+                slice(len(evals) - n_states, len(evals))
+            return evals[sel], evecs[:, sel]
+        return evals, evecs
 
     def participation_ratio(self, evec: np.ndarray) -> float:
         p = np.abs(evec) ** 2
@@ -1326,17 +1335,17 @@ class TBDynamics:
     Two propagation modes:
 
     propagate_pure(psi0, ...)
-        Noiseless unitary evolution of a single pure state using scipy's
-        Krylov-subspace matrix exponential (expm_multiply). Exact to machine
-        precision, memory-efficient for sparse H. Produces perfectly coherent
-        dynamics — oscillations never damp.
+        Noiseless unitary evolution of a single pure state, exact through the
+        eigenbasis of the (time-independent) orthogonalised H. Produces
+        perfectly coherent dynamics — oscillations never damp.
 
     propagate_stochastic(psi0, ..., sigma_eV, tau_fs, n_realisations)
         Stochastic Schrödinger equation (SSE): each realisation propagates a
-        pure state under H(t) = H_TB + δH(t) using RK4. The ensemble average
+        pure state under H(t) = H_TB + δH(t), δH constant over a step, with
+        the exact step propagator. The ensemble average
         ρ(t) = <|ψ(r)(t)><ψ(r)(t)|>_r is a mixed state whose off-diagonal
-        elements decay, modelling thermal dephasing. Equivalent to the Redfield
-        master equation in appropriate limits.
+        elements decay (pure dephasing). Classical noise has no detailed
+        balance: the infinite-temperature limit of a system-bath model.
 
         δH(t) is Ornstein-Uhlenbeck noise on site energies (diagonal) and
         optionally on couplings (off-diagonal):
@@ -1392,6 +1401,8 @@ class TBDynamics:
 
         self._sqrt_S  = sqrt_S
         self._isqrt_S = isqrt_S
+        self._orthogonal = bool(np.allclose(S_dense, np.eye(len(S_dense)),
+                                            atol=1e-14))
         self._H_orth  = isqrt_S @ H_dense @ isqrt_S  # H̃ in orthonormal basis
         self._H_dense = H_dense  # original, for noise perturbation
 
@@ -1573,16 +1584,16 @@ class TBDynamics:
         else:
             coherences = None
 
-        # Propagation operator: -i H̃ / ħ  (purely imaginary anti-Hermitian)
-        # expm_multiply applies exp(A * t) to a vector
+        # H̃ is constant: exact propagation through its eigenbasis,
+        # psi(t) = U exp(-i E t / ħ) U^† psi(0)
         hbar = self.HBAR_EV_FS
-        A = -1j * self._H_orth / hbar  # shape (dim, dim)
-        A_sparse = sp.csr_matrix(A)
-
-        psi_current = psi_orth.copy()
-        t_prev = 0.0
+        E_orth, U_orth = np.linalg.eigh(self._H_orth)
+        e_ref = float(np.mean(E_orth))       # global phase only
+        c0 = U_orth.conj().T @ psi_orth
 
         for ti, t in enumerate(t_steps):
+            psi_current = U_orth @ (np.exp(-1j * (E_orth - e_ref) * t / hbar)
+                                    * c0)
             # transform back to site basis for observables
             psi_site = self._isqrt_S @ psi_current
             psi_history[:, ti] = psi_site
@@ -1599,10 +1610,6 @@ class TBDynamics:
             if msd_arr is not None:
                 msd_arr[ti] = self._compute_msd(probs)
 
-            # propagate to next step
-            if ti < n_t - 1:
-                dt = t_steps[ti + 1] - t
-                psi_current = expm_multiply(A_sparse * dt, psi_current)
 
         result = dict(t=t_steps, populations=populations,
                       purity=purity, entropy=entropy,
@@ -1634,7 +1641,9 @@ class TBDynamics:
         Stochastic Schrödinger equation dynamics.
 
         Each realisation propagates a pure state under H(t) = H_TB + δH(t)
-        using RK4. The ensemble average gives the mixed-state density matrix.
+        (constant over a step, exact step propagator). The ensemble average
+        gives the mixed-state density matrix; purity and entropy are
+        evaluated from the same trajectories as the populations.
 
         Noise model: Ornstein-Uhlenbeck on site energies
             δε_i(t+dt) = δε_i(t) exp(-dt/τ_c)
@@ -1647,7 +1656,8 @@ class TBDynamics:
         psi0_or_rho0     : initial pure state (1D array) or density matrix (2D)
                            Use thermal_mixture() to create a mixed initial state
         t_max_fs         : total propagation time [fs]
-        dt_fs            : timestep [fs] (RK4, so keep dt << τ_c and ħ/σ_ε)
+        dt_fs            : timestep [fs]; the noise is constant over a step,
+                           so keep dt << τ_c
         sigma_eV         : site energy fluctuation amplitude [eV]
         tau_fs           : correlation time of fluctuations [fs]
         n_realisations   : number of stochastic trajectories to average
@@ -1675,257 +1685,145 @@ class TBDynamics:
 
         t_steps = np.arange(0.0, t_max_fs + dt_fs, dt_fs)
         n_t = len(t_steps)
+        N = int(n_realisations)
+        dim = self.dim
 
-        # Determine if initial state is pure (1D) or mixed (2D density matrix)
+        if tau_fs > 0 and dt_fs > tau_fs / 5.0:
+            warnings.warn(f"dt={dt_fs} fs > tau/5={tau_fs/5:.2f} fs: the noise "
+                          f"is held constant over each step, reduce dt")
+
+        # initial states of all realisations (orthonormal basis), (dim, N)
         is_mixed_init = (np.ndim(psi0_or_rho0) == 2)
-
-        # Accumulate ensemble averages of rho in SITE basis
-        rho_avg = np.zeros((self.dim, self.dim), dtype=complex)
-        pop_sum = np.zeros((self.n_frags, n_t))
-        tt_sum = np.zeros(n_t)
-        ipr_sum = np.zeros(n_t)
-        msd_sum = np.zeros(n_t) if self.fragment_positions is not None else None
-
-        if store_coherences:
-            coh_sum = np.zeros((self.dim, self.dim, n_t))
+        if is_mixed_init:
+            # sample pure states from rho0 = sum_n p_n |n><n| (site basis)
+            rho_o = self._sqrt_S @ psi0_or_rho0 @ self._sqrt_S
+            p_n, v_n = np.linalg.eigh(0.5 * (rho_o + rho_o.conj().T))
+            p_n = np.maximum(p_n.real, 0.0)
+            p_n /= p_n.sum()
+            chosen = rng.choice(dim, size=N, p=p_n)
+            Psi = v_n[:, chosen].astype(complex)
         else:
-            coh_sum = None
+            psi_o = self._sqrt_S @ np.asarray(psi0_or_rho0, dtype=complex)
+            Psi = np.repeat(psi_o[:, None], N, axis=1)
 
-        # OU noise prefactors
-        exp_dt  = np.exp(-dt_fs / tau_fs) if tau_fs > 0 else 0.0
-        ou_std  = sigma_eV * np.sqrt(1.0 - exp_dt**2)
-
+        # OU noise: site energies (raw basis diagonal) and, optionally, the
+        # non-zero off-diagonal couplings (upper triangle, symmetrised)
+        exp_dt = np.exp(-dt_fs / tau_fs) if tau_fs > 0 else 0.0
+        ou_std = sigma_eV * np.sqrt(1.0 - exp_dt**2)
+        deps = rng.normal(0.0, sigma_eV, (N, dim))
         if noise_on_couplings:
-            sigma_coup = sigma_coupling_eV if sigma_coupling_eV is not None                          else sigma_eV / 3.0
-            exp_dt_c = exp_dt
-            ou_std_c = sigma_coup * np.sqrt(1.0 - exp_dt_c**2)
+            sigma_coup = (sigma_coupling_eV if sigma_coupling_eV is not None
+                          else sigma_eV / 3.0)
+            ou_std_c = sigma_coup * np.sqrt(1.0 - exp_dt**2)
+            mask = np.triu(np.abs(self._H_dense) > 1e-10, k=1)
+            ci, cj = np.nonzero(mask)
+            dcoup = rng.normal(0.0, sigma_coup, (N, len(ci)))
+        else:
+            sigma_coup = 0.0
 
-        # Build coupling mask: off-diagonal elements of H that are non-zero
-        # (only perturb elements that exist in the original Hamiltonian)
-        if noise_on_couplings:
-            coup_mask = (np.abs(self._H_dense) > 1e-10)
-            np.fill_diagonal(coup_mask, False)
-            coup_indices = np.argwhere(coup_mask)
+        # Exact propagator for H constant over a step (no RK4: an explicit
+        # integrator is not unitary at excitation energies of eV, and
+        # renormalising turns its damping into a spurious relaxation). The
+        # energy reference only changes a global phase.
+        e_ref = float(np.mean(np.diag(self._H_orth)))
+        H0 = self._H_orth - e_ref * np.eye(dim)
+        isq = self._isqrt_S
+        S_site = self._sqrt_S @ self._sqrt_S
+        w_frag = self._mulliken_weight_matrix()        # (n_frags, dim)
+        tt_rows = list(self.assembler.TT_idx.values())
 
-        # Derivative function for RK4: dc/dt = -i H(t) c / ħ in orthonormal basis
-        def deriv(psi, H_pert_orth):
-            return (-1j / hbar) * (H_pert_orth @ psi)
+        populations = np.zeros((self.n_frags, n_t))
+        tt_pop = np.zeros(n_t)
+        ipr_arr = np.zeros(n_t)
+        purity_arr = np.zeros(n_t)
+        entropy_arr = np.zeros(n_t)
+        msd_arr = np.zeros(n_t) if self.fragment_positions is not None else None
+        coh = np.zeros((dim, dim, n_t)) if store_coherences else None
 
-        def rk4_step(psi, H_orth, dt):
-            k1 = deriv(psi, H_orth)
-            k2 = deriv(psi + 0.5*dt*k1, H_orth)
-            k3 = deriv(psi + 0.5*dt*k2, H_orth)
-            k4 = deriv(psi + dt*k3, H_orth)
-            return psi + (dt/6.0) * (k1 + 2*k2 + 2*k3 + k4)
+        for ti in range(n_t):
+            # observables of the ensemble at t, all from the same trajectories
+            C = isq @ Psi                                   # site basis
+            mull = np.real(np.conj(C) * (S_site @ C))       # (dim, N)
+            populations[:, ti] = (w_frag @ mull).mean(axis=1)
+            if tt_rows:
+                tt_pop[ti] = mull[tt_rows, :].sum(axis=0).mean()
+            probs = np.abs(C) ** 2
+            ipr_arr[ti] = np.mean(1.0 / np.sum(probs ** 2, axis=0))
+            if msd_arr is not None:
+                msd_arr[ti] = np.mean([self._compute_msd(probs[:, r])
+                                       for r in range(N)])
+            if coh is not None:
+                A = np.abs(C)
+                coh[:, :, ti] = (A @ A.T) / N
+            # rho = (1/N) sum_r |psi_r><psi_r| (orthonormal basis) has the
+            # same non-zero eigenvalues as the N x N overlap matrix G / N
+            G = (Psi.conj().T @ Psi) / N
+            lam = np.clip(np.linalg.eigvalsh(G), 0.0, None)
+            purity_arr[ti] = float(np.sum(lam ** 2))
+            lam = lam[lam > 1e-12]
+            entropy_arr[ti] = float(-np.sum(lam * np.log(lam)))
 
-        # Temporary storage for this realisation's populations
-        pop_r   = np.zeros((self.n_frags, n_t))
-        tt_r    = np.zeros(n_t)
-        ipr_r   = np.zeros(n_t)
-        msd_r   = np.zeros(n_t) if self.fragment_positions is not None else None
-
-        for r in range(n_realisations):
-            # Initial state for this realisation
-            if is_mixed_init:
-                # Sample a pure state from the mixed initial density matrix
-                # via eigendecomposition: pick eigenstate with prob proportional to eigenvalue
-                evals_rho, evecs_rho = np.linalg.eigh(psi0_or_rho0)
-                evals_rho = np.maximum(evals_rho, 0)
-                evals_rho /= evals_rho.sum()
-                chosen = rng.choice(len(evals_rho), p=evals_rho)
-                psi0 = evecs_rho[:, chosen].astype(complex)
-            else:
-                psi0 = np.asarray(psi0_or_rho0, dtype=complex)
-
-            # Transform to orthonormal basis
-            psi_orth = self._sqrt_S @ psi0
-
-            # Initialise OU noise state
-            delta_eps = rng.normal(0, sigma_eV, self.dim)
-
-            if noise_on_couplings:
-                delta_coup = np.zeros((self.dim, self.dim))
-                for ci, cj in coup_indices:
-                    if ci < cj:  # upper triangle only; symmetrise below
-                        delta_coup[ci, cj] = rng.normal(0, sigma_coup)
-                        delta_coup[cj, ci] = delta_coup[ci, cj]
-
-            psi_current = psi_orth.copy()
-
-            for ti, t in enumerate(t_steps):
-                # Build perturbed H in orthonormal basis
-                H_pert = self._H_dense.copy()
-                H_pert[np.arange(self.dim), np.arange(self.dim)] += delta_eps
+            if ti == n_t - 1:
+                break
+            dt = t_steps[ti + 1] - t_steps[ti]
+            for r in range(N):
                 if noise_on_couplings:
-                    H_pert += delta_coup
-                H_pert_orth = self._isqrt_S @ H_pert @ self._isqrt_S
-
-                # observables in site basis
-                psi_site = self._isqrt_S @ psi_current
-                pop_r[:, ti]  = self._mulliken_populations(psi_site)
-                tt_r[ti]      = self._tt_population(psi_site)
-                probs = np.abs(psi_site)**2
-                ipr_r[ti]     = 1.0 / np.sum(probs**2) if np.sum(probs**2) > 0 else 1.0
-                if msd_r is not None:
-                    msd_r[ti] = self._compute_msd(probs)
-
-                if store_coherences:
-                    rho_site = np.outer(psi_site, psi_site.conj())
-                    coh_sum[:, :, ti] += np.abs(rho_site)
-
-                # RK4 step
-                if ti < n_t - 1:
-                    psi_current = rk4_step(psi_current, H_pert_orth, dt_fs)
-                    # Renormalise every step to suppress RK4 norm drift
-                    norm = np.sqrt(np.real(psi_current.conj() @ psi_current))
-                    if norm > 1e-15:
-                        psi_current /= norm
-
-                    # Update OU noise
-                    delta_eps = (delta_eps * exp_dt
-                                 + rng.normal(0, ou_std, self.dim))
-                    if noise_on_couplings:
-                        for ci, cj in coup_indices:
-                            if ci < cj:
-                                v = delta_coup[ci, cj] * exp_dt_c                                     + rng.normal(0, ou_std_c)
-                                delta_coup[ci, cj] = v
-                                delta_coup[cj, ci] = v
-
-            pop_sum  += pop_r
-            tt_sum   += tt_r
-            ipr_sum  += ipr_r
-            if msd_sum is not None:
-                msd_sum += msd_r
-
-            # Accumulate rho from final state for purity/entropy
-            psi_site_final = self._isqrt_S @ psi_current
-            rho_avg += np.outer(psi_site_final, psi_site_final.conj())
-
-        # Normalise averages
-        pop_avg = pop_sum / n_realisations
-        ipr_avg = ipr_sum / n_realisations
-        rho_avg /= n_realisations
-
-        if store_coherences:
-            coh_avg = coh_sum / n_realisations
-        else:
-            coh_avg = None
-
-        # Purity and entropy at each timestep require storing rho(t) per step,
-        # which is expensive. Instead compute them from the instantaneous
-        # single-step rho at each t by accumulating:
-        # Re-run a lighter pass to get purity/entropy per timestep
-        purity_arr, entropy_arr = self._compute_purity_entropy_trajectory(
-            psi0_or_rho0, is_mixed_init, t_steps, dt_fs,
-            sigma_eV, tau_fs, exp_dt, ou_std,
-            noise_on_couplings,
-            ou_std_c if noise_on_couplings else 0.0,
-            exp_dt if noise_on_couplings else 0.0,
-            coup_indices if noise_on_couplings else None,
-            n_realisations, rng)
+                    dH = np.diag(deps[r])
+                    dH[ci, cj] = dcoup[r]
+                    dH[cj, ci] = dcoup[r]
+                    Hr = H0 + (dH if self._orthogonal else isq @ dH @ isq)
+                elif self._orthogonal:
+                    Hr = H0 + np.diag(deps[r])
+                else:
+                    Hr = H0 + (isq * deps[r]) @ isq
+                Psi[:, r] = expm_multiply((-1j * dt / hbar) * Hr, Psi[:, r])
+            deps = deps * exp_dt + rng.normal(0.0, ou_std, (N, dim))
+            if noise_on_couplings:
+                dcoup = dcoup * exp_dt + rng.normal(0.0, ou_std_c, dcoup.shape)
 
         # Decoherence time: first time purity < 1/e
         decoherence_time = None
         threshold = np.exp(-1.0)
         for ti in range(1, n_t):
-            if purity_arr[ti] < threshold:
-                # linear interpolation
-                t0, t1 = t_steps[ti-1], t_steps[ti]
-                p0, p1 = purity_arr[ti-1], purity_arr[ti]
+            if purity_arr[ti] < threshold <= purity_arr[ti - 1]:
+                t0, t1 = t_steps[ti - 1], t_steps[ti]
+                p0, p1 = purity_arr[ti - 1], purity_arr[ti]
                 decoherence_time = t0 + (threshold - p0) / (p1 - p0) * (t1 - t0)
                 break
 
         result = dict(
             t=t_steps,
-            populations=pop_avg,
+            populations=populations,
             purity=purity_arr,
             entropy=entropy_arr,
-            ipr=ipr_avg,
+            ipr=ipr_arr,
             decoherence_time=decoherence_time,
-            n_realisations=n_realisations,
+            n_realisations=N,
             sigma_eV=sigma_eV,
             tau_fs=tau_fs,
         )
-        if msd_sum is not None:
-            result['msd'] = msd_sum / n_realisations
-        if self.assembler.TT_idx:
-            result['TT_population'] = tt_sum / n_realisations
-        if coh_avg is not None:
-            result['coherences'] = coh_avg
+        if msd_arr is not None:
+            result['msd'] = msd_arr
+        if coh is not None:
+            result['coherences'] = coh
+        if tt_rows:
+            result['TT_population'] = tt_pop
         return result
 
-    def _compute_purity_entropy_trajectory(
-            self, psi0_or_rho0, is_mixed_init,
-            t_steps, dt_fs,
-            sigma_eV, tau_fs, exp_dt, ou_std,
-            noise_on_couplings, ou_std_c, exp_dt_c, coup_indices,
-            n_realisations, rng) -> Tuple[np.ndarray, np.ndarray]:
-        """
-        Compute purity Tr(ρ²(t)) and entropy -Tr(ρ log ρ) at each timestep
-        by accumulating the full density matrix across realisations.
-        Uses a reduced number of realisations for efficiency.
-        """
-        hbar = self.HBAR_EV_FS
-        n_t = len(t_steps)
-        n_rho = min(n_realisations, 50)  # 50 realisations sufficient for purity
-
-        rho_t = np.zeros((self.dim, self.dim, n_t), dtype=complex)
-
-        def rk4_step_local(psi, H_orth):
-            k1 = (-1j/hbar) * (H_orth @ psi)
-            k2 = (-1j/hbar) * (H_orth @ (psi + 0.5*dt_fs*k1))
-            k3 = (-1j/hbar) * (H_orth @ (psi + 0.5*dt_fs*k2))
-            k4 = (-1j/hbar) * (H_orth @ (psi + dt_fs*k3))
-            return psi + (dt_fs/6.0)*(k1 + 2*k2 + 2*k3 + k4)
-
-        for r in range(n_rho):
-            if is_mixed_init:
-                evals_rho, evecs_rho = np.linalg.eigh(psi0_or_rho0)
-                evals_rho = np.maximum(evals_rho, 0)
-                evals_rho /= evals_rho.sum()
-                chosen = rng.choice(len(evals_rho), p=evals_rho)
-                psi0 = evecs_rho[:, chosen].astype(complex)
-            else:
-                psi0 = np.asarray(psi0_or_rho0, dtype=complex)
-
-            psi_orth = self._sqrt_S @ psi0
-            delta_eps = rng.normal(0, sigma_eV, self.dim)
-
-            if noise_on_couplings and coup_indices is not None:
-                delta_coup = np.zeros((self.dim, self.dim))
-                for ci, cj in coup_indices:
-                    if ci < cj:
-                        v = rng.normal(0, sigma_eV/3.0)
-                        delta_coup[ci, cj] = v; delta_coup[cj, ci] = v
-
-            psi_current = psi_orth.copy()
-
-            for ti, t in enumerate(t_steps):
-                psi_site = self._isqrt_S @ psi_current
-                rho_t[:, :, ti] += np.outer(psi_site, psi_site.conj())
-
-                if ti < n_t - 1:
-                    H_pert = self._H_dense.copy()
-                    H_pert[np.arange(self.dim), np.arange(self.dim)] += delta_eps
-                    if noise_on_couplings and coup_indices is not None:
-                        H_pert += delta_coup
-                    H_pert_orth = self._isqrt_S @ H_pert @ self._isqrt_S
-                    psi_current = rk4_step_local(psi_current, H_pert_orth)
-                    norm = np.sqrt(np.real(psi_current.conj() @ psi_current))
-                    if norm > 1e-15: psi_current /= norm
-                    delta_eps = delta_eps * exp_dt + rng.normal(0, ou_std, self.dim)
-
-        rho_t /= n_rho
-        purity_arr  = np.array([np.real(np.trace(rho_t[:,:,ti] @ rho_t[:,:,ti]))
-                                 for ti in range(n_t)])
-        # von Neumann entropy: -Tr(ρ log ρ)
-        entropy_arr = np.zeros(n_t)
-        for ti in range(n_t):
-            evals_rho = np.real(np.linalg.eigvalsh(rho_t[:,:,ti]))
-            evals_rho = evals_rho[evals_rho > 1e-12]
-            entropy_arr[ti] = -np.sum(evals_rho * np.log(evals_rho))
-
-        return purity_arr, entropy_arr
+    def _mulliken_weight_matrix(self) -> np.ndarray:
+        """(n_frags, dim): 1 for the states of a fragment, 0.5 for the CT/TT
+        states shared by two fragments (Mulliken fragment populations)."""
+        W = np.zeros((self.n_frags, self.dim))
+        for key, idx in self.assembler.state_idx.items():
+            fi = self.frag_to_idx.get(key[0])
+            if fi is not None:
+                W[fi, idx] = 1.0
+        for fA, fB, idx in self.assembler.pair_state_items():
+            for frag in (fA, fB):
+                fi = self.frag_to_idx.get(frag)
+                if fi is not None:
+                    W[fi, idx] += 0.5
+        return W
 
     # -------------------------------------------------------------------------
     # Helpers
@@ -2287,6 +2185,9 @@ def main():
     # fix trailing paren removed above
     parser.add_argument("--n-states", type=int, default=None,
                         help="Number of lowest eigenstates (default: all)")
+    parser.add_argument("--highest", action="store_true",
+                        help="With --n-states: the highest instead of the "
+                             "lowest eigenstates (e.g. the top of a hole band)")
     parser.add_argument("--dense", action="store_true",
                         help="Use dense matrices (default: sparse)")
     parser.add_argument("--explicit-ct", action="store_true",
@@ -2452,7 +2353,8 @@ def main():
     if sp.issparse(H) and args.n_states is None:
         evals, evecs = solver.solve(n_states=None)  # falls back to dense
     else:
-        evals, evecs = solver.solve(n_states=args.n_states)
+        evals, evecs = solver.solve(n_states=args.n_states,
+                                     which='highest' if args.highest else 'lowest')
 
     if args.model == 'transport':
         header2 = f"{'hole':>6}  {'elec':>6}"
@@ -2497,7 +2399,8 @@ def main():
             print(f"  {n+1:>4}  {evals[n]:>9.4f}  {f_osc[n]:>10.4f}  {d_sq:>10.4f}")
             f_total += f_osc[n]
         print(f"\n  Total oscillator strength: {f_total:.4f}")
-        print(f"  (Thomas-Reiche-Kuhn sum rule: should equal n_electrons)")
+        print(f"  (sum over the eigenstates = sum over the FE basis "
+              f"transitions at shifted energies; not a TRK sum rule check)")
 
         # broadened spectrum
         E_spec, A_spec = solver.absorption_spectrum(  # noqa
@@ -2561,11 +2464,7 @@ def main():
         sigma_eV = args.noise_sigma * 1e-3  # meV -> eV
         if use_noise and args.dt > args.noise_tau / 5.0:
             print(f"  WARNING: dt={args.dt} fs > tau/5={args.noise_tau/5:.1f} fs "
-                  f"— consider reducing --dt for stable RK4")
-        if use_noise and args.dt > TBDynamics.HBAR_EV_FS / sigma_eV:
-            print(f"  WARNING: dt={args.dt} fs > hbar/sigma="
-                  f"{TBDynamics.HBAR_EV_FS/sigma_eV:.2f} fs "
-                  f"— RK4 may be unstable, reduce --dt")
+                  f"— the noise is held constant over a step, reduce --dt")
 
         if use_noise:
             print(f"  Propagation: stochastic SSE")
@@ -2617,8 +2516,10 @@ def main():
             print(f"\n  Triplet pair population:")
             for ti in t_indices:
                 print(f"  {t_report[ti]:>8.1f}  {tt[ti]:>6.3f}")
+        n_mix = min(dyn_result.get('n_realisations', 1), assembler.total_dim)
         print(f"\n  Final purity: {dyn_result['purity'][-1]:.4f} "
-              f"(1=pure, 1/N≈{1/len(fragments):.3f}=fully mixed)")
+              f"(1=pure; lower bound 1/min(N_realisations, dim)="
+              f"{1/n_mix:.3f})")
 
         # Write dynamics to HDF5
         if args.output:

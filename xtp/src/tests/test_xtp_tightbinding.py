@@ -1038,3 +1038,133 @@ class TestTetraceneDimers:
         w = solver.state_weights(evecs[:, 0], asm, fragments)
         assert w["TT"] > 0.95
         assert evals[0] == pytest.approx(1.8283, abs=1e-3)
+
+
+# =============================================================================
+# Propagators and solver (general models)
+# =============================================================================
+
+def _two_site(e_a=2.4, e_b=2.2, j=0.02, s_ab=0.0):
+    """Two fragments, one FE state each, downfolded (j_diag), optional
+    overlap through an explicit FE-FE block is not used here."""
+    PairData = _mod.PairData
+    p = PairData(
+        frag_A=0, frag_B=1, model="singlet", n_A=1, n_B=1, n_CT=0,
+        monomer_energies_A=np.array([e_a]), monomer_energies_B=np.array([e_b]),
+        H_AA=np.array([[e_a]]), S_AA=np.eye(1), H_BB=np.array([[e_b]]),
+        S_BB=np.eye(1), H_AB=np.array([[j]]), S_AB=np.array([[s_ab]]),
+        diagnostics=BSEDiagnostics(0.0, 0.0, True),
+        effective_couplings={("s1", "s1"): (j, j)})
+    asm = TBAssembler([p], [0, 1])
+    H, S = asm.assemble(sparse=False)
+    return asm, H, S
+
+
+class TestPropagators:
+
+    def test_stochastic_without_noise_equals_exact(self):
+        """sigma -> 0: the stochastic propagation reproduces the exact one.
+        (The former RK4 + renormalisation relaxed to the lower site: 0.99
+        instead of 0.02 here, at eV excitation energies.)"""
+        asm, H, S = _two_site()
+        dyn = TBDynamics(H, S, asm)
+        psi0 = dyn.site_excitation(0, 0)
+        ex = dyn.propagate_pure(psi0, 1000.0, 1.0)
+        st = dyn.propagate_stochastic(psi0, 1000.0, 1.0, sigma_eV=1e-9,
+                                      tau_fs=50.0, n_realisations=2, seed=3)
+        assert np.allclose(st["populations"], ex["populations"], atol=1e-6)
+        assert np.allclose(st["purity"], 1.0, atol=1e-8)
+        assert np.allclose(st["entropy"], 0.0, atol=1e-6)
+
+    def test_pure_matches_two_level_formula(self):
+        """Rabi formula for the population of B."""
+        e_a, e_b, j = 2.4, 2.2, 0.02
+        asm, H, S = _two_site(e_a, e_b, j)
+        dyn = TBDynamics(H, S, asm)
+        res = dyn.propagate_pure(dyn.site_excitation(0, 0), 200.0, 5.0)
+        d = e_a - e_b
+        om = np.sqrt(d * d + 4 * j * j) / TBDynamics.HBAR_EV_FS
+        ref = 4 * j * j / (d * d + 4 * j * j) * np.sin(om * res["t"] / 2) ** 2
+        assert np.allclose(res["populations"][1], ref, atol=1e-10)
+
+    def test_stochastic_norm_and_energy_shift_invariance(self):
+        """Exact step propagators: norm conserved without renormalisation;
+        a constant energy shift of all sites changes nothing."""
+        asm, H, S = _two_site()
+        r1 = TBDynamics(H, S, asm).propagate_stochastic(
+            TBDynamics(H, S, asm).site_excitation(0, 0), 300.0, 1.0,
+            sigma_eV=0.05, tau_fs=20.0, n_realisations=8, seed=11)
+        H2 = H - 2.3 * S
+        d2 = TBDynamics(H2, S, asm)
+        r2 = d2.propagate_stochastic(d2.site_excitation(0, 0), 300.0, 1.0,
+                                     sigma_eV=0.05, tau_fs=20.0,
+                                     n_realisations=8, seed=11)
+        assert np.allclose(r1["populations"].sum(axis=0), 1.0, atol=1e-10)
+        assert np.allclose(r1["populations"], r2["populations"], atol=1e-8)
+        assert np.allclose(r1["purity"], r2["purity"], atol=1e-8)
+
+    def test_purity_from_same_ensemble(self):
+        """Purity of the ensemble: 1/N^2 sum |<psi_r|psi_s>|^2 bounded by
+        [1/N, 1]; with strong noise it drops; it equals Tr rho^2 of the
+        averaged density matrix of the same trajectories (checked against
+        coherences of a 2-state system: Tr rho^2 >= P_A^2 + P_B^2)."""
+        asm, H, S = _two_site(2.3, 2.3, 0.02)
+        dyn = TBDynamics(H, S, asm)
+        res = dyn.propagate_stochastic(dyn.site_excitation(0, 0), 400.0, 1.0,
+                                       sigma_eV=0.1, tau_fs=10.0,
+                                       n_realisations=40, seed=5)
+        N = 40
+        assert np.all(res["purity"] <= 1.0 + 1e-10)
+        assert np.all(res["purity"] >= 1.0 / N - 1e-10)
+        assert res["purity"][-1] < 0.9
+        P = res["populations"]
+        assert np.all(res["purity"] >= (P ** 2).sum(axis=0) - 1e-8)
+
+    def test_coupling_noise_uses_sigma_coupling(self):
+        """Only coupling noise (site sigma 0): the result depends on
+        sigma_coupling_eV (it was ignored in the purity pass before)."""
+        asm, H, S = _two_site(2.3, 2.3, 0.02)
+        dyn = TBDynamics(H, S, asm)
+        psi0 = dyn.site_excitation(0, 0)
+        a = dyn.propagate_stochastic(psi0, 200.0, 1.0, sigma_eV=0.0,
+                                     tau_fs=20.0, n_realisations=10,
+                                     noise_on_couplings=True,
+                                     sigma_coupling_eV=1e-9, seed=2)
+        b = dyn.propagate_stochastic(psi0, 200.0, 1.0, sigma_eV=0.0,
+                                     tau_fs=20.0, n_realisations=10,
+                                     noise_on_couplings=True,
+                                     sigma_coupling_eV=0.03, seed=2)
+        ex = dyn.propagate_pure(psi0, 200.0, 1.0)
+        assert np.allclose(a["populations"], ex["populations"], atol=1e-6)
+        assert not np.allclose(b["populations"], ex["populations"], atol=1e-3)
+
+    def test_nonorthogonal_basis(self):
+        """S != 1 (explicit CT, fixture): stochastic with sigma -> 0 equals
+        the exact propagation."""
+        pairs, fragments = parse_jobs_xml(TEST_XML, "singlet")
+        asm = TBAssembler(pairs, fragments, explicit_ct=True)
+        H, S = asm.assemble(sparse=False)
+        dyn = TBDynamics(H, S, asm)
+        psi0 = dyn.site_excitation(fragments[0], 0)
+        ex = dyn.propagate_pure(psi0, 30.0, 1.0)
+        st = dyn.propagate_stochastic(psi0, 30.0, 1.0, sigma_eV=1e-9,
+                                      tau_fs=50.0, n_realisations=2, seed=1)
+        assert np.allclose(st["populations"], ex["populations"], atol=1e-6)
+
+
+class TestSolverEnds:
+
+    def test_sparse_lowest_matches_dense(self):
+        """Transport model (negative MO energies): the sparse solver with
+        n_states returned the smallest |E| (electron states) before."""
+        pairs, fragments = parse_jobs_xml(TEST_XML, "transport")
+        asm = TBAssembler(pairs, fragments)
+        H, S = asm.assemble(sparse=True)
+        ev_all = la.eigh(H.toarray(), S.toarray(), eigvals_only=True)
+        lo, _ = TBSolver(H, S).solve(n_states=2)
+        hi, _ = TBSolver(H, S).solve(n_states=2, which="highest")
+        assert np.allclose(lo, ev_all[:2], atol=1e-8)
+        assert np.allclose(hi, ev_all[-2:], atol=1e-8)
+        Hd, Sd = asm.assemble(sparse=False)
+        hd, _ = TBSolver(Hd, Sd).solve(n_states=2, which="highest")
+        assert np.allclose(hd, ev_all[-2:])
