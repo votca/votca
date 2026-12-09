@@ -1888,7 +1888,13 @@ class TBDynamics:
         purity          (n_t,)           Tr(ρ²) — 1=pure, 1/N=fully mixed
         entropy         (n_t,)           -Tr(ρ log ρ) (von Neumann entropy)
         ipr             (n_t,)           inverse participation ratio in site basis
-        msd             (n_t,)           mean-square displacement (needs positions)
+        msd             (n_t,)           spread <r^2>-<r>^2 of the density (needs
+                                         positions)
+        spread_tensor   (n_t, 3, 3)      its covariance tensor (spread per
+                                         direction: u^T T u)
+        packet_msd      (n_t,)           sse only: mean spread of the single
+                                         wave packets (without the wandering
+                                         of their centres)
     """
 
     # ħ in eV·fs
@@ -2130,6 +2136,7 @@ class TBDynamics:
         entropy     = np.zeros(n_t)  # always 0 for pure state
         ipr_arr     = np.zeros(n_t)
         msd_arr     = np.zeros(n_t) if self.fragment_positions is not None else None
+        spread_t    = np.zeros((n_t, 3, 3)) if msd_arr is not None else None
         psi_history = np.zeros((self.dim, n_t), dtype=complex)
 
         if store_coherences:
@@ -2162,7 +2169,8 @@ class TBDynamics:
                 coherences[:, :, ti] = np.abs(rho_col)
 
             if msd_arr is not None:
-                msd_arr[ti] = self._compute_msd(populations[:, ti])
+                spread_t[ti] = self._spread_tensor(populations[:, ti])
+                msd_arr[ti] = np.trace(spread_t[ti])
 
 
         result = dict(t=t_steps, populations=populations,
@@ -2174,6 +2182,7 @@ class TBDynamics:
             result['TT_separated_population'] = tt_sep
         if msd_arr is not None:
             result['msd'] = msd_arr
+            result['spread_tensor'] = spread_t
         if coherences is not None:
             result['coherences'] = coherences
         return result
@@ -2311,6 +2320,8 @@ class TBDynamics:
         purity_arr = np.zeros(n_t)
         entropy_arr = np.zeros(n_t)
         msd_arr = np.zeros(n_t) if self.fragment_positions is not None else None
+        spread_t = np.zeros((n_t, 3, 3)) if msd_arr is not None else None
+        packet = np.zeros(n_t) if msd_arr is not None else None
         coh = np.zeros((dim, dim, n_t)) if store_coherences else None
 
         for ti in range(n_t):
@@ -2324,9 +2335,14 @@ class TBDynamics:
                 tt_sep[ti] = mull[sep_rows, :].sum(axis=0).mean()
             ipr_arr[ti] = np.mean(1.0 / np.sum(mull ** 2, axis=0))
             if msd_arr is not None:
+                # spread of the ensemble (the density matrix), and the mean
+                # size of the individual wave packets (without the wandering
+                # of their centres)
+                spread_t[ti] = self._spread_tensor(populations[:, ti])
+                msd_arr[ti] = np.trace(spread_t[ti])
                 fp = w_frag @ mull
-                msd_arr[ti] = np.mean([self._compute_msd(fp[:, r])
-                                       for r in range(N)])
+                packet[ti] = np.mean([self._compute_msd(fp[:, r])
+                                      for r in range(N)])
             if coh is not None:
                 A = np.abs(C)
                 coh[:, :, ti] = (A @ A.T) / N
@@ -2388,6 +2404,8 @@ class TBDynamics:
         )
         if msd_arr is not None:
             result['msd'] = msd_arr
+            result['spread_tensor'] = spread_t
+            result['packet_msd'] = packet
         if coh is not None:
             result['coherences'] = coh
         if tt_rows:
@@ -2793,6 +2811,7 @@ class TBDynamics:
         entropy = np.zeros(n_t)
         ipr = np.zeros(n_t)
         msd = np.zeros(n_t) if self.fragment_positions is not None else None
+        spread_t = np.zeros((n_t, 3, 3)) if msd is not None else None
 
         P_blk = la.expm(Gen * dt_fs)          # uniform steps
         x = x0.astype(complex)
@@ -2822,7 +2841,8 @@ class TBDynamics:
                 # TT states are orthogonal to all others: weight = rho_ii
                 tt_sep[ti] = float(np.real(np.diag(rho_o_t))[sep_rows].sum())
             if msd is not None:
-                msd[ti] = self._compute_msd(populations[:, ti])
+                spread_t[ti] = self._spread_tensor(populations[:, ti])
+                msd[ti] = np.trace(spread_t[ti])
 
         result = dict(t=t_steps, populations=populations, purity=purity,
                       entropy=entropy, ipr=ipr, temperature_K=T_K,
@@ -2834,6 +2854,7 @@ class TBDynamics:
             result['TT_separated_population'] = tt_sep
         if msd is not None:
             result['msd'] = msd
+            result['spread_tensor'] = spread_t
         return result
 
     def _ou_spectrum(self, dE, sigma_eV: float, tau_fs: float, kT: float):
@@ -2978,6 +2999,7 @@ class TBDynamics:
         entropy = np.zeros(n_t)
         ipr = np.zeros(n_t)
         msd = np.zeros(n_t) if self.fragment_positions is not None else None
+        spread_t = np.zeros((n_t, 3, 3)) if msd is not None else None
         min_eig = 0.0
         for ti in range(n_t):
             rho_t = sol.y[:, ti].reshape(dim, dim)
@@ -2988,7 +3010,8 @@ class TBDynamics:
             if sep_rows:
                 tt_sep[ti] = float(np.real(np.diag(rho_t))[sep_rows].sum())
             if msd is not None:
-                msd[ti] = self._compute_msd(populations[:, ti])
+                spread_t[ti] = self._spread_tensor(populations[:, ti])
+                msd[ti] = np.trace(spread_t[ti])
         result = dict(t=t_steps, populations=populations, purity=purity,
                       entropy=entropy, ipr=ipr, temperature_K=T_K,
                       sigma_eV=sigma_eV, tau_fs=tau_fs, form='redfield',
@@ -2999,6 +3022,7 @@ class TBDynamics:
             result['TT_separated_population'] = tt_sep
         if msd is not None:
             result['msd'] = msd
+            result['spread_tensor'] = spread_t
         return result
 
     def _mulliken_weight_matrix(self) -> np.ndarray:
@@ -3064,6 +3088,14 @@ class TBDynamics:
             raise ValueError("Initial state has zero norm under S")
         return psi / np.sqrt(norm_sq)
 
+    def _spread_tensor(self, frag_probs: np.ndarray) -> np.ndarray:
+        """Covariance of the position of the excitation [Angstrom^2], 3x3:
+        sum_f P_f r_f r_f^T - m m^T with m = sum_f P_f r_f. Its trace is the
+        spread <r^2> - <r>^2; u^T T u the spread along a unit vector u."""
+        pos = self.fragment_positions
+        m = frag_probs @ pos
+        return (pos.T * frag_probs) @ pos - np.outer(m, m)
+
     def _compute_msd(self, frag_probs: np.ndarray) -> float:
         """Spread <r^2> - <r>^2 of the (Mulliken) fragment populations."""
         if self.fragment_positions is None:
@@ -3094,6 +3126,8 @@ def write_dynamics_hdf5(filepath: str,
             entropy         (n_t,)
             ipr             (n_t,)
             msd             (n_t,)   if available
+            spread_tensor   (n_t, 3, 3)  if available
+            packet_msd      (n_t,)   sse, if available
             TT_population   (n_t,)   with sf
             TT_separated_population (n_t,)  with tt_separation
             coherences      (dim, dim, n_t)  if stored
@@ -3120,7 +3154,8 @@ def write_dynamics_hdf5(filepath: str,
         grp.attrs['fragment_ids'] = np.array(assembler.fragments, dtype=np.int32)
         grp.attrs['model'] = assembler.model
 
-        for key in ('msd', 'coherences', 'psi_history', 'TT_population',
+        for key in ('msd', 'spread_tensor', 'packet_msd', 'coherences',
+                    'psi_history', 'TT_population',
                     'TT_separated_population'):
             if key in result:
                 grp.create_dataset(key, data=result[key])
@@ -3958,9 +3993,41 @@ xtp_tightbinding, version {version}
                                          assembler.total_dim),
                           assembler.total_dim)
         if 'msd' in dyn_result:
-            print(f"\n  Spread of the fragment populations <r^2>-<r>^2 "
-                  f"[Angstrom^2]: {dyn_result['msd'][0]:.3f} -> "
-                  f"{dyn_result['msd'][-1]:.3f}")
+            T = dyn_result['spread_tensor']
+            tt = dyn_result['t']
+            w, V = np.linalg.eigh(T[-1])
+            axes = V[:, ::-1][:, :2]            # two largest final spreads
+            proj = np.einsum('tij,ia,ja->ta', T, axes, axes)
+            msd = dyn_result['msd']
+            # local exponent over the last doubling of time
+            alpha = np.full(len(tt), np.nan)
+            for ti in range(1, len(tt)):
+                j = int(np.argmin(np.abs(tt - 0.5 * tt[ti])))
+                if 0 < j < ti and msd[j] > 0 and msd[ti] > 0:
+                    alpha[ti] = np.log(msd[ti] / msd[j]) / np.log(
+                        tt[ti] / tt[j])
+            print(f"\n  Spread of the excitation <r^2>-<r>^2 [Angstrom^2] "
+                  f"(main axes of the final spread: "
+                  + ", ".join("(" + ", ".join(f"{x:+.2f}" for x in ax) + ")"
+                              for ax in axes.T)
+                  + "); alpha: exponent of <r^2> ~ t^alpha over the last "
+                  f"doubling of t (2 ballistic, 1 diffusive, <1 "
+                  f"sub-diffusive, 0 localised or bounded)")
+            has_pk = 'packet_msd' in dyn_result
+            print(f"  {'t(fs)':>8}  {'total':>10}  {'axis 1':>10}  "
+                  f"{'axis 2':>10}  {'alpha':>6}"
+                  + (f"  {'packet':>10}" if has_pk else ""))
+            for ti in t_indices:
+                a_str = (f"{alpha[ti]:>6.2f}" if np.isfinite(alpha[ti])
+                         else f"{'':>6}")
+                print(f"  {tt[ti]:>8.1f}  {msd[ti]:>10.2f}  "
+                      f"{proj[ti, 0]:>10.2f}  {proj[ti, 1]:>10.2f}  {a_str}"
+                      + (f"  {dyn_result['packet_msd'][ti]:>10.2f}"
+                         if has_pk else ""))
+            if has_pk:
+                print("  packet: mean spread of the single wave packets "
+                      "(the total also contains the wandering of their "
+                      "centres)")
         print(f"\n  Final purity: {dyn_result['purity'][-1]:.4f} "
               f"(1 = pure, lower bound {bound:.3f})")
 

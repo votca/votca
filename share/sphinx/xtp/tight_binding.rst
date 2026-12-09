@@ -369,15 +369,32 @@ Observables
 
 For every output time: the populations of the fragments (Mulliken; CT and
 TT states count half to each molecule), purity :math:`\mathrm{Tr}\rho^2`,
-von Neumann entropy, inverse participation ratio, with ``--positions`` the
-spread :math:`\langle r^2\rangle - \langle r\rangle^2` of the fragment
-populations (Angstrom\ :sup:`2`), with ``--sf`` the triplet-pair population and
-with ``--tt-separation`` the population of separated triplets. The
-stochastic propagation also reports the decoherence time (purity
-:math:`1/e`). A diffusion coefficient follows from the spread,
-:math:`\langle \Delta x^2\rangle = 2Dt` per direction, and a mobility from
-:math:`\mu = eD/kT`; fit it only where the spread grows linearly and before
-it fills the system.
+von Neumann entropy, inverse participation ratio, with ``--sf`` the
+triplet-pair population and with ``--tt-separation`` the population of
+separated triplets. The stochastic propagation also reports the
+decoherence time (purity :math:`1/e`).
+
+With ``--positions`` the output contains the spread of the excitation,
+:math:`\langle r^2\rangle - \langle r\rangle^2` of the density
+(Angstrom\ :sup:`2`), and its covariance tensor, whose projection
+:math:`u^T T u` is the spread along a unit vector :math:`u`. The stochastic
+propagation also reports the mean spread of the single wave packets; the
+total spread is larger by the wandering of their centres (law of total
+variance), which in the transient-localisation picture is what carries the
+excitation. The printout lists the spread along the main axes and the local
+exponent :math:`\alpha` of :math:`\langle r^2\rangle \sim t^\alpha` over
+the last doubling of time.
+
+Transport is read from the time dependence of the spread, not only from a
+diffusion constant. The motion starts ballistic (:math:`\alpha = 2`) and
+may become diffusive (:math:`\alpha = 1`), stay sub-diffusive
+(:math:`\alpha < 1`, trapping in disorder or a hot carrier cooling down),
+or stop (:math:`\alpha \to 0`, localisation); the time-dependent
+diffusivity :math:`D(t) = \tfrac12\, \mathrm d\langle \Delta x^2\rangle/
+\mathrm dt` rises, levels off or falls accordingly, and is what
+time-resolved experiments probe. A diffusion coefficient, and a mobility
+:math:`\mu = eD/kT`, exist only where :math:`D(t)` has a plateau before the
+excitation reaches the boundaries of the system.
 
 
 Output file
@@ -395,7 +412,8 @@ Group                     Content
 ``/optical``              oscillator strengths, transition dipoles, spectrum (excitons)
 ``/pairs/<fA>_<fB>``      the pair blocks as read, :math:`\xi`
 ``/dynamics/<mode>``      ``t``, ``populations``, ``purity``, ``entropy``, ``ipr``, ``msd``,
-                          ``TT_population``, ``TT_separated_population``; parameters as attributes
+                          ``spread_tensor``, ``packet_msd`` (sse), ``TT_population``,
+                          ``TT_separated_population``; parameters as attributes
 ========================= ===========================================================================
 
 

@@ -2123,3 +2123,37 @@ class TestNoiseModel:
                 ref = ref + Y + Y.conj().T
             got = dyn._redfield_rhs(rho, ops)
             assert np.abs(got - ref).max() < 1e-12 * np.abs(ref).max()
+
+
+class TestSpread:
+
+    def test_spread_tensor_all_propagators(self):
+        """The trace of the spread tensor is the spread; on a chain along x
+        the spread is all in T_xx."""
+        dyn = _hole_chain(12, sigma_dis=0.03, seed=2)
+        psi = dyn.site_excitation(6, 0)
+        runs = [dyn.propagate_pure(psi, 60.0, 5.0),
+                dyn.propagate_stochastic(psi, 60.0, 2.0, 0.02, 10.0,
+                                         n_realisations=20, seed=1),
+                dyn.propagate_master(psi, 60.0, 5.0, 0.02, 10.0),
+                dyn.propagate_master(psi, 60.0, 5.0, 0.02, 10.0,
+                                     form="redfield")]
+        for r in runs:
+            T = r["spread_tensor"]
+            assert np.allclose(np.trace(T, axis1=1, axis2=2), r["msd"])
+            assert np.allclose(T[:, 0, 0], r["msd"])
+            assert np.allclose(T[:, 1:, :], 0.0)
+
+    def test_sse_spread_is_that_of_the_ensemble(self):
+        """SSE: the spread is that of the averaged populations (it includes
+        the wandering of the packet centres); the mean packet size is
+        smaller (law of total variance)."""
+        dyn = _hole_chain(15)
+        psi = dyn.site_excitation(7, 0)
+        r = dyn.propagate_stochastic(psi, 80.0, 2.0, 0.04, 10.0,
+                                     n_realisations=30, seed=3)
+        ref = [dyn._compute_msd(r["populations"][:, i])
+               for i in range(len(r["t"]))]
+        assert np.allclose(r["msd"], ref)
+        assert np.all(r["packet_msd"] <= r["msd"] + 1e-9)
+        assert r["packet_msd"][-1] < r["msd"][-1]

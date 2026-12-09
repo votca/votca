@@ -409,18 +409,45 @@ Spread, diffusion and mobility
 ==============================
 
 With molecular positions :math:`\mathbf r_f` and populations :math:`P_f`,
-the spread of the excitation is
-:math:`\sum_f P_f r_f^2 - |\sum_f P_f \mathbf r_f|^2`. Coherent motion makes
-it grow as :math:`t^2` (ballistic), diffusion as :math:`t`. In the
-diffusive regime, along a direction :math:`x`,
+the spread of the excitation is described by the covariance
 
 .. math::
 
-   \langle \Delta x^2 \rangle = 2 D_x t, \qquad
+   T = \sum_f P_f\, \mathbf r_f \mathbf r_f^T - \mathbf m \mathbf m^T,
+   \qquad \mathbf m = \sum_f P_f \mathbf r_f ,
+
+with :math:`\mathrm{Tr}\,T = \langle r^2\rangle - \langle r\rangle^2` and
+:math:`\langle \Delta x^2\rangle = u^T T u` along a unit vector :math:`u`.
+For the stochastic propagation :math:`P_f` is the average over the
+realisations; the mean spread of the single wave packets is smaller by the
+variance of their centres.
+
+The time dependence of the spread characterises the transport. With the
+local exponent and the time-dependent diffusivity,
+
+.. math::
+
+   \alpha(t) = \frac{\mathrm d \ln \langle \Delta x^2\rangle}
+   {\mathrm d \ln t}, \qquad
+   D(t) = \frac12 \frac{\mathrm d \langle \Delta x^2\rangle}{\mathrm d t}
+   = \int_0^t \langle v(t') v(0)\rangle\, \mathrm dt' ,
+
+coherent motion gives :math:`\alpha = 2` and :math:`D(t)` growing linearly
+(ballistic), diffusion :math:`\alpha = 1` and constant :math:`D`, trapping
+in disorder or a carrier relaxing towards the bottom of its band
+:math:`\alpha < 1` and decreasing :math:`D(t)`, localisation
+:math:`\alpha \to 0`. Transient localisation by slow coupling fluctuations
+shows as a slowdown on the time scale of the fluctuations before diffusion
+sets in. :math:`D(t)` is the integral of the velocity autocorrelation; its
+Fourier transform gives the frequency-dependent mobility probed by THz
+experiments. Where :math:`D(t)` reaches a plateau, before the excitation
+reaches the boundaries of the system,
+
+.. math::
+
+   \langle \Delta x^2 \rangle \simeq 2 D_x t, \qquad
    \mu_x = \frac{e D_x}{kT}
 
-(Einstein relation, for a single carrier near equilibrium). The diffusion
-coefficient is only defined where the spread grows linearly, after the
-ballistic start and before the excitation reaches the boundaries of the
-system; a slower, sublinear growth indicates trapping in low-energy sites,
-for which a diffusion coefficient depends on time.
+(Einstein relation, for a single carrier near equilibrium). Without a
+plateau the diffusion coefficient depends on time, and the regime, not a
+single number, is the result.
