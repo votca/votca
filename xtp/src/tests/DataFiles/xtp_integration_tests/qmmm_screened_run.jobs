@@ -13,19 +13,33 @@
 			</regions>
 		</input>
 		<status>COMPLETE</status>
-		<host>vm:382</host>
-		<time>19:25:42</time>
+		<host>vm:8011</host>
+		<time>18:25:27</time>
 		<output>
 			<regions>
 				<region Tot_charge="0.000000e+00" id="0" size="1" type="qmregion">
-					<E_total>-1081.196944</E_total>
+					<E_total>-1081.271332</E_total>
 					<Initial_State>s1</Initial_State>
 					<Final_State>s1</Final_State>
+					<forces state="s1" unit="Hartree/Bohr">
+						<atom element="C" id="0">+1.98966551e-02 -1.41024825e-01 +2.21100430e-03</atom>
+						<atom element="H" id="1">+4.77901180e-02 +5.87673768e-02 +1.57260428e-02</atom>
+						<atom element="H" id="2">+3.28658619e-03 -1.27636045e-02 -3.42434297e-02</atom>
+						<atom element="H" id="3">-2.20178614e-02 +1.06786011e-01 -1.08700574e-02</atom>
+						<atom element="H" id="4">-4.90484079e-02 -1.16612559e-02 +2.69166237e-02</atom>
+					</forces>
+					<geometry unit="Angstrom">
+						<atom element="C" id="0">+30.2999798300 +1.2703692212 +5.5205464484</atom>
+						<atom element="H" id="1">+31.2392257985 +1.4802007673 +6.0301373462</atom>
+						<atom element="H" id="2">+30.4910162415 +0.6553685784 +4.6433052732</atom>
+						<atom element="H" id="3">+29.8500000000 +2.2100000000 +5.2100000000</atom>
+						<atom element="H" id="4">+29.6200000000 +0.7500000000 +6.2000000000</atom>
+					</geometry>
 				</region>
 				<region Tot_charge="-8.743006e-16" id="1" size="16" type="polarregion">
-					<E_static>-0.099167</E_static>
-					<E_polar>-0.002140</E_polar>
-					<E_total>-0.101306</E_total>
+					<E_static>0.001260</E_static>
+					<E_polar>-0.002139</E_polar>
+					<E_total>-0.000880</E_total>
 				</region>
 				<region Tot_charge="-6.536438e-15" id="3" size="118" type="staticregion"/>
 				<region Tot_charge="-2.040035e-15" id="2" size="37" type="polarregion">
@@ -34,15 +48,15 @@
 					<E_total>-0.003137</E_total>
 				</region>
 			</regions>
-			<E_tot>-1081.301388</E_tot>
-			<Compute_Time>15</Compute_Time>
+			<E_tot>-1081.275350</E_tot>
+			<Compute_Time>6</Compute_Time>
 			<Total_Charge>-0.000000</Total_Charge>
 			<Iterations>3</Iterations>
-			<E_ground>-1094.822712</E_ground>
+			<E_ground>-1094.722285</E_ground>
 			<screened_site_energies>
-				<h>12.658889</h>
-				<e>6.374837</e>
-				<s>13.521325</s>
+				<h>12.614459</h>
+				<e>6.382999</e>
+				<s>13.446936</s>
 				<state>s1</state>
 			</screened_site_energies>
 		</output>

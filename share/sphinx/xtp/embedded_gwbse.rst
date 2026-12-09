@@ -141,6 +141,35 @@ environment by that charge. The HOMO and LUMO quasiparticle energies
 therefore include it directly, which is how the embedded scheme provides
 hole and electron site energies (see :ref:`embedded-usage`).
 
+**G0W0 and the poles of G.** :math:`\Sigma^\text{reac}` moves the
+quasiparticle energies, and :math:`\Sigma^\text{c}(\omega)` is then
+evaluated at the moved energies. In G0W0 the poles of :math:`G_0` stay at
+the starting (DFT) energies, so the frequency dependence of
+:math:`\Sigma^\text{c}` cancels part of the shift: to first order the
+quasiparticle energy moves by :math:`Z\,\Sigma^\text{reac}` instead of
+:math:`\Sigma^\text{reac}`. For a constant potential the self-consistent
+answer is the full shift; the damping is an artefact of :math:`G_0` not
+containing the static shift. evGW and QSGW put the shifted energies into
+:math:`G`, so they do not have it. The BSE screening (static
+:math:`W_\text{reac}`, :math:`K^\text{reac}`) has no such damping either,
+and in G0W0 the residual between the quasiparticle-gap reduction and the
+loss of exciton binding, and with it the sign of the screened-minus-ground
+offset of excitation energies, then depends on :math:`Z`. With
+``gw.reaction_shift_in_g`` (default ``true``) the poles of :math:`G_0` in
+:math:`\Sigma^\text{c}` are placed at the starting energies plus the
+diagonal of :math:`\Sigma^\text{reac}` (levels outside the GW window get
+the shift of the nearest window level of their side); :math:`W` and the
+energies the BSE screening uses are unchanged. This removes the artefact
+part of the damping; G0W0 still responds more strongly than evGW to the
+gap reduction (its :math:`G` and :math:`W` sit at the DFT gap), so for
+DMABN in acetonitrile the screened-minus-ground S1 offset is
+:math:`+0.06` eV without the option, :math:`+0.01` to :math:`+0.02` eV with
+it, and :math:`-0.04` to :math:`-0.05` eV with evGW, nearly independent of
+the basis (def2-SVP/TZVP). The option has no effect with evGW or QSGW and
+needs ``sigma_integrator`` ``ppm`` or ``exact``; the forces include the
+response of the shifted poles. ``false`` restores the earlier G0W0
+behaviour.
+
 
 Neutral excitations (BSE)
 *************************

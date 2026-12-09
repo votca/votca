@@ -55,7 +55,7 @@ class QMRegion : public Region {
 
   bool Converged() const override;
 
-  void Evaluate(std::vector<std::unique_ptr<Region> >& regions) override;
+  void Evaluate(std::vector<std::unique_ptr<Region>>& regions) override;
 
   void WriteToCpt(CheckpointWriter& w) const override;
 
@@ -108,7 +108,15 @@ class QMRegion : public Region {
    * coupling. Updates the region energy with the state energy found.
    */
   bool EnvironmentScreeningEnabled() const { return screening_; }
-  void EvaluateScreenedGWBSE(std::vector<std::unique_ptr<Region> >& regions);
+
+  /// qmregion.compute_forces: forces on the QM atoms of the converged
+  /// iterative QM/MM state (ground state from the last DFT run, excited
+  /// states and QP levels from the analytic GW-BSE gradient), with the
+  /// environment at its converged (frozen) moments. Call after the
+  /// inter-region loop has converged.
+  bool ComputeForcesRequested() const { return compute_forces_; }
+  void ComputeForces(const std::vector<std::unique_ptr<Region>>& regions);
+  void EvaluateScreenedGWBSE(std::vector<std::unique_ptr<Region>>& regions);
   // After EvaluateScreenedGWBSE: adds <screened_site_energies> (h, e and
   // s or t, in eV, relative to the ground state) for -j read. No-op
   // otherwise.
@@ -117,7 +125,7 @@ class QMRegion : public Region {
   // a diagnosis, unless 1 + R is positive definite. Needs no ground state:
   // call it before the QM/MM loop. No-op without environment_screening.
   void CheckScreeningEnvironment(
-      const std::vector<std::unique_ptr<Region> >& regions) const;
+      const std::vector<std::unique_ptr<Region>>& regions) const;
 
  protected:
   void AppendResult(tools::Property& prop) const override;
@@ -134,7 +142,7 @@ class QMRegion : public Region {
   void AddNucleiFields(std::vector<PolarSegment>& segments,
                        const StaticSegment& seg) const;
   ScreeningEnvironment BuildScreeningEnvironment(
-      const std::vector<std::unique_ptr<Region> >& regions) const;
+      const std::vector<std::unique_ptr<Region>>& regions) const;
   std::string ScreeningAuxBasisName() const;
 
   Index size_ = 0;
@@ -163,6 +171,22 @@ class QMRegion : public Region {
 
   bool do_gwbse_ = false;
 
+  // compute_forces: forces (Hartree/Bohr) of the tracked state, written to
+  // the job output
+  bool compute_forces_ = false;
+  // qmregion.environment_polarization ground: the polar regions are
+  // converged against the ground-state density, the energy of an excited
+  // state is that of the ground-state QM/MM system plus the excitation
+  bool polarize_ground_ = false;
+  // geometry optimization: QM coordinates in the job frame (qmregion
+  // geometry), orbitals of the previous step as the first SCF guess
+  // (qmregion guess)
+  void ApplyGeometryFile(const std::string& filename);
+  void LoadGuessOrbitals(const std::string& filename);
+  void WriteFinalOrbitals() const;
+  bool guess_loaded_ = false;
+  Eigen::MatrixXd forces_;
+  QMState forces_state_;
   // relaxed_density: the environment is polarized by (and convergence is
   // measured with) the relaxed density of the tracked state instead of the
   // unrelaxed one; computed once per GW-BSE run (cache)
@@ -172,6 +196,11 @@ class QMRegion : public Region {
   mutable Eigen::MatrixXd relaxed_dmat_;
   mutable QMState relaxed_dmat_state_;
   mutable bool relaxed_dmat_valid_ = false;
+  // polarization_mixing: the density the polar regions see is
+  // (1 - beta) D_new + beta D_previous, which damps period-2 oscillations of
+  // the inter-region loop; the fixed point is unchanged
+  double polarization_mixing_ = 0.0;
+  Eigen::MatrixXd polarizing_dmat_;
   // density of state used by the loop: the relaxed one with relaxed_density
   // (BSE states and perturbative QP levels), else Orbitals::DensityMatrixFull
   Eigen::MatrixXd StateDensity(const QMState& state) const;
@@ -271,6 +300,9 @@ class QMRegion : public Region {
   // sum_A Z_A phi(R_A). The grid carries the potential the ELECTRONS
   // feel; the nuclei sit in the same potential and have no other way in.
   double ewald_nuclear_energy_ = 0.0;
+  // d/dR_A of it (natoms x 3), by central differences of the potential
+  // (only with compute_forces)
+  Eigen::MatrixXd ewald_nuclear_gradient_;
 };
 
 }  // namespace xtp

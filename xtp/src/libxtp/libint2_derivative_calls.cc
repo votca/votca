@@ -35,6 +35,7 @@
 
 // Local VOTCA includes
 #include "votca/xtp/aobasis.h"
+#include "votca/xtp/aogaussiansites.h"
 #include "votca/xtp/aomatrix.h"
 #include "votca/xtp/qmmolecule.h"
 #include "votca/xtp/riderivatives.h"
@@ -65,6 +66,8 @@
 #elif defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
+
+#include "gaussiansiteshells.h"
 
 // libint2 releases up to 2.9 (autotools-generated config.h) name the
 // per-category derivative orders INCLUDE_ONEBODY/_ERI2/_ERI3; newer CMake
@@ -966,6 +969,163 @@ Eigen::MatrixXd ContractThreeCenterDerivatives(const AOBasis&, const AOBasis&,
 }
 #endif  // LIBINT_INCLUDE_ERI3
 
+// Gradient of Tr(D V) for the Gaussian sources of AOGaussianSites::Potential
+// (charges, dipoles and quadrupoles as s, p and d primitives at the source
+// positions): the same three-centre Coulomb derivative integrals as
+// ContractThreeCenterDerivatives, with the sources as the auxiliary
+// functions; the derivative with respect to the auxiliary centre is the
+// gradient with respect to the source position.
+#if (LIBINT_INCLUDE_ERI3 >= 1) && !VOTCA_LIBINT_ERI3_DERIV_BROKEN
+Eigen::MatrixXd AOGaussianSites::Gradient(const AOBasis& basis,
+                                          const std::vector<Source>& sources,
+                                          const Eigen::MatrixXd& D,
+                                          Eigen::MatrixXd& site_gradient) {
+  const Index natoms = static_cast<Index>(basis.getFuncPerAtom().size());
+  const Index nsrc = static_cast<Index>(sources.size());
+  site_gradient = Eigen::MatrixXd::Zero(nsrc, 3);
+  for (const Source& src : sources) {
+    if (!(src.width > 0.0)) {
+      throw std::runtime_error(
+          "AOGaussianSites: Gaussian sites need a positive width");
+    }
+  }
+  CheckDerivativeTable(
+      BuildTableCovers(LIBINT2_PREFIXED_NAME(libint2_build_3eri1), Index(2),
+                       basis.getMaxL()),
+      "AOGaussianSites::Gradient", std::max(Index(2), basis.getMaxL()));
+  const Eigen::MatrixXd Dsym = 0.5 * (D + D.transpose());
+  std::vector<libint2::Shell> shells = basis.GenerateLibintBasis();
+  std::vector<Index> shell2bf = basis.getMapToBasisFunctions();
+  std::vector<Index> shell2atom;
+  shell2atom.reserve(shells.size());
+  for (Index s = 0; s < basis.getNumofShells(); ++s) {
+    shell2atom.push_back(basis.getShell(s).getAtomIndex());
+  }
+  const Index nthreads = OPENMP::getMaxThreads();
+  std::vector<Eigen::MatrixXd> partial(nthreads,
+                                       Eigen::MatrixXd::Zero(natoms, 3));
+  std::vector<libint2::Engine> engines(nthreads);
+  engines[0] = libint2::Engine(libint2::Operator::coulomb,
+                               int(std::max<Index>(basis.getMaxNprim(), 1)),
+                               int(std::max<Index>(basis.getMaxL(), 2)), 1);
+  engines[0].set(libint2::BraKet::xs_xx);
+  for (Index i = 1; i < nthreads; ++i) {
+    engines[i] = engines[0];
+  }
+
+  std::exception_ptr eptr = nullptr;
+#pragma omp parallel for schedule(dynamic)
+  for (Index k = 0; k < nsrc; ++k) {
+    try {
+      const Index thread = OPENMP::getThreadId();
+      libint2::Engine& engine = engines[thread];
+      Eigen::MatrixXd& acc = partial[thread];
+      const libint2::Engine::target_ptr_vec& buf = engine.results();
+      const Source& src = sources[std::size_t(k)];
+      const GaussianSiteShells sh(src.pos, src.width);
+      // (shell, weights of its components)
+      std::vector<std::pair<const libint2::Shell*, std::vector<double>>> parts;
+      if (src.charge != 0.0) {
+        parts.push_back({&sh.s, {src.charge * sh.s_factor}});
+      }
+      if (src.dipole.squaredNorm() > 0.0) {
+        parts.push_back(
+            {&sh.p,
+             {src.dipole(0) * sh.p_factor, src.dipole(1) * sh.p_factor,
+              src.dipole(2) * sh.p_factor}});
+      }
+      if (src.quadrupole.squaredNorm() > 0.0) {
+        const std::array<double, 6> w =
+            GaussianSiteShells::QuadrupoleWeights(src.quadrupole);
+        std::vector<double> wd(6);
+        for (std::size_t c = 0; c < 6; ++c) {
+          wd[c] = w[c] * sh.d_factor;
+        }
+        parts.push_back({&sh.d, wd});
+      }
+      Eigen::Vector3d gsite = Eigen::Vector3d::Zero();
+      for (const auto& part : parts) {
+        const libint2::Shell& aux = *part.first;
+        const std::vector<double>& wa = part.second;
+        for (Index row = 0; row < Index(shells.size()); ++row) {
+          const libint2::Shell& shell_row = shells[row];
+          const Index row_start = shell2bf[row];
+          for (Index col = 0; col <= row; ++col) {
+            const libint2::Shell& shell_col = shells[col];
+            const Index col_start = shell2bf[col];
+            engine.compute2<libint2::Operator::coulomb, libint2::BraKet::xs_xx,
+                            1>(aux, libint2::Shell::unit(), shell_col,
+                               shell_row);
+            if (buf[0] == nullptr) {
+              continue;
+            }
+            const double factor = (row == col) ? 1.0 : 2.0;
+            for (Index xyz = 0; xyz < 3; ++xyz) {
+              Eigen::TensorMap<
+                  Eigen::Tensor<const double, 3, Eigen::RowMajor> const>
+                  d_aux(buf[xyz], aux.size(), shell_col.size(),
+                        shell_row.size());
+              Eigen::TensorMap<
+                  Eigen::Tensor<const double, 3, Eigen::RowMajor> const>
+                  d_col(buf[3 + xyz], aux.size(), shell_col.size(),
+                        shell_row.size());
+              Eigen::TensorMap<
+                  Eigen::Tensor<const double, 3, Eigen::RowMajor> const>
+                  d_row(buf[6 + xyz], aux.size(), shell_col.size(),
+                        shell_row.size());
+              double s_aux = 0.0;
+              double s_col = 0.0;
+              double s_row = 0.0;
+              for (std::size_t a = 0; a < aux.size(); ++a) {
+                const double wgt = wa[a];
+                if (wgt == 0.0) {
+                  continue;
+                }
+                for (std::size_t c = 0; c < shell_col.size(); ++c) {
+                  for (std::size_t r = 0; r < shell_row.size(); ++r) {
+                    const double g =
+                        wgt * Dsym(row_start + Index(r), col_start + Index(c));
+                    s_aux += g * d_aux(a, c, r);
+                    s_col += g * d_col(a, c, r);
+                    s_row += g * d_row(a, c, r);
+                  }
+                }
+              }
+              gsite(xyz) += factor * s_aux;
+              acc(shell2atom[std::size_t(col)], xyz) += factor * s_col;
+              acc(shell2atom[std::size_t(row)], xyz) += factor * s_row;
+            }
+          }
+        }
+      }
+      site_gradient.row(k) = gsite.transpose();
+    } catch (...) {
+#pragma omp critical(gaussian_site_gradient_error)
+      {
+        if (!eptr) {
+          eptr = std::current_exception();
+        }
+      }
+    }
+  }
+  if (eptr) {
+    std::rethrow_exception(eptr);
+  }
+  Eigen::MatrixXd grad = Eigen::MatrixXd::Zero(natoms, 3);
+  for (const Eigen::MatrixXd& p : partial) {
+    grad += p;
+  }
+  return grad;
+}
+#else   // !(LIBINT_INCLUDE_ERI3)
+Eigen::MatrixXd AOGaussianSites::Gradient(const AOBasis&,
+                                          const std::vector<Source>&,
+                                          const Eigen::MatrixXd&,
+                                          Eigen::MatrixXd&) {
+  ThrowNoDerivativeSupport("AOGaussianSites::Gradient", "--enable-eri3=1");
+}
+#endif  // LIBINT_INCLUDE_ERI3
+
 // Three-centre integrals (mu,nu|P) (deriv_order = 0) for the RI gradients,
 // one Nao x Nao matrix per aux function, built with ComputeAO3cBlock. Kept
 // here so that libint2 is only used in this file and libint2_calls.cc. No
@@ -1216,7 +1376,89 @@ std::vector<AOMatrixDerivative> ComputeNuclearAttractionDerivatives(
   }
   return result;
 }
+
+// ===========================================================================
+// Field coupling of an electron density at points:
+//   t(k, x) = d/ds_x Tr(D V(s)) at s = points[k],
+// V(s) the nuclear-attraction-type matrix of a unit positive charge at s
+// (libint2::Operator::nuclear, sign as AOMultipole::FillPotential). A point
+// dipole p at s has the electron potential p . grad_s V(s), so
+// Tr(D V_dipole) = p . t: t is the coupling of the induced dipoles of a
+// polarizable environment to the density, exactly as the QM Hamiltonian
+// sees them, from the derivative buffers of the charge position (one pass
+// over the significant shell pairs per point).
+// ===========================================================================
+Eigen::MatrixXd DensityFieldAtPoints(
+    const AOBasis& aobasis, const Eigen::MatrixXd& D,
+    const std::vector<Eigen::Vector3d>& points) {
+  CheckDerivativeTable(
+      BuildTableCovers(LIBINT2_PREFIXED_NAME(libint2_build_elecpot1),
+                       aobasis.getMaxL(), aobasis.getMaxL()),
+      "DensityFieldAtPoints", aobasis.getMaxL());
+  const Index npoints = Index(points.size());
+  Eigen::MatrixXd t = Eigen::MatrixXd::Zero(npoints, 3);
+  if (npoints == 0) {
+    return t;
+  }
+  const Index nthreads = OPENMP::getMaxThreads();
+  const std::vector<libint2::Shell> shells = aobasis.GenerateLibintBasis();
+  const std::vector<Index> shell2bf = aobasis.getMapToBasisFunctions();
+  const std::vector<std::vector<Index>> pairs = aobasis.ComputeShellPairs();
+  std::vector<libint2::Engine> engines(static_cast<std::size_t>(nthreads));
+  for (Index i = 0; i < nthreads; ++i) {
+    engines[std::size_t(i)] =
+        libint2::Engine(libint2::Operator::nuclear, aobasis.getMaxNprim(),
+                        static_cast<int>(aobasis.getMaxL()), 1);
+  }
+  std::exception_ptr eptr = nullptr;
+#pragma omp parallel for schedule(dynamic)
+  for (Index k = 0; k < npoints; ++k) {
+    try {
+      libint2::Engine& engine = engines[std::size_t(OPENMP::getThreadId())];
+      std::vector<std::pair<double, std::array<double, 3>>> charge = {
+          {1.0,
+           {points[std::size_t(k)].x(), points[std::size_t(k)].y(),
+            points[std::size_t(k)].z()}}};
+      engine.set_params(charge);
+      const libint2::Engine::target_ptr_vec& buf = engine.results();
+      Eigen::Vector3d tk = Eigen::Vector3d::Zero();
+      for (Index s1 = 0; s1 < aobasis.getNumofShells(); ++s1) {
+        const Index bf1 = shell2bf[std::size_t(s1)];
+        const Index n1 = Index(shells[std::size_t(s1)].size());
+        for (Index s2 : pairs[std::size_t(s1)]) {
+          engine.compute(shells[std::size_t(s1)], shells[std::size_t(s2)]);
+          if (buf[6] == nullptr) {
+            continue;
+          }
+          const Index bf2 = shell2bf[std::size_t(s2)];
+          const Index n2 = Index(shells[std::size_t(s2)].size());
+          const double factor = (s1 == s2) ? 1.0 : 2.0;
+          for (Index x = 0; x < 3; ++x) {
+            Eigen::Map<const MatrixLibInt> b(buf[std::size_t(6 + x)], n1, n2);
+            tk(x) += factor * b.cwiseProduct(D.block(bf1, bf2, n1, n2)).sum();
+          }
+        }
+      }
+      t.row(k) = tk.transpose();
+    } catch (...) {
+#pragma omp critical
+      {
+        if (!eptr) {
+          eptr = std::current_exception();
+        }
+      }
+    }
+  }
+  if (eptr) {
+    std::rethrow_exception(eptr);
+  }
+  return t;
+}
 #else   // !(LIBINT_INCLUDE_ONEBODY)
+Eigen::MatrixXd DensityFieldAtPoints(const AOBasis&, const Eigen::MatrixXd&,
+                                     const std::vector<Eigen::Vector3d>&) {
+  ThrowNoDerivativeSupport("DensityFieldAtPoints", "--enable-1body=1");
+}
 std::vector<AOMatrixDerivative> ComputeNuclearAttractionDerivatives(
     const AOBasis&, const QMMolecule&) {
   ThrowNoDerivativeSupport("ComputeNuclearAttractionDerivatives",

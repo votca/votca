@@ -13,8 +13,8 @@
 			</regions>
 		</input>
 		<status>COMPLETE</status>
-		<host>vm:5627</host>
-		<time>16:30:39</time>
+		<host>vm:3297</host>
+		<time>20:19:26</time>
 		<output>
 			<regions>
 				<region Tot_charge="2.000000e+00" id="0" size="1" type="qmregion">
@@ -23,9 +23,9 @@
 					<Final_State>pqpa4</Final_State>
 				</region>
 				<region Tot_charge="-8.743006e-16" id="1" size="16" type="polarregion">
-					<E_static>0.030862</E_static>
+					<E_static>0.007644</E_static>
 					<E_polar>0.731693</E_polar>
-					<E_total>0.762555</E_total>
+					<E_total>0.739337</E_total>
 				</region>
 				<region Tot_charge="-6.536438e-15" id="3" size="118" type="staticregion"/>
 				<region Tot_charge="-2.040035e-15" id="2" size="37" type="polarregion">
@@ -34,11 +34,11 @@
 					<E_total>0.168423</E_total>
 				</region>
 			</regions>
-			<E_tot>-1060.857882</E_tot>
-			<Compute_Time>5</Compute_Time>
+			<E_tot>-1060.881099</E_tot>
+			<Compute_Time>6</Compute_Time>
 			<Total_Charge>2.000000</Total_Charge>
 			<Iterations>4</Iterations>
-			<E_ground>-1081.557529</E_ground>
+			<E_ground>-1081.580746</E_ground>
 			<screened_site_energies>
 				<qp>20.699647</qp>
 				<state>pqpa4</state>
@@ -59,8 +59,8 @@
 			</regions>
 		</input>
 		<status>COMPLETE</status>
-		<host>vm:5627</host>
-		<time>16:30:44</time>
+		<host>vm:3297</host>
+		<time>20:19:32</time>
 		<output>
 			<regions>
 				<region Tot_charge="0.000000e+00" id="0" size="1" type="qmregion">
@@ -69,9 +69,9 @@
 					<Final_State>pqpb4</Final_State>
 				</region>
 				<region Tot_charge="-8.743006e-16" id="1" size="16" type="polarregion">
-					<E_static>0.030862</E_static>
+					<E_static>0.007644</E_static>
 					<E_polar>0.731693</E_polar>
-					<E_total>0.762555</E_total>
+					<E_total>0.739337</E_total>
 				</region>
 				<region Tot_charge="-6.536438e-15" id="3" size="118" type="staticregion"/>
 				<region Tot_charge="-2.040035e-15" id="2" size="37" type="polarregion">
@@ -80,11 +80,11 @@
 					<E_total>0.168423</E_total>
 				</region>
 			</regions>
-			<E_tot>-1093.752255</E_tot>
+			<E_tot>-1093.775473</E_tot>
 			<Compute_Time>5</Compute_Time>
 			<Total_Charge>-0.000000</Total_Charge>
 			<Iterations>4</Iterations>
-			<E_ground>-1081.557529</E_ground>
+			<E_ground>-1081.580746</E_ground>
 			<screened_site_energies>
 				<qp>-12.194726</qp>
 				<state>pqpb4</state>

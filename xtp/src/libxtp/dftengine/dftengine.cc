@@ -394,6 +394,56 @@ std::vector<AOMatrixDerivative> ComputeNuclearAttractionDerivatives(
 // Pulay, RI-J, XC and, for hybrids, RI-K) from the converged density matrix,
 // stored as the force -dE/dR via Orbitals::setForces(). The individual terms
 // are tested in test_dftgradient.cc and test_xcgradient.cc.
+// External terms of the Hamiltonian the forces do not cover: the forces
+// would silently miss their derivatives, so they are skipped instead.
+bool DFTEngine::ExternalTermsCoveredByForces() const {
+  std::string missing;
+  if (has_ewaldgrid_ && ewald_nuclear_gradient_.size() == 0) {
+    missing =
+        "the Ewald background potential (its nuclear gradient was not "
+        "given)";
+  } else if (integrate_ext_density_) {
+    missing = "an external density";
+  } else if (ext_potential_matrix_.size() > 0) {
+    missing = "an external potential matrix";
+  }
+  if (missing.empty()) {
+    return true;
+  }
+  XTP_LOG(Log::error, *pLog_)
+      << TimeStamp() << " Skipping force calculation: the forces do not "
+      << "include the derivative of " << missing << std::flush;
+  return false;
+}
+
+// External sites (frozen moments), homogeneous field and Ewald background:
+// their part of the atomic gradient is added to grad, the forces on the
+// sites are stored in orb. Returns the net gradient of the field and Ewald
+// terms, a real net force on the molecule (the sites carry the opposite of
+// theirs), for the translational-invariance check.
+Eigen::Vector3d DFTEngine::AddExternalPotentialGradient(
+    Orbitals& orb, const Eigen::MatrixXd& Dmat, Eigen::MatrixXd& grad) const {
+  const bool sites = externalsites_ != nullptr && !externalsites_->empty();
+  if (!sites && !integrate_ext_field_ && !has_ewaldgrid_) {
+    return Eigen::Vector3d::Zero();
+  }
+  XTP_LOG(Log::error, *pLog_)
+      << TimeStamp() << "   Computing the external-potential gradient ("
+      << (sites ? externalsites_->size() : 0) << " sites at frozen moments"
+      << (integrate_ext_field_ ? ", homogeneous field" : "")
+      << (has_ewaldgrid_ ? ", Ewald background" : "") << ")" << std::flush;
+  const QMMolecule& mol = orb.QMAtoms();
+  Eigen::MatrixXd site_grad;
+  grad += ExternalSitesGradient(mol, Dmat, true, site_grad);
+  if (sites) {
+    orb.setSiteForces(-site_grad);
+  }
+  const Eigen::MatrixXd background =
+      ExternalFieldGradient(mol, Dmat, true) + EwaldGradient(mol, Dmat, true);
+  grad += background;
+  return background.colwise().sum().transpose();
+}
+
 void DFTEngine::ComputeAndStoreForces(
     Orbitals& orb, const Eigen::MatrixXd& Dmat,
     const Vxc_Potential<Vxc_Grid>& vxcpotential) const {
@@ -427,6 +477,10 @@ void DFTEngine::ComputeAndStoreForces(
         << "') was used for this SCF, but analytic nuclear forces do "
            "not include the ECP term d(V_ECP)/dR."
         << std::flush;
+    return;
+  }
+
+  if (!ExternalTermsCoveredByForces()) {
     return;
   }
 
@@ -513,9 +567,16 @@ void DFTEngine::ComputeAndStoreForces(
         << TimeStamp() << "   RI-K gradient done" << std::flush;
   }
 
+  const Eigen::Vector3d net_background =
+      AddExternalPotentialGradient(orb, Dmat, grad);
+
   // Translational invariance: the total gradient must sum to zero over
-  // atoms. Only logged, not thrown.
-  Eigen::Vector3d sum = grad.colwise().sum();
+  // atoms (and external sites), apart from the net force of a field or the
+  // Ewald background. Only logged, not thrown.
+  Eigen::Vector3d sum = grad.colwise().sum().transpose() - net_background;
+  if (orb.hasSiteForces()) {
+    sum -= orb.getSiteForces().colwise().sum();
+  }
   if (sum.cwiseAbs().maxCoeff() > 1e-4) {
     XTP_LOG(Log::error, *pLog_)
         << TimeStamp()
@@ -660,6 +721,10 @@ void DFTEngine::ComputeAndStoreForcesUKS(
     return;
   }
 
+  if (!ExternalTermsCoveredByForces()) {
+    return;
+  }
+
   Eigen::MatrixXd grad =
       ComputeNonXCGradientUKS(orb.QMAtoms(), Dspin, MOs_alpha, MOs_beta);
 
@@ -668,8 +733,14 @@ void DFTEngine::ComputeAndStoreForcesUKS(
   grad += vxcpotential.GridWeightGradientUKS(Dspin.alpha, Dspin.beta,
                                              orb.QMAtoms());
 
+  const Eigen::Vector3d net_background =
+      AddExternalPotentialGradient(orb, Dspin.alpha + Dspin.beta, grad);
+
   // Translational invariance check, logged only (as for RKS).
-  Eigen::Vector3d sum = grad.colwise().sum();
+  Eigen::Vector3d sum = grad.colwise().sum().transpose() - net_background;
+  if (orb.hasSiteForces()) {
+    sum -= orb.getSiteForces().colwise().sum();
+  }
   if (sum.cwiseAbs().maxCoeff() > 1e-4) {
     XTP_LOG(Log::error, *pLog_)
         << TimeStamp()
@@ -1802,48 +1873,18 @@ Mat_p_Energy DFTEngine::SetupH0(const QMMolecule& mol) const {
         << TimeStamp() << " Integrating external electric field with F[Hrt]="
         << extfield_.transpose() << std::flush;
     H0 += IntegrateExternalField(mol);
+    const double e_nuc_field = ExternalFieldNuclearEnergy(mol);
+    XTP_LOG(Log::error, *pLog_)
+        << TimeStamp() << " Nuclei-external field energy "
+        << std::setprecision(9) << e_nuc_field << std::flush;
+    E0 += e_nuc_field;
   }
 
   if (has_ewaldgrid_) {
     XTP_LOG(Log::error, *pLog_)
         << TimeStamp() << " Integrating external Ewald Potential" << std::flush;
     auto t = timings_.Measure("setup: Ewald potential on grid");
-    Vxc_Grid ewaldgrid;
-    ewaldgrid.GridSetup(grid_name_, mol, dftbasis_);
-
-    // The rebuild is required: external_ewaldgrid_ was built in QMRegion
-    // against a local AOBasis, and a Vxc_Grid holds raw `const AOShell*`
-    // into that basis, which now dangle. Only its coordinates and potential
-    // values may be read (see QMRegion::ewaldgrid_).
-    //
-    // The grids agree only if both used the same grid name, molecule and
-    // basis; checked, since a mismatch would silently give a wrong H0.
-    if (ewaldgrid.getBoxesSize() != external_ewaldgrid_.getBoxesSize()) {
-      throw std::runtime_error(
-          "DFTEngine: the external Ewald potential grid has " +
-          std::to_string(external_ewaldgrid_.getBoxesSize()) +
-          " boxes but this molecule's own grid has " +
-          std::to_string(ewaldgrid.getBoxesSize()) +
-          ". The potential was evaluated on a different grid than the one "
-          "being integrated over.");
-    }
-    // make sure the Potential values are copied from the external ewald grid to
-    // this one
-    for (Index i = 0; i < ewaldgrid.getBoxesSize(); ++i) {
-      GridBox& box = ewaldgrid[i];
-      const std::vector<double>& source =
-          external_ewaldgrid_[i].getPotentialValues();
-      if (Index(source.size()) != box.size()) {
-        throw std::runtime_error("DFTEngine: box " + std::to_string(i) +
-                                 " of the external Ewald "
-                                 "potential grid holds " +
-                                 std::to_string(source.size()) +
-                                 " values for " + std::to_string(box.size()) +
-                                 " grid points.");
-      }
-      std::vector<double>& values = box.getPotentialValues();
-      values = source;
-    }
+    Vxc_Grid ewaldgrid = EwaldGridWithPotential(mol);
     // The AO matrix depends on the basis, the grid and the potential values;
     // reuse it from the previous run if all three are the same.
     std::string ewald_key;
@@ -2921,7 +2962,9 @@ std::vector<Eigen::MatrixXd> DFTEngine::CoupledResponse(
 
 std::vector<Eigen::MatrixXd> DFTEngine::StaticResponse(
     const Orbitals& orb, const std::vector<Eigen::MatrixXd>& perturbations,
-    double tolerance, Index max_iterations) {
+    double tolerance, Index max_iterations,
+    const std::function<Eigen::MatrixXd(const Eigen::MatrixXd&)>&
+        extra_kernel) {
   timings_.Reset();
   Orbitals work = orb;
   Prepare(work);
@@ -2981,6 +3024,9 @@ std::vector<Eigen::MatrixXd> DFTEngine::StaticResponse(
         CoupledResponse(vxc, P0, C_occ, C_virt, U, &fxc_kernel);
     for (std::size_t k = 0; k < U.size(); ++k) {
       result[k] += diag.cwiseProduct(U[k]);
+      if (extra_kernel) {
+        result[k] += C_virt.transpose() * extra_kernel(density(U[k])) * C_occ;
+      }
     }
     return result;
   };
@@ -3413,6 +3459,44 @@ const PolarSite* AsChargeResponseSite(const StaticSite& site) {
 }
 }  // namespace
 
+namespace {
+// Interaction energy of a nucleus (point charge Z at pos) with an external
+// site, as the electrons see the site (IntegrateExternalMultipoles).
+double NucleusSiteEnergy(const eeInteractor& interactor,
+                         const StaticSite& nucleus, const StaticSite* site) {
+  double E_ext = 0.0;
+  // The nuclei must see the permanent multipoles plus the induced
+  // dipole, as the electrons do (AOMultipole::FillBlock uses the virtual
+  // getDipole(), which includes the induced dipole of a PolarSite).
+  // eeInteractor::CalcStaticEnergy_site reads the non-virtual Q(), i.e.
+  // permanent moments only, so the induced dipole is added here. Since
+  // the electronic and nuclear terms nearly cancel for a neutral QM
+  // region, omitting it gives large errors. VSiteA itself is correct:
+  // the induction solver treats permanent and induced moments
+  // separately, and changing it would double-count induced dipoles.
+  Vector9d Q = site->Q();
+  if (const PolarSite* p = AsChargeResponseSite(*site)) {
+    // induced charge and dipole of a charge-response site: Gaussians,
+    // as the electrons see them (IntegrateExternalMultipoles)
+    const Eigen::Vector3d r = nucleus.getPos() - p->getPos();
+    const GaussianKernel k(r.norm(), p->CRWidth());
+    E_ext += nucleus.getCharge() *
+             (p->Induced_Charge() * k.B0 + k.B1 * p->getInducedDipole().dot(r));
+  } else {
+    Q.segment<3>(1) += site->getInducedDipole();  // zero for a StaticSite
+  }
+  Index rank = site->getRank();
+  if (rank < 1 && Q.segment<3>(1).norm() > 1e-12) {
+    rank = 1;  // same promotion, same threshold, as AOMultipole
+  }
+  StaticSite effective(site->getId(), site->getElement(), site->getPos());
+  effective.setMultipole(Q, rank);
+
+  E_ext += interactor.CalcStaticEnergy_site(effective, nucleus);
+  return E_ext;
+}
+}  // namespace
+
 double DFTEngine::ExternalRepulsion(
     const QMMolecule& mol,
     const std::vector<std::unique_ptr<StaticSite>>& multipoles) const {
@@ -3433,37 +3517,143 @@ double DFTEngine::ExternalRepulsion(
                                     << std::flush;
         continue;
       }
-      // The nuclei must see the permanent multipoles plus the induced
-      // dipole, as the electrons do (AOMultipole::FillBlock uses the virtual
-      // getDipole(), which includes the induced dipole of a PolarSite).
-      // eeInteractor::CalcStaticEnergy_site reads the non-virtual Q(), i.e.
-      // permanent moments only, so the induced dipole is added here. Since
-      // the electronic and nuclear terms nearly cancel for a neutral QM
-      // region, omitting it gives large errors. VSiteA itself is correct:
-      // the induction solver treats permanent and induced moments
-      // separately, and changing it would double-count induced dipoles.
-      Vector9d Q = site->Q();
-      if (const PolarSite* p = AsChargeResponseSite(*site)) {
-        // induced charge and dipole of a charge-response site: Gaussians,
-        // as the electrons see them (IntegrateExternalMultipoles)
-        const Eigen::Vector3d r = nucleus.getPos() - p->getPos();
-        const GaussianKernel k(r.norm(), p->CRWidth());
-        E_ext += nucleus.getCharge() * (p->Induced_Charge() * k.B0 +
-                                        k.B1 * p->getInducedDipole().dot(r));
-      } else {
-        Q.segment<3>(1) += site->getInducedDipole();  // zero for a StaticSite
-      }
-      Index rank = site->getRank();
-      if (rank < 1 && Q.segment<3>(1).norm() > 1e-12) {
-        rank = 1;  // same promotion, same threshold, as AOMultipole
-      }
-      StaticSite effective(site->getId(), site->getElement(), site->getPos());
-      effective.setMultipole(Q, rank);
-
-      E_ext += interactor.CalcStaticEnergy_site(effective, nucleus);
+      E_ext += NucleusSiteEnergy(interactor, nucleus, site.get());
     }
   }
   return E_ext;
+}
+
+Eigen::MatrixXd DFTEngine::ExternalSitesGradient(
+    const QMMolecule& mol, const Eigen::MatrixXd& D, bool nuclei,
+    Eigen::MatrixXd& site_gradient) const {
+  if (externalsites_ == nullptr || externalsites_->empty()) {
+    site_gradient.resize(0, 3);
+    return Eigen::MatrixXd::Zero(mol.size(), 3);
+  }
+  return SitesGradient(mol, D, nuclei, *externalsites_, site_gradient);
+}
+
+Eigen::MatrixXd DFTEngine::SitesGradient(
+    const QMMolecule& mol, const Eigen::MatrixXd& D, bool nuclei,
+    const std::vector<std::unique_ptr<StaticSite>>& sites,
+    Eigen::MatrixXd& site_gradient) const {
+  const Index natoms = mol.size();
+  Eigen::MatrixXd grad = Eigen::MatrixXd::Zero(natoms, 3);
+  const Index nsites = Index(sites.size());
+  site_gradient = Eigen::MatrixXd::Zero(nsites, 3);
+
+  // electrons: E = Tr(D V), V = -(potential of the point multipoles) -
+  // (potential of the Gaussian induced moments of charge-response sites)
+  std::vector<AOGaussianSites::Source> points;
+  std::vector<Index> point_site;
+  std::vector<AOGaussianSites::Source> gaussians;
+  std::vector<Index> gaussian_site;
+  for (Index k = 0; k < nsites; ++k) {
+    const StaticSite& site = *sites[std::size_t(k)];
+    const Vector9d& Q = site.Q();
+    const PolarSite* cr = AsChargeResponseSite(site);
+    // permanent moments, plus the induced dipole of a point polar site
+    // (getDipole() is virtual and includes it)
+    const Eigen::Vector3d dipole =
+        (cr != nullptr) ? Eigen::Vector3d(Q.segment<3>(1)) : site.getDipole();
+    points.push_back(
+        {site.getPos(), 0.0, Q(0), dipole, site.CalculateCartesianMultipole()});
+    point_site.push_back(k);
+    if (cr != nullptr) {
+      gaussians.push_back({cr->getPos(), cr->CRWidth(), cr->Induced_Charge(),
+                           cr->getInducedDipole()});
+      gaussian_site.push_back(k);
+    }
+  }
+  Eigen::MatrixXd point_site_grad;
+  grad -= AOGaussianSites::PointGradient(dftbasis_, points, D, point_site_grad);
+  for (std::size_t i = 0; i < point_site.size(); ++i) {
+    site_gradient.row(point_site[i]) -= point_site_grad.row(Index(i));
+  }
+  if (!gaussians.empty()) {
+    Eigen::MatrixXd gauss_site_grad;
+    grad -= AOGaussianSites::Gradient(dftbasis_, gaussians, D, gauss_site_grad);
+    for (std::size_t i = 0; i < gaussian_site.size(); ++i) {
+      site_gradient.row(gaussian_site[i]) -= gauss_site_grad.row(Index(i));
+    }
+  }
+
+  // nuclei: central differences of each nucleus-site pair energy (a function
+  // of their distance vector only, so the site gets minus the nucleus'
+  // derivative); h = 1e-5 bohr gives about 1e-10 relative accuracy
+  if (nuclei) {
+    const eeInteractor interactor;
+    const double h = 1e-5;
+#pragma omp parallel for schedule(dynamic)
+    for (Index a = 0; a < natoms; ++a) {
+      const QMAtom& atom = mol[a];
+      Eigen::Vector3d ga = Eigen::Vector3d::Zero();
+      for (Index k = 0; k < nsites; ++k) {
+        const StaticSite* site = sites[std::size_t(k)].get();
+        if ((site->getPos() - atom.getPos()).norm() < 1e-7) {
+          continue;  // ignored in the energy as well (ExternalRepulsion)
+        }
+        Eigen::Vector3d gk;
+        for (Index x = 0; x < 3; ++x) {
+          Eigen::Vector3d shift = Eigen::Vector3d::Zero();
+          shift(x) = h;
+          StaticSite plus(atom, double(atom.getNuccharge()));
+          plus.setPos(atom.getPos() + shift);
+          StaticSite minus(atom, double(atom.getNuccharge()));
+          minus.setPos(atom.getPos() - shift);
+          gk(x) = (NucleusSiteEnergy(interactor, plus, site) -
+                   NucleusSiteEnergy(interactor, minus, site)) /
+                  (2.0 * h);
+        }
+        ga += gk;
+#pragma omp critical(external_sites_gradient)
+        {
+          site_gradient.row(k) -= gk.transpose();
+        }
+      }
+      grad.row(a) += ga.transpose();
+    }
+  }
+  return grad;
+}
+
+Vxc_Grid DFTEngine::EwaldGridWithPotential(const QMMolecule& mol) const {
+  Vxc_Grid ewaldgrid;
+  ewaldgrid.GridSetup(grid_name_, mol, dftbasis_);
+
+  // The rebuild is required: external_ewaldgrid_ was built in QMRegion
+  // against a local AOBasis, and a Vxc_Grid holds raw `const AOShell*`
+  // into that basis, which now dangle. Only its coordinates and potential
+  // values may be read (see QMRegion::ewaldgrid_).
+  //
+  // The grids agree only if both used the same grid name, molecule and
+  // basis; checked, since a mismatch would silently give a wrong H0.
+  if (ewaldgrid.getBoxesSize() != external_ewaldgrid_.getBoxesSize()) {
+    throw std::runtime_error(
+        "DFTEngine: the external Ewald potential grid has " +
+        std::to_string(external_ewaldgrid_.getBoxesSize()) +
+        " boxes but this molecule's own grid has " +
+        std::to_string(ewaldgrid.getBoxesSize()) +
+        ". The potential was evaluated on a different grid than the one "
+        "being integrated over.");
+  }
+  // make sure the Potential values are copied from the external ewald grid to
+  // this one
+  for (Index i = 0; i < ewaldgrid.getBoxesSize(); ++i) {
+    GridBox& box = ewaldgrid[i];
+    const std::vector<double>& source =
+        external_ewaldgrid_[i].getPotentialValues();
+    if (Index(source.size()) != box.size()) {
+      throw std::runtime_error("DFTEngine: box " + std::to_string(i) +
+                               " of the external Ewald "
+                               "potential grid holds " +
+                               std::to_string(source.size()) + " values for " +
+                               std::to_string(box.size()) + " grid points.");
+    }
+    std::vector<double>& values = box.getPotentialValues();
+    values = source;
+  }
+  return ewaldgrid;
 }
 
 Eigen::MatrixXd DFTEngine::IntegrateExternalField(const QMMolecule& mol) const {
@@ -3477,6 +3667,104 @@ Eigen::MatrixXd DFTEngine::IntegrateExternalField(const QMMolecule& mol) const {
     result -= dipole.Matrix()[i] * extfield_[i];
   }
   return result;
+}
+
+void DFTEngine::setEnvironmentResponse(
+    const std::vector<PolarSegment>& segments, double exp_damp) {
+  env_segments_ = segments;
+  env_exp_damp_ = exp_damp;
+}
+
+double DFTEngine::ExternalFieldNuclearEnergy(const QMMolecule& mol) const {
+  // The electrons get -F.(r - R_com) (IntegrateExternalField), i.e. they
+  // sit in the potential phi(r) = F.(r - R_com); the nuclei in the same one.
+  const Eigen::Vector3d com = mol.getPos();
+  double e = 0.0;
+  for (const QMAtom& atom : mol) {
+    e += double(atom.getNuccharge()) * extfield_.dot(atom.getPos() - com);
+  }
+  return e;
+}
+
+// E = -int rho phi + sum_B Z_B phi(R_B), phi(r) = F.(r - c), c = R_com the
+// centre of mass, which moves with every atom: dc/dR_A = m_A/M.
+//   electrons, basis term:  -int (d rho/dR_A)|_D phi   (on the grid; phi is
+//                           linear, the quadrature is accurate)
+//   electrons, centre term: +N_el F m_A/M, N_el = Tr(D S)
+//   nuclei:                 Z_A F - Z_tot F m_A/M
+// For a neutral molecule the centre terms cancel and the nuclei feel Z_A F.
+Eigen::MatrixXd DFTEngine::ExternalFieldGradient(const QMMolecule& mol,
+                                                 const Eigen::MatrixXd& D,
+                                                 bool nuclei) const {
+  const Index natoms = mol.size();
+  Eigen::MatrixXd grad = Eigen::MatrixXd::Zero(natoms, 3);
+  if (!integrate_ext_field_) {
+    return grad;
+  }
+  const Eigen::Vector3d com = mol.getPos();
+  Vxc_Grid grid;
+  grid.GridSetup(grid_name_, mol, dftbasis_);
+  for (Index i = 0; i < grid.getBoxesSize(); ++i) {
+    GridBox& box = grid[i];
+    std::vector<double>& values = box.getPotentialValues();
+    values.resize(std::size_t(box.size()));
+    const std::vector<Eigen::Vector3d>& points = box.getGridPoints();
+    for (Index p = 0; p < box.size(); ++p) {
+      values[std::size_t(p)] = extfield_.dot(points[std::size_t(p)] - com);
+    }
+  }
+  grad += Ewald_Potential<Vxc_Grid>(grid).Gradient(D, natoms);
+
+  AOOverlap overlap;
+  overlap.Fill(dftbasis_);
+  double charge = -D.cwiseProduct(overlap.Matrix()).sum();
+  if (nuclei) {
+    for (Index a = 0; a < natoms; ++a) {
+      const double z = double(mol[a].getNuccharge());
+      grad.row(a) += z * extfield_.transpose();
+      charge += z;
+    }
+  }
+  tools::Elements elements;
+  double mass = 0.0;
+  for (const QMAtom& atom : mol) {
+    mass += elements.getMass(atom.getElement());
+  }
+  for (Index a = 0; a < natoms; ++a) {
+    grad.row(a) -=
+        charge * elements.getMass(mol[a].getElement()) / mass * extfield_;
+  }
+  return grad;
+}
+
+Eigen::MatrixXd DFTEngine::EwaldGradient(const QMMolecule& mol,
+                                         const Eigen::MatrixXd& D,
+                                         bool nuclei) const {
+  const Index natoms = mol.size();
+  Eigen::MatrixXd grad = Eigen::MatrixXd::Zero(natoms, 3);
+  if (!has_ewaldgrid_) {
+    return grad;
+  }
+  const Vxc_Grid grid = EwaldGridWithPotential(mol);
+  grad += Ewald_Potential<Vxc_Grid>(grid).Gradient(D, natoms);
+  if (nuclei) {
+    if (ewald_nuclear_gradient_.rows() != natoms) {
+      throw std::runtime_error(
+          "DFTEngine::EwaldGradient: no nuclear gradient of the Ewald "
+          "potential was given (setEwaldNuclearGradient)");
+    }
+    grad += ewald_nuclear_gradient_;
+  }
+  return grad;
+}
+
+Eigen::MatrixXd DFTEngine::ExternalPotentialGradient(
+    const QMMolecule& mol, const Eigen::MatrixXd& D, bool nuclei,
+    Eigen::MatrixXd& site_gradient) const {
+  Eigen::MatrixXd grad = ExternalSitesGradient(mol, D, nuclei, site_gradient);
+  grad += ExternalFieldGradient(mol, D, nuclei);
+  grad += EwaldGradient(mol, D, nuclei);
+  return grad;
 }
 
 Mat_p_Energy DFTEngine::IntegrateExternalMultipoles(

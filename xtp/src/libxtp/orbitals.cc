@@ -1451,6 +1451,12 @@ void Orbitals::WriteToCpt(CheckpointWriter& w) const {
     w(qp_gradients_, "qp_gradients");
     w(qp_gradient_levels_, "qp_gradient_levels");
   }
+  if (hasSiteForces()) {
+    w(site_forces_, "site_forces");
+  }
+  if (hasExcitedStateSiteForces()) {
+    w(excited_site_forces_, "excited_state_site_forces");
+  }
   if (hasQPGradientsBeta()) {
     w(qp_gradients_beta_, "qp_gradients_beta");
     w(qp_gradient_levels_beta_, "qp_gradient_levels_beta");
@@ -1575,6 +1581,8 @@ void Orbitals::ReadFromCpt(CheckpointReader& r) {
   r_optional(excited_forces_state_, "excited_state_forces_state");
   r_optional(qp_gradients_, "qp_gradients");
   r_optional(qp_gradient_levels_, "qp_gradient_levels");
+  r_optional(site_forces_, "site_forces");
+  r_optional(excited_site_forces_, "excited_state_site_forces");
   r_optional(qp_gradients_beta_, "qp_gradients_beta");
   r_optional(qp_gradient_levels_beta_, "qp_gradient_levels_beta");
   r_optional(relaxed_density_, "relaxed_density");

@@ -75,6 +75,12 @@ class QMPackage {
     WriteChargeOption();
   }
 
+  /// the external sites given to the package (AddRegion), e.g. for gradient
+  /// terms computed outside the package
+  const std::vector<std::unique_ptr<StaticSite> >& getExternalSites() const {
+    return externalsites_;
+  }
+
   void setRunDir(const std::string& run_dir) { run_dir_ = run_dir; }
 
   void setInputFileName(const std::string& input_file_name) {
@@ -118,6 +124,11 @@ class QMPackage {
   void setEwaldNuclearEnergy(double energy) {
     ewald_nuclear_energy_ = energy;
     has_ewald_nuclear_energy_ = true;
+  }
+
+  // d/dR_A of sum_B Z_B phi(R_B) (natoms x 3), for the forces
+  void setEwaldNuclearGradient(const Eigen::MatrixXd& gradient) {
+    ewald_nuclear_gradient_ = gradient;
   }
 
   // Start the SCF from the orbitals handed to WriteInputFile instead of the
@@ -182,6 +193,7 @@ class QMPackage {
   bool has_ewaldgrid_ = false;
   double ewald_nuclear_energy_ = 0.0;
   bool has_ewald_nuclear_energy_ = false;
+  Eigen::MatrixXd ewald_nuclear_gradient_;
   bool warm_start_ = false;
 };
 

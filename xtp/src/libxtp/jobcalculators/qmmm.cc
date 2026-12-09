@@ -145,7 +145,20 @@ Job::JobResult QMMM::EvalJob(const Topology& top, Job& job, QMThread& Thread) {
           << TimeStamp() << " Evaluating " << region->identify() << " "
           << region->getId() << std::flush;
       region->Reset();
-      region->Evaluate(jobtop.Regions());
+      // an exception here (e.g. a failed consistency check of the relaxed
+      // state density) would otherwise leave the job thread and terminate
+      // xtp_parallel; report it as a failed job instead
+      try {
+        region->Evaluate(jobtop.Regions());
+      } catch (std::exception& e) {
+        XTP_LOG(Log::error, pLog)
+            << TimeStamp() << " " << region->identify() << " "
+            << region->getId() << " failed: " << e.what() << std::flush;
+        jres.setStatus(Job::JobStatus::FAILED);
+        jres.setError(region->identify() + " " +
+                      std::to_string(region->getId()) + " failed: " + e.what());
+        return jres;
+      }
       if (!region->Successful()) {
         jres.setStatus(Job::JobStatus::FAILED);
         jres.setError(region->ErrorMsg());
@@ -233,6 +246,22 @@ Job::JobResult QMMM::EvalJob(const Topology& top, Job& job, QMThread& Thread) {
             << TimeStamp()
             << " Could not write checkpoint file due to exception: " << e.what()
             << std::flush;
+      }
+    }
+  }
+
+  // qmregion.compute_forces: forces of the converged state on the QM atoms
+  if (jres.getStatus() == Job::JobStatus::COMPLETE) {
+    QMRegion* qmregion = dynamic_cast<QMRegion*>(jobtop.Regions()[0].get());
+    if (qmregion != nullptr && qmregion->ComputeForcesRequested()) {
+      try {
+        qmregion->ComputeForces(jobtop.Regions());
+      } catch (std::exception& e) {
+        XTP_LOG(Log::error, pLog)
+            << TimeStamp() << " Forces failed: " << e.what() << std::flush;
+        jres.setStatus(Job::JobStatus::FAILED);
+        jres.setError(std::string("Forces failed: ") + e.what());
+        return jres;
       }
     }
   }
