@@ -25,6 +25,8 @@ Bibliography
 
 .. [Brent:1973] Brent, Algorithms for Minimization without Derivatives, Prentice-Hall (1973)
 
+.. [Breuer:2002] Breuer and Petruccione, The Theory of Open Quantum Systems, Oxford University Press (2002)
+
 .. [Caylak:2021] Çaylak and Baumeier, J. Chem. Theory Comput. 17, 879 (2021)
 
 .. [Chen:2025a] Chen, van der Hoorn, and Baumeier, Multiscale Model. Simul. 23, 1439 (2025)
@@ -33,11 +35,15 @@ Bibliography
 
 .. [Chirlian:1987] Chirlian, Francl, J. Comput. Chem. 8, 894 (1987)
 
+.. [Davies:1974] Davies, Commun. Math. Phys. 39, 91 (1974)
+
 .. [DAvino:2014] D'Avino, Muccioli, Zannoni, Beljonne, and Soos, J. Chem. Theory Comput. 10, 4959 (2014)
 
 .. [DeLeeuw:1980] de Leeuw, Perram, and Smith, Proc. R. Soc. Lond. A 373, 27 (1980)
 
 .. [Duchemin:2018] Duchemin, Guido, Jacquemin, and Blase, Chem. Sci. 9, 4430 (2018)
+
+.. [Fratini:2016] Fratini, Mayou, and Ciuchi, Adv. Funct. Mater. 26, 2292 (2016)
 
 .. [Furche:2002] Furche and Ahlrichs, J. Chem. Phys. 117, 7433 (2002)
 
@@ -46,6 +52,8 @@ Bibliography
 .. [Gillespie:1977] Gillespie, J. Phys. Chem. 81, 2340 (1977)
 
 .. [Godby:1989] Godby and Needs, Phys. Rev. Lett. 62, 1169 (1989)
+
+.. [Haken:1973] Haken and Strobl, Z. Phys. 262, 135 (1973)
 
 .. [Hedin:1965] Hedin, Phys. Rev. 139, A796 (1965)
 
@@ -61,6 +69,8 @@ Bibliography
 
 .. [Kordt:2014] Kordt, Stenzel, Baumeier, Schmidt, and Andrienko, J. Chem. Theory Comput. 10, 2508 (2014)
 
+.. [Kubo:1954] Kubo, J. Phys. Soc. Jpn. 9, 935 (1954)
+
 .. [Lewis:1979] Lewis and Shedler, Nav. Res. Logist. Q. 26, 403 (1979)
 
 .. [Li:2016] Li, D'Avino, Duchemin, Beljonne, and Blase, J. Phys. Chem. Lett. 7, 2814 (2016)
@@ -69,11 +79,15 @@ Bibliography
 
 .. [Loos:2019] Loos and Jacquemin, J. Chem. Theory Comput. 15, 2481 (2019)
 
+.. [Lowdin:1950] Löwdin, J. Chem. Phys. 18, 365 (1950)
+
 .. [Manby:2012] Manby, Stella, Goodpaster, and Miller, J. Chem. Theory Comput. 8, 2564 (2012)
 
 .. [Marcus:1993] Marcus, Rev. Mod. Phys. 65, 599 (1993)
 
 .. [Marie:2023] Marie and Loos, J. Chem. Theory Comput. 19, 3943 (2023)
+
+.. [May:2011] May and Kühn, Charge and Energy Transfer Dynamics in Molecular Systems, 3rd ed., Wiley-VCH (2011)
 
 .. [Morita:1997] Morita and Kato, J. Am. Chem. Soc. 119, 4021 (1997)
 
@@ -92,6 +106,8 @@ Bibliography
 .. [Pulay:1980] Pulay, Chem. Phys. Lett. 73, 393 (1980)
 
 .. [Ramo:1939] Ramo, Proc. IRE 27, 584 (1939)
+
+.. [Redfield:1957] Redfield, IBM J. Res. Dev. 1, 19 (1957)
 
 .. [Reed:1985] Reed, Weinstock, and Weinhold, J. Chem. Phys. 83, 735 (1985)
 
@@ -119,11 +135,15 @@ Bibliography
 
 .. [Trefethen:2013] Trefethen, Approximation Theory and Approximation Practice, SIAM (2013)
 
+.. [Troisi:2006] Troisi and Orlandi, Phys. Rev. Lett. 96, 086601 (2006)
+
 .. [Tsiper:2001] Tsiper and Soos, Phys. Rev. B 64, 195124 (2001)
 
 .. [vanSchilfgaarde:2006] van Schilfgaarde, Kotani, and Faleev, Phys. Rev. Lett. 96, 226402 (2006)
 
 .. [vanSetten:2015] van Setten, Caruso, Sharifzadeh, Ren, Scheffler, Liu, Lischner, Lin, Deslippe, Louie, Yang, Weigend, Neaton, Evers, and Rinke, J. Chem. Theory Comput. 11, 5665 (2015)
+
+.. [VanVleck:1929] Van Vleck, Phys. Rev. 33, 467 (1929)
 
 .. [Veril:2018] Véril, Romaniello, Berger, and Loos, J. Chem. Theory Comput. 14, 5220 (2018)
 

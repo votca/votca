@@ -22,6 +22,8 @@ software and manual versions match.
    transfer_theory
    transport_theory
    transport_simulations
+   tight_binding_theory
+   tight_binding
    ewald_embedding
    polarizable_environment
    embedded_gwbse

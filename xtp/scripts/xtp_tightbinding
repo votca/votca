@@ -3365,9 +3365,38 @@ def write_hdf5(filepath: str,
 # =============================================================================
 
 def main():
-    parser = argparse.ArgumentParser(description="VOTCA TB Hamiltonian assembler")
-    parser.add_argument("--input", default="/mnt/user-data/uploads/iqm_out.xml",
-                        help="Path to VOTCA jobs XML file")
+    version = '@PROJECT_VERSION@ #VOTCA_GIT_ID#'
+    header = f"""
+==================================================
+========   VOTCA (http://www.votca.org)   ========
+==================================================
+
+THE VOTCA::XTP tight-binding Hamiltonians and quantum dynamics
+
+please read and cite: @PROJECT_CITATION@
+and submit bugs to @PROJECT_CONTACT@
+xtp_tightbinding, version {version}
+
+"""
+
+    class XtpHelpFormatter(argparse.HelpFormatter):
+        def _format_usage(self, usage, actions, groups, prefix):
+            return header
+
+    parser = argparse.ArgumentParser(
+        prog='xtp_tightbinding', formatter_class=XtpHelpFormatter,
+        description="Tight-binding Hamiltonians of molecular materials from "
+                    "VOTCA coupling calculations (iqm/dftcoupling for holes "
+                    "and electrons, bsecoupling for excitons, with charge-"
+                    "transfer and triplet-pair states), their eigenstates "
+                    "and optical spectra, and quantum dynamics on them "
+                    "(coherent, stochastic Schroedinger equation, Redfield "
+                    "master equation). See the XTP manual, section "
+                    "'Tight-binding Hamiltonians and quantum dynamics'.")
+    parser.add_argument("--input", required=True,
+                        help="VOTCA jobs file with the coupling outputs "
+                             "(iqm with dftcoupling or bsecoupling and "
+                             "output_tb)")
     parser.add_argument("--model", default="singlet",
                         choices=["hole", "electron", "singlet", "triplet",
                                  "transport"],
@@ -3445,8 +3474,9 @@ def main():
                         help="Gaussian wavepacket width in fragment units (default: 1)")
     parser.add_argument("--noise-sigma", type=float, default=0.0,
                         help="Site energy noise amplitude [meV] (0=noiseless, default: 0)")
-    parser.add_argument("--noise-tau", type=float, default=50.0,
-                        help="Noise correlation time [fs] (default: 50)")
+    parser.add_argument("--noise-tau", type=float, default=10.0,
+                        help="Noise correlation time [fs] (default: 10; the "
+                             "master equation needs sigma*tau/hbar < 1)")
     parser.add_argument("--n-realisations", type=int, default=200,
                         help="Stochastic realisations (default: 200)")
     parser.add_argument("--propagation", default=None,
@@ -3455,10 +3485,10 @@ def main():
                              "Schroedinger equation with classical OU noise "
                              "(pure dephasing, high-temperature limit, no "
                              "detailed balance); master: thermalising "
-                             "Markovian master equation (relaxation to the "
-                             "Gibbs state at --temperature, same noise "
-                             "parameters). Default: coherent without "
-                             "--noise-sigma, master with it")
+                             "Markovian master equation (relaxation towards "
+                             "the Gibbs state at --temperature, same noise "
+                             "parameters, see --master-form). Default: "
+                             "coherent without noise, master with it")
     parser.add_argument("--master-form", default="redfield",
                         choices=["redfield", "davies"],
                         help="master equation: redfield = full Bloch-Redfield "
