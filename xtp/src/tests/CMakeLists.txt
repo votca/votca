@@ -1139,3 +1139,25 @@ foreach(_t ${XTP_HEAVY_TESTS})
     set_property(TEST ${_t} APPEND PROPERTY LABELS heavy)
   endif()
 endforeach()
+
+# QM/MM integration tests with compute_forces true: they need the libint2
+# derivative integrals (VOTCA_LIBINT_FORCES, see xtp/CMakeLists.txt).
+# Without them the QM region throws, xtp_parallel reports the job as FAILED
+# and the output comparison fails; disable them instead (reported as
+# "Not Run (Disabled)", not as a failure).
+if(NOT VOTCA_LIBINT_FORCES)
+  foreach(_case screened relaxed ground ground_cr geometry ewald)
+    foreach(_t integration_Run_xtp_parallel_qmmm_${_case}
+               integration_Compare_xtp_parallel_qmmm_${_case}_output)
+      if(TEST ${_t})
+        set_tests_properties(${_t} PROPERTIES DISABLED TRUE)
+      endif()
+    endforeach()
+  endforeach()
+  if(TEST integration_Setup_xtp_parallel_qmmm_geometry_input)
+    set_tests_properties(integration_Setup_xtp_parallel_qmmm_geometry_input
+                         PROPERTIES DISABLED TRUE)
+  endif()
+  message(STATUS "libint2 without derivative integrals: QM/MM force "
+                 "integration tests (compute_forces) disabled")
+endif()

@@ -2,3 +2,9 @@ exclude_paths:
   - "share/sphinx/_themes/**"
   - "xtp/src/tests/test_xtp_tightbinding.py"
   
+engines:
+  bandit:
+    # pytest uses assert (B101)
+    exclude_paths:
+      - "xtp/src/pyxtp/test/**"
+      - "xtp/src/tests/**/test_*.py"

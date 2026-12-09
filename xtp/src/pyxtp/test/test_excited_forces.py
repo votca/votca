@@ -14,13 +14,14 @@ from ase import Atoms, units
 try:
     from pyxtp import xtp
     from pyxtp.xtp import numeric_force_xtp
-except ImportError:
-    raise unittest.SkipTest('pyxtp not available')
+except ImportError as exc:
+    raise unittest.SkipTest('pyxtp not available') from exc
 
 RUN = os.environ.get("PYXTP_RUN_DFTGWBSE") == "1"
 
 
 def make_calc(mode='G0W0', sigma='ppm'):
+    """S1 calculator for water with the GW mode and self-energy integrator."""
     calc = xtp(nthreads=1, excited_state='S1')
     calc.set(**{'dftpackage/basisset': 'def2-svp',
                 'dftpackage/auxbasisset': 'aux-def2-svp',
@@ -42,6 +43,7 @@ def make_calc(mode='G0W0', sigma='ppm'):
 
 
 def water(shift=0.0):
+    """Water; shift moves the O atom along z (Angstrom)."""
     return Atoms('OH2', positions=[[0, 0, 0.1 + shift], [0.96, 0.05, 0],
                                    [-0.24, 0.93, -0.07]])
 
@@ -71,13 +73,17 @@ def derivatives(tmp_path_factory):
 
 
 def test_state_label():
+    """State labels are normalised; unknown types are refused."""
+    # pylint: disable=protected-access
     assert xtp._parse_state(' T2 ') == 't2'
     with pytest.raises(ValueError):
         xtp._parse_state('q1')
 
 
 @pytest.mark.skipif(not RUN, reason="set PYXTP_RUN_DFTGWBSE=1")
-def test_excited_state_energy_and_forces(derivatives):
+@pytest.mark.usefixtures("derivatives")
+def test_excited_state_energy_and_forces():
+    """S1 energy (DFT + excitation energy) and analytic forces of water."""
     atoms = water()
     atoms.calc = make_calc()
     energy = atoms.get_potential_energy()
@@ -103,7 +109,8 @@ def test_excited_state_energy_and_forces(derivatives):
 @pytest.mark.skipif(not RUN, reason="set PYXTP_RUN_DFTGWBSE=1")
 @pytest.mark.parametrize("mode,sigma", [("G0W0", "ppm"), ("evGW", "ppm"),
                                         ("evGW", "exact")])
-def test_excited_state_forces_finite_difference(mode, sigma, derivatives):
+@pytest.mark.usefixtures("derivatives")
+def test_excited_state_forces_finite_difference(mode, sigma):
     """Compare the analytic forces with finite differences.
 
     The analytic forces include the response of the QP corrections, so
@@ -125,7 +132,8 @@ def test_excited_state_forces_finite_difference(mode, sigma, derivatives):
 
 
 @pytest.mark.skipif(not RUN, reason="set PYXTP_RUN_DFTGWBSE=1")
-def test_root_following(derivatives):
+@pytest.mark.usefixtures("derivatives")
+def test_root_following():
     """Follow the state from geometry to geometry with follow_root.
 
     From the second geometry on, the state is the one with the largest
@@ -148,12 +156,14 @@ def test_root_following(derivatives):
         assert atoms.get_potential_energy() == pytest.approx(
             calc.DFTenergy + calc.bse_singlet_energies[1])
         assert np.abs(forces.sum(axis=0)).max() < 1e-4
-    with open(atoms.get_chemical_formula() + '.out') as out:
+    with open(atoms.get_chemical_formula() + '.out',
+              encoding='utf-8') as out:
         assert 'Root following: s2' in out.read()
 
 
 @pytest.mark.skipif(not RUN, reason="set PYXTP_RUN_DFTGWBSE=1")
-def test_calculator_attached_to_new_atoms(derivatives):
+@pytest.mark.usefixtures("derivatives")
+def test_calculator_attached_to_new_atoms():
     """Attach the calculator to new atoms.
 
     A scan with new Atoms per point must not return the results of the
@@ -170,7 +180,8 @@ def test_calculator_attached_to_new_atoms(derivatives):
 
 
 @pytest.mark.skipif(not RUN, reason="set PYXTP_RUN_DFTGWBSE=1")
-def test_numerical_ground_state_forces(derivatives):
+@pytest.mark.usefixtures("derivatives")
+def test_numerical_ground_state_forces():
     """Check the finite-difference ground-state forces.
 
     Without dftpackage.xtpdft.compute_forces the ground-state forces are
@@ -203,7 +214,8 @@ def relaxed_dipole_change(directory, formula):
     """Read the relaxed dipole change dftgwbse logs with relaxed_density."""
     pattern = (r'dipole change from the ground state \(e\*bohr\):'
                r'\s+(\S+)\s+(\S+)\s+(\S+)')
-    with open(os.path.join(directory, formula + '.out')) as out:
+    with open(os.path.join(directory, formula + '.out'),
+              encoding='utf-8') as out:
         found = re.findall(pattern, out.read())
     assert found, 'no relaxed density in the dftgwbse output'
     return np.array([float(x) for x in found[-1]])
@@ -254,7 +266,7 @@ def write_mps(path, shift=0.0):
 
     shift moves the first site along x (Angstrom).
     """
-    with open(path, 'w') as mps:
+    with open(path, 'w', encoding='utf-8') as mps:
         mps.write('! three sites\n! N=3\nUnits angstrom\n'
                   f'  O {2.0 + shift} -0.6 0.8 Rank 2\n+0.3\n'
                   '0.10 -0.15 0.20\n0.25 -0.10 0.15 0.05 -0.20\nP +0.0\n'
@@ -264,7 +276,8 @@ def write_mps(path, shift=0.0):
 
 
 @pytest.mark.skipif(not RUN, reason="set PYXTP_RUN_DFTGWBSE=1")
-def test_embedded_forces_finite_difference(tmp_path, derivatives):
+@pytest.mark.usefixtures("derivatives")
+def test_embedded_forces_finite_difference(tmp_path):
     """Check S1 forces on atoms and sites in frozen external multipoles.
 
     The analytic forces (G0W0 with QP response, TDA) on an atom and on a

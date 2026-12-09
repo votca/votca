@@ -3,6 +3,10 @@ xtp_parallel: a harmonic model of the QM region that reads the options and
 job file like the real program and writes its job output in the same
 format. Tests the plumbing (step directories, qmregion geometry/guess,
 units, parsing), not the physics."""
+# pytest fixtures are passed as arguments named like the fixture functions;
+# optional packages (dftd3, sella) are imported in the tests that need them
+# pylint: disable=redefined-outer-name,missing-function-docstring
+# pylint: disable=import-outside-toplevel,too-many-locals
 import os
 import stat
 import sys
@@ -15,8 +19,8 @@ import pytest
 try:
     from ase import units
     from pyxtp.qmmm_optimize import QMMMCalculator, QMMMJobError, optimize
-except ImportError:
-    raise unittest.SkipTest('pyxtp not available')
+except ImportError as exc:
+    raise unittest.SkipTest('pyxtp not available') from exc
 
 # the mapped geometry (Angstrom) and the minimum of the model, rigidly moved
 # away from it: the optimizer has to translate the molecule, which the
@@ -243,10 +247,8 @@ def test_failed_job_is_reported(setup):
 
 # ---- D3 dispersion ---------------------------------------------------------
 def _d3():
-    try:
-        import dftd3.interface  # noqa: F401
-    except ImportError:
-        pytest.skip("dftd3 (simple-dftd3) not available")
+    pytest.importorskip("dftd3.interface",
+                        reason="dftd3 (simple-dftd3) not available")
     from pyxtp.qmmm_optimize import D3Dispersion
     return D3Dispersion
 
@@ -260,10 +262,10 @@ ENV = (["O", "H", "H", "C", "H"],
 
 
 def test_d3_qm_only_matches_dftd3_ase():
-    D3Dispersion = _d3()
+    d3_cls = _d3()
     from ase import Atoms
     from dftd3.ase import DFTD3
-    d = D3Dispersion(method="pbe0", environment=False)
+    d = d3_cls(method="pbe0", environment=False)
     e, f = d(*QM)
     atoms = Atoms(QM[0], positions=QM[1])
     atoms.calc = DFTD3(method="pbe0", damping="d3bj")
@@ -273,12 +275,12 @@ def test_d3_qm_only_matches_dftd3_ase():
 
 @pytest.mark.parametrize("atm", [False, True])
 def test_d3_with_environment(atm):
-    D3Dispersion = _d3()
-    d = D3Dispersion(method="pbe0", atm=atm)
+    d3_cls = _d3()
+    d = d3_cls(method="pbe0", atm=atm)
     d.set_environment(ENV[0], ENV[1], QM[1])
     e, f = d(*QM)
     # interaction + QM part: E(QM + env) - E(env)
-    full = D3Dispersion(method="pbe0", atm=atm, environment=False)
+    full = d3_cls(method="pbe0", atm=atm, environment=False)
     e_all = full(QM[0] + ENV[0], np.vstack([QM[1], ENV[1]]))[0]
     e_env = full(*ENV)[0]
     assert e == pytest.approx(e_all - e_env, abs=1e-10)
@@ -295,18 +297,18 @@ def test_d3_with_environment(atm):
 
 
 def test_d3_environment_cutoff():
-    D3Dispersion = _d3()
-    d = D3Dispersion(method="pbe0", cutoff=2.6)
+    d3_cls = _d3()
+    d = d3_cls(method="pbe0", cutoff=2.6)
     d.set_environment(ENV[0], ENV[1], QM[1])
     assert d.env_symbols == ["O", "H"]  # the water's far H and the CH out
 
 
 def test_optimizer_with_d3(setup, monkeypatch):
-    D3Dispersion = _d3()
+    d3_cls = _d3()
     from pyxtp.qmmm_optimize import environment_from_checkpoint
     tmp_path, fake = setup
     monkeypatch.setenv("FAKE_H5", "1")
-    disp = D3Dispersion(method="pbe0")
+    disp = d3_cls(method="pbe0")
     calc = QMMMCalculator(setup=str(tmp_path / "setup"), options="qmmm.xml",
                           workdir=str(tmp_path / "opt"), executable=fake,
                           terms=[disp])
@@ -369,13 +371,13 @@ def test_lennard_jones():
 
 
 def test_optimizer_with_lj_and_d3(setup, monkeypatch):
-    D3Dispersion = _d3()
+    d3_cls = _d3()
     from pyxtp.qmmm_optimize import LennardJones
     tmp_path, fake = setup
     monkeypatch.setenv("FAKE_H5", "1")
     lj = LennardJones({"C": (3.4, 0.36), "H": (2.6, 0.06)},
                       {"O": (3.15, 0.64), "H": (0.0, 0.0)})
-    d3 = D3Dispersion(method="pbe0", environment=False)
+    d3 = d3_cls(method="pbe0", environment=False)
     calc = QMMMCalculator(setup=str(tmp_path / "setup"), options="qmmm.xml",
                           workdir=str(tmp_path / "opt"), executable=fake,
                           terms=[lj, d3])

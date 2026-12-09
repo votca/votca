@@ -14,8 +14,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
+"""Optimize the geometry of the QM region of a qmmm job (pyxtp.qmmm_optimize)."""
 
 import argparse
+import json
 import os
 import sys
 
@@ -46,7 +48,10 @@ xtp_qmmm_optimize, version {VERSION}
 
 
 class XtpHelpFormatter(argparse.HelpFormatter):
-    def _format_usage(self, usage, action, group, prefix):
+    """Help formatter that shows the VOTCA header instead of the usage."""
+
+    def _format_usage(self, usage, actions, groups, prefix):
+        # pylint: disable=unused-argument
         return VOTCAHEADER
 
 
@@ -114,6 +119,9 @@ parser.add_argument("--d3-cutoff", type=float, default=15.0,
 
 
 def main():
+    """Run the optimization (pyxtp is imported here, so that --help works
+    without it)."""
+    # pylint: disable=import-outside-toplevel,too-many-locals
     args = parser.parse_args()
     print(VOTCAHEADER)
     try:
@@ -131,8 +139,7 @@ def main():
 
     terms = []
     if args.lj:
-        import json
-        with open(args.lj) as f:
+        with open(args.lj, encoding="utf-8") as f:
             lj = json.load(f)
         terms.append(LennardJones(lj["qm"], lj["environment"],
                                   cutoff=lj.get("cutoff", 12.0)))

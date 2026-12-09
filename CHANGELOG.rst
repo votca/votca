@@ -49,7 +49,8 @@ Version 2026-dev
 -  analytic BSE forces (#1277)
 -  relaxed excited state densities (#1278)
 -  open-shell (UKS) GW-BSE: excited-state transition dipoles, environment screening, QSGW, ion states in QM/MM, relaxed densities and analytic excited-state forces with QP response; relaxed densities by default in iterative QM/MM (#1279)
-   
+-  optimizations in an environment (#1280)
+
 Version 2026 (released 09.03.26)
 ================================
 
