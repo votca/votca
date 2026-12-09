@@ -1161,20 +1161,19 @@ class TestPropagators:
         P = res["populations"]
         assert np.all(res["purity"] >= (P ** 2).sum(axis=0) - 1e-8)
 
-    def test_coupling_noise_uses_sigma_coupling(self):
-        """Only coupling noise (site sigma 0): the result depends on
-        sigma_coupling_eV (it was ignored in the purity pass before)."""
+    def test_coupling_noise_scales_with_f(self):
+        """Only coupling noise (site sigma 0): f -> 0 is the exact
+        propagation, a finite f changes it."""
         asm, H, S = _two_site(2.3, 2.3, 0.02)
         dyn = TBDynamics(H, S, asm)
         psi0 = dyn.site_excitation(0, 0)
+        nm = lambda f: _mod.NoiseModel(pair={"*": ("rel", f, 20.0)})
         a = dyn.propagate_stochastic(psi0, 200.0, 1.0, sigma_eV=0.0,
                                      tau_fs=20.0, n_realisations=10,
-                                     noise_on_couplings=True,
-                                     sigma_coupling_eV=1e-9, seed=2)
+                                     noise=nm(1e-9), seed=2)
         b = dyn.propagate_stochastic(psi0, 200.0, 1.0, sigma_eV=0.0,
                                      tau_fs=20.0, n_realisations=10,
-                                     noise_on_couplings=True,
-                                     sigma_coupling_eV=0.03, seed=2)
+                                     noise=nm(0.5), seed=2)
         ex = dyn.propagate_pure(psi0, 200.0, 1.0)
         assert np.allclose(a["populations"], ex["populations"], atol=1e-6)
         assert not np.allclose(b["populations"], ex["populations"], atol=1e-3)
@@ -1897,3 +1896,230 @@ class TestRedfield:
         r = dyn.propagate_master(dyn.site_excitation(0, 0), 20000.0, 1000.0,
                                  sigma_eV=0.03, tau_fs=10.0, form="redfield")
         assert r["populations"][1, -1] > 0.98
+
+
+class TestNoiseModel:
+
+    def test_read_noise_model(self, tmp_path):
+        f = tmp_path / "noise.txt"
+        f.write_text("site 0 1 30 10   # meV, fs\n"
+                     "site 2 * 20 15\n"
+                     "site 1 1 25 5 hole\n"
+                     "ct 40 8\ntt 35 12\n"
+                     "pair 1 0 rel 0.3 150\n"
+                     "pair 1 2 abs 12 100\n"
+                     "pair * rel 0.1 200\n")
+        nm = _mod.read_noise_model(str(f))
+        assert nm.site[(0, 0, None)] == pytest.approx((0.030, 10.0))
+        assert nm.site[(2, "*", None)] == pytest.approx((0.020, 15.0))
+        assert nm.site[(1, 0, "hole")] == pytest.approx((0.025, 5.0))
+        assert nm.ct == pytest.approx((0.040, 8.0))
+        assert nm.tt == pytest.approx((0.035, 12.0))
+        assert nm.pair[(0, 1)] == ("rel", 0.3, 150.0)
+        assert nm.pair[(1, 2)][0] == "abs"
+        assert nm.pair[(1, 2)][1] == pytest.approx(0.012)
+        assert nm.pair["*"] == ("rel", 0.1, 200.0)
+        assert nm.has_pair_noise()
+        for bad in ("site 0 0 30 10\n", "pair 0 1 rel 0.3\n",
+                    "pair 0 1 xyz 0.3 10\n", "site 0 1 30 0\n",
+                    "bath 1 2\n", "site 0 1 30 10 proton\n"):
+            g = tmp_path / "bad.txt"
+            g.write_text(bad)
+            with pytest.raises(ValueError, match="expected"):
+                _mod.read_noise_model(str(g))
+
+    def test_pair_blocks_decompose_H_and_S(self):
+        """The pair contributions add up to the off-diagonal parts of H and
+        S: explicit and downfolded BSE pairs, SF with CT-TT, triplet hops,
+        hole and transport models."""
+        cases = []
+        p, f = parse_jobs_xml(TEST_XML, "singlet")
+        cases += [TBAssembler(p, f), TBAssembler(p, f, explicit_ct=True)]
+        p, f = parse_jobs_xml(TEST_XML_SF, "singlet")
+        cases.append(TBAssembler(p, f, sf=True))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            p, f = parse_jobs_xml(TET_CHAIN, "singlet")
+            cases.append(TBAssembler(p, f, sf=True, tt_separation=True))
+        for model in ("hole", "transport"):
+            p, f = parse_jobs_xml(TEST_XML, model)
+            cases.append(TBAssembler(p, f))
+        for asm in cases:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                H, S = asm.assemble(sparse=False)
+            n = len(H)
+            Hs, Ss = np.zeros((n, n)), np.zeros((n, n))
+            for r, c, hv, sv, kv in asm.pair_coupling_blocks.values():
+                Hs[r, c] += hv
+                Ss[r, c] += sv
+                assert np.allclose(kv, hv - 0.5 * (np.diag(H)[r]
+                                                   + np.diag(H)[c]) * sv)
+            off = lambda X: X - np.diag(np.diag(X))
+            assert np.allclose(Hs + Hs.T, off(H), atol=1e-12)
+            assert np.allclose(Ss + Ss.T, off(S), atol=1e-12)
+        # triplet hops belong to the pair that carries the triplet hop
+        tts = cases[3]
+        r, c, *_ = tts.pair_coupling_blocks[(1, 2)]
+        assert any({a, b} == {tts.TT_idx[(0, 1)], tts.TT_idx[(0, 2)]}
+                   for a, b in zip(r, c))
+
+    def test_noise_baths(self):
+        p, f = parse_jobs_xml(TEST_XML_SF, "singlet")
+        asm = TBAssembler(p, f, sf=True)
+        dyn = TBDynamics(*asm.assemble(sparse=False), asm)
+        nm = _mod.NoiseModel(site={(0, 0, None): (0.04, 15.0),
+                                   (1, "*", None): (0.01, 30.0)},
+                             ct=(0.05, 8.0), tt=(0.03, 12.0))
+        A, sig, tau = dyn.noise_baths("state", 0.02, 10.0, 0.5, 2.0, nm)
+        i00, i01 = asm.state_idx[(0, 0)], asm.state_idx[(0, 1)]
+        assert (sig[i00], tau[i00]) == (0.04, 15.0)
+        assert (sig[i01], tau[i01]) == (0.02, 10.0)
+        for i in range(asm.n_states_per_fragment.get(1, 2)
+                       if hasattr(asm, "n_states_per_fragment") else 2):
+            k = asm.state_idx[(1, i)]
+            assert (sig[k], tau[k]) == (0.01, 30.0)
+        for k in asm.CT_idx.values():
+            assert (sig[k], tau[k], A[k, k]) == (0.05, 8.0, 1.0)
+        for k in asm.TT_idx.values():
+            assert (sig[k], tau[k], A[k, k]) == (0.03, 12.0, 1.0)
+        # without a model: the old baths (scale factors on the amplitudes)
+        A0, s0, t0 = dyn.noise_baths("state", 0.02, 10.0, 0.5, 2.0)
+        assert np.allclose(A0, dyn.bath_coupling("state", 0.5, 2.0))
+        assert np.all(s0 == 0.02) and np.all(t0 == 10.0)
+        # fragment bath: fragment entries only
+        Af, sf_, tf = dyn.noise_baths(
+            "fragment", 0.02, 10.0,
+            noise=_mod.NoiseModel(site={(2, "*", None): (0.03, 5.0)}))
+        fi = dyn.frag_to_idx[2]
+        assert (sf_[fi], tf[fi]) == (0.03, 5.0)
+        with pytest.raises(ValueError, match="state' bath"):
+            dyn.noise_baths("fragment", 0.02, 10.0, noise=nm)
+        with pytest.raises(ValueError, match="not in the basis"):
+            dyn.noise_baths("state", 0.02, 10.0, noise=_mod.NoiseModel(
+                site={(7, 0, None): (0.01, 5.0)}))
+
+    def test_sse_model_equal_to_defaults(self):
+        """A noise model that repeats the global values gives the same SSE
+        trajectories; sigma 0 everywhere gives the exact propagation."""
+        asm, H, S = _two_site(2.4, 2.3, 0.02)
+        dyn = TBDynamics(H, S, asm)
+        psi0 = dyn.site_excitation(0, 0)
+        kw = dict(n_realisations=5, seed=4)
+        ref = dyn.propagate_stochastic(psi0, 100.0, 1.0, 0.02, 10.0, **kw)
+        nm = _mod.NoiseModel(site={(0, "*", None): (0.02, 10.0),
+                                   (1, 0, None): (0.02, 10.0)})
+        r = dyn.propagate_stochastic(psi0, 100.0, 1.0, 0.05, 30.0, noise=nm,
+                                     **kw)
+        assert np.allclose(r["populations"], ref["populations"])
+        zero = _mod.NoiseModel(site={(0, "*", None): (0.0, 10.0),
+                                     (1, "*", None): (0.0, 10.0)})
+        r0 = dyn.propagate_stochastic(psi0, 100.0, 1.0, 0.05, 30.0,
+                                      noise=zero, **kw)
+        ex = dyn.propagate_pure(psi0, 100.0, 1.0)
+        assert np.allclose(r0["populations"], ex["populations"], atol=1e-8)
+
+    def test_static_coupling_noise_analytic(self):
+        """Resonant dimer with overlap, static coupling noise (tau >> t):
+        the pair coordinate scales the orthogonalised coupling exactly,
+        J(x) = J (1 + f x), so <P_B(t)> = 1/2 - cos(2a) exp(-2 a^2 f^2)/2,
+        a = J t / hbar."""
+        asm, H, S = _two_site(2.3, 2.3, 0.02, s_ab=0.05)
+        dyn = TBDynamics(H, S, asm)
+        J = dyn._H_orth[0, 1]
+        f = 0.3
+        nm = _mod.NoiseModel(pair={(0, 1): ("rel", f, 1e9)})
+        r = dyn.propagate_stochastic(dyn.site_excitation(0, 0), 60.0, 2.0,
+                                     0.0, 10.0, n_realisations=2000,
+                                     noise=nm, seed=7)
+        a = J * r["t"] / dyn.HBAR_EV_FS
+        ref = 0.5 - 0.5 * np.cos(2 * a) * np.exp(-2 * a ** 2 * f ** 2)
+        assert np.allclose(r["populations"][1], ref, atol=0.03)
+        # the 'abs' form with sigma = f |K| is the same coordinate
+        K = np.abs(asm.pair_coupling_blocks[(0, 1)][4]).max()
+        nm_abs = _mod.NoiseModel(pair={"*": ("abs", f * K, 1e9)})
+        ra = dyn.propagate_stochastic(dyn.site_excitation(0, 0), 60.0, 2.0,
+                                      0.0, 10.0, n_realisations=2000,
+                                      noise=nm_abs, seed=7)
+        assert np.allclose(ra["populations"], r["populations"], atol=1e-12)
+
+    def test_pair_operator_orthonormal(self):
+        """S^-1/2 K S^-1/2 of a pair, from its non-zero rows, equals the
+        dense product."""
+        pairs, fragments = parse_jobs_xml(TEST_XML, "singlet")
+        asm = TBAssembler(pairs, fragments, explicit_ct=True)
+        dyn = TBDynamics(*asm.assemble(sparse=False), asm)
+        assert not dyn._orthogonal
+        out = dyn.pair_noise(_mod.NoiseModel(pair={"*": ("rel", 1.0, 50.0)}))
+        assert len(out) == len(asm.pair_coupling_blocks)
+        for key, s_amp, tau, M in out:
+            r, c, hv, sv, kv = asm.pair_coupling_blocks[key]
+            K = np.zeros((dyn.dim, dyn.dim))
+            K[r, c] = kv
+            K = K + K.T
+            ref = dyn._isqrt_S @ K @ dyn._isqrt_S
+            assert np.allclose(M.toarray(), ref,
+                               atol=1e-8 * np.abs(ref).max())
+        with pytest.raises(ValueError, match="pairs without"):
+            dyn.pair_noise(_mod.NoiseModel(pair={(0, 7): ("rel", 0.1, 5.0)}))
+
+    def test_master_with_noise_model(self):
+        asm, H, S = _two_site(2.4, 2.2, 0.02)
+        dyn = TBDynamics(H, S, asm)
+        psi0 = dyn.site_excitation(0, 0)
+        kw = dict(sigma_eV=0.02, tau_fs=10.0, T_K=300.0)
+        same = _mod.NoiseModel(site={(0, "*", None): (0.02, 10.0)})
+        for form in ("davies", "redfield"):
+            a = dyn.propagate_master(psi0, 2000.0, 200.0, form=form, **kw)
+            b = dyn.propagate_master(psi0, 2000.0, 200.0, form=form,
+                                     noise=same, **kw)
+            assert np.allclose(a["populations"], b["populations"],
+                               atol=1e-8)
+        two_tau = _mod.NoiseModel(site={(0, "*", None): (0.02, 5.0)})
+        with pytest.raises(ValueError, match="one bath time"):
+            dyn.propagate_master(psi0, 200.0, 100.0, form="davies",
+                                 noise=two_tau, **kw)
+        r = dyn.propagate_master(psi0, 200.0, 100.0, form="redfield",
+                                 noise=two_tau, **kw)
+        assert np.allclose(r["populations"].sum(axis=0), 1.0, atol=1e-6)
+        with pytest.raises(ValueError, match="only implemented for the SSE"):
+            dyn.propagate_master(psi0, 200.0, 100.0, form="redfield",
+                                 noise=_mod.NoiseModel(
+                                     pair={"*": ("rel", 0.2, 50.0)}), **kw)
+
+    def test_redfield_per_bath_matches_definition(self):
+        """Per-bath sigma and tau (state bath with CT/TT entries, fragment
+        bath): fast Redfield = Redfield from its definition."""
+        p, f = parse_jobs_xml(TEST_XML_SF, "singlet")
+        asm = TBAssembler(p, f, sf=True)
+        dyn = TBDynamics(*asm.assemble(sparse=False), asm)
+        rng = np.random.default_rng(1)
+        n = dyn.dim
+        X = rng.normal(size=(n, n)) + 1j * rng.normal(size=(n, n))
+        rho = X @ X.conj().T
+        rho /= np.trace(rho)
+        kT = 8.617333262e-5 * 300.0
+        models = [("state", _mod.NoiseModel(
+            site={(0, 0, None): (0.04, 15.0), (1, "*", None): (0.01, 30.0)},
+            ct=(0.05, 8.0), tt=(0.03, 15.0))),
+            ("fragment", _mod.NoiseModel(
+                site={(0, "*", None): (0.04, 15.0),
+                      (2, "*", None): (0.01, 30.0)}))]
+        for bath, nm in models:
+            ops = dyn._redfield_operators(0.02, 10.0, 300.0, bath, 1.0, 1.0,
+                                          nm)
+            assert len(ops["groups"]) > 1
+            E, U = np.linalg.eigh(dyn._H_orth)
+            Eth = np.sign((U ** 2).T @ dyn._carrier_sign) * E
+            A, sg, tg = dyn.noise_baths(bath, 0.02, 10.0, 1.0, 1.0, nm)
+            ref = (-1j / dyn.HBAR_EV_FS) * (dyn._H_orth @ rho
+                                            - rho @ dyn._H_orth)
+            for a, sb, tb in zip(A, sg, tg):
+                G = 0.5 * dyn._ou_spectrum(Eth[None, :] - Eth[:, None], sb,
+                                           tb, kT)
+                Ab = np.diag(a)
+                Lb = U @ ((U.T @ Ab @ U) * G) @ U.T
+                Y = Lb @ rho @ Ab - Ab @ Lb @ rho
+                ref = ref + Y + Y.conj().T
+            got = dyn._redfield_rhs(rho, ops)
+            assert np.abs(got - ref).max() < 1e-12 * np.abs(ref).max()

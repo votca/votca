@@ -174,16 +174,26 @@ Coherent wavepacket dynamics
         no detailed balance, populations relax toward equal weights
         regardless of the energies (not a thermal distribution).
 
-        Noise sources (can be combined):
-        --noise-sigma [meV]: site energy noise (diagonal dH). Physical
-            origin: intramolecular vibrations modulating excitation energies.
-            Uncorrelated between fragments. Usually dominant for rigid
-            pi-stacked systems. Cost: O(n_frags) per step.
-        --noise-couplings [--noise-sigma-coupling meV]: coupling noise
-            (off-diagonal dH). Physical origin: intermolecular motions
-            modulating spatial overlap. Correlated within each pair.
-            Default coupling sigma = site sigma / 3. More important for
-            flexible linkers. Cost: O(n_pairs) per step.
+    Noise (sse and master):
+        --noise-sigma [meV], --noise-tau [fs]: site-energy fluctuations of
+            every bath (--bath), OU processes <x(t)x(0)> = sigma^2 e^(-t/tau).
+        --noise-model FILE: per-bath sigma and tau, and coupling
+            fluctuations per pair (meV, fs):
+              site <frag> <state>|* <sigma> <tau> [hole|electron]
+              ct <sigma> <tau>          tt <sigma> <tau>      (state bath)
+              pair <fA> <fB> rel <f> <tau>    pair <fA> <fB> abs <sigma> <tau>
+              pair * rel <f> <tau>            (default for all pairs)
+            Entries not given use --noise-sigma/--noise-tau. A pair
+            fluctuation is one coordinate per pair: all its coupling elements
+            (FE-FE, FE-CT, CT-CT, CT-TT, downfolded couplings, triplet hops)
+            and overlaps scale together, delta H = s x(t) K with K the
+            effective couplings h - (e_a + e_b) S_ab / 2 and s = f (rel) or
+            sigma / max|K| (abs). Where the parameters come from (MD,
+            frozen-phonon estimates, literature) is up to the user.
+        --noise-coupling-rel F [--noise-coupling-tau FS]: the same coupling
+            fluctuation f for every pair without a file.
+        The master equations take per-bath sigma and tau (Davies: one tau);
+        coupling fluctuations are implemented for the SSE only.
 
     Initial states (--init-state):
         site     : single-site excitation on --init-frag
@@ -224,20 +234,25 @@ Usage
     xtp_tightbinding --model singlet --input iqm_out.xml --explicit-ct \
         --dynamics --t-max 500 --dt 1 --init-state site --init-frag 0
 
-    # Thermalising dynamics at 300 K (bath: 50 meV, 50 fs)
+    # Thermalising dynamics at 300 K (Redfield; bath: 20 meV, 10 fs)
     xtp_tightbinding --model singlet --input iqm_out.xml --explicit-ct \
-        --dynamics --t-max 2000 --dt 10 --noise-sigma 50 --noise-tau 50 \
+        --dynamics --t-max 2000 --dt 10 --noise-sigma 20 --noise-tau 10 \
         --temperature 300 --output results.h5
 
     # Hole transport, thermalising, starting on fragment 0
     xtp_tightbinding --model hole --input iqm_out.xml --dynamics \
-        --t-max 5000 --dt 20 --noise-sigma 30 --noise-tau 100 --init-frag 0
+        --t-max 2000 --dt 5 --noise-sigma 30 --noise-tau 10 --init-frag 0
 
-    # Pure dephasing (classical noise, SSE) with coupling noise
-    xtp_tightbinding --model singlet --input iqm_out.xml --explicit-ct \
-        --dynamics --propagation sse --t-max 500 --dt 1 --noise-sigma 50 \
-        --noise-tau 50 --noise-couplings --noise-sigma-coupling 15 \
+    # Classical noise (SSE): site energies plus slow coupling fluctuations
+    # of 40 % of each pair's coupling (transient localisation)
+    xtp_tightbinding --model hole --input iqm_out.xml --dynamics \
+        --propagation sse --t-max 1000 --dt 2 --noise-sigma 20 \
+        --noise-tau 10 --noise-coupling-rel 0.4 --noise-coupling-tau 150 \
         --n-realisations 200
+
+    # Per-site and per-pair parameters from a file
+    xtp_tightbinding --model hole --input iqm_out.xml --dynamics \
+        --propagation sse --noise-model noise.txt --t-max 1000 --dt 2
 """
 
 import numpy as np
@@ -794,6 +809,97 @@ def read_energy_file(path: str) -> Tuple[Dict, Dict]:
     return fe, tt
 
 
+@dataclass
+class NoiseModel:
+    """Fluctuations of site energies and couplings (Ornstein-Uhlenbeck
+    processes, <x(t) x(0)> = sigma^2 exp(-|t|/tau)), per bath and per pair.
+    Missing entries fall back to the global sigma/tau of the propagator.
+
+      site[(frag, state0 | '*', carrier | None)] = (sigma_eV, tau_fs)
+      ct, tt = (sigma_eV, tau_fs) of every CT / TT state energy (state bath)
+      pair[(fA, fB) | '*'] = ('rel', f, tau_fs) | ('abs', sigma_eV, tau_fs)
+    A pair fluctuation is one coordinate per pair: all coupling elements of
+    the pair (FE-FE, FE-CT, CT-CT, CT-TT, its downfolded couplings and its
+    triplet hops) and their overlaps scale together,
+    delta H(t) = s x(t) K_pair, <x^2> = 1, with K_pair the pair's effective
+    couplings h - (e_a + e_b) S_ab / 2; s = f ('rel'), or sigma / max|K|
+    ('abs'). In the transport model the hole and electron couplings of a
+    pair share the coordinate."""
+    site: Dict = field(default_factory=dict)
+    ct: Optional[Tuple[float, float]] = None
+    tt: Optional[Tuple[float, float]] = None
+    pair: Dict = field(default_factory=dict)
+
+    def has_pair_noise(self) -> bool:
+        return any(v[1] != 0.0 for v in self.pair.values())
+
+
+def read_noise_model(path: str) -> NoiseModel:
+    """
+    Noise-model file for --noise-model, sigma in meV, tau in fs, '#' starts
+    a comment:
+        site <frag> <state>|* <sigma> <tau> [hole|electron]
+        ct <sigma> <tau>
+        tt <sigma> <tau>
+        pair <fragA> <fragB> rel <f> <tau>
+        pair <fragA> <fragB> abs <sigma> <tau>
+        pair * rel <f> <tau>          (or abs; default for all pairs)
+    state 1-based as in the labels (s_f0_1 = site 0 1).
+    """
+    nm = NoiseModel()
+
+    def st(v):
+        x = (float(v[0]) * 1e-3, float(v[1]))
+        if x[0] < 0 or x[1] <= 0:
+            raise ValueError
+        return x
+
+    with open(path) as fh:
+        for n, line in enumerate(fh, 1):
+            tok = line.split('#', 1)[0].split()
+            if not tok:
+                continue
+            kw = tok[0].lower()
+            try:
+                if kw == 'site' and len(tok) in (5, 6):
+                    carrier = None
+                    if len(tok) == 6:
+                        carrier = tok[5].lower()
+                        if carrier not in ('hole', 'electron'):
+                            raise ValueError
+                    state = '*' if tok[2] == '*' else int(tok[2]) - 1
+                    if state != '*' and state < 0:
+                        raise ValueError
+                    nm.site[(int(tok[1]), state, carrier)] = st(tok[3:5])
+                elif kw in ('ct', 'tt') and len(tok) == 3:
+                    setattr(nm, kw, st(tok[1:3]))
+                elif kw == 'pair' and len(tok) in (5, 6):
+                    if tok[1] == '*' and len(tok) == 5:
+                        key, rest = '*', tok[2:]
+                    elif len(tok) == 6:
+                        a, b = int(tok[1]), int(tok[2])
+                        key, rest = (min(a, b), max(a, b)), tok[3:]
+                    else:
+                        raise ValueError
+                    kind = rest[0].lower()
+                    if kind not in ('rel', 'abs'):
+                        raise ValueError
+                    val = float(rest[1]) * (1e-3 if kind == 'abs' else 1.0)
+                    tau = float(rest[2])
+                    if val < 0 or tau <= 0:
+                        raise ValueError
+                    nm.pair[key] = (kind, val, tau)
+                else:
+                    raise ValueError
+            except ValueError:
+                raise ValueError(
+                    f"{path}:{n}: expected 'site <frag> <state>|* <sigma> "
+                    f"<tau> [hole|electron]', 'ct|tt <sigma> <tau>' or 'pair "
+                    f"<fA> <fB>|* rel <f>|abs <sigma> <tau>' (meV, fs), got "
+                    f"'{line.strip()}'")
+    return nm
+
+
 def read_positions(path: str, fragments: List[int]) -> np.ndarray:
     """Fragment positions for --positions (Angstrom): lines
     '<fragment id> <x> <y> <z>'; every fragment of the model is needed."""
@@ -1214,6 +1320,7 @@ class TBAssembler:
         H = np.zeros((dim, dim))
         S = np.zeros((dim, dim))
         np.fill_diagonal(S, 1.0)
+        self._pair_offdiag = {}
 
         hole_pairs = [p for p in self.pairs if p.model == 'hole']
         elec_pairs = [p for p in self.pairs if p.model == 'electron']
@@ -1254,6 +1361,8 @@ class TBAssembler:
                     for j, jb in enumerate(idx_B):
                         H[ia, jb] = H[jb, ia] = p.H_AB[i, j]
                         S[ia, jb] = S[jb, ia] = p.S_AB[i, j]
+                        self._own((p.frag_A, p.frag_B), ia, jb,
+                                  p.H_AB[i, j], p.S_AB[i, j])
 
         _fill_block(hole_pairs, 'hole')
         _fill_block(elec_pairs, 'electron')
@@ -1271,10 +1380,43 @@ class TBAssembler:
                 f" + {len(electrostatic_corrections)} corrections"
         H = 0.5 * (H + H.T)
         S = 0.5 * (S + S.T)
+        self._finish_pair_blocks(H)
 
         if sparse:
             return sp.csr_matrix(H), sp.csr_matrix(S)
         return H, S
+
+    def _own(self, key, a, b, h, s=0.0):
+        """Record that pair `key` contributes h (and overlap s) to the
+        off-diagonal element (a, b) of H (contributions add up)."""
+        if a == b:
+            return
+        if a > b:
+            a, b = b, a
+        self._pair_offdiag.setdefault(key, []).append((a, b, float(h),
+                                                       float(s)))
+
+    def _finish_pair_blocks(self, H):
+        """pair_coupling_blocks[(fA, fB)] = (rows, cols, h, s, k) of the
+        upper-triangle elements of H that pair (fA, fB) contributes: raw
+        coupling h, overlap s and effective coupling
+        k = h - (H_aa + H_bb) s / 2 (first order in S). Summed over all
+        pairs, h and s give the off-diagonal parts of H and S. Used for
+        coupling fluctuations (TBDynamics.pair_noise)."""
+        self.pair_coupling_blocks = {}
+        e = np.diag(H)
+        for key, lst in self._pair_offdiag.items():
+            acc: Dict[Tuple[int, int], List[float]] = {}
+            for a, b, h, s_ in lst:
+                v = acc.setdefault((a, b), [0.0, 0.0])
+                v[0] += h
+                v[1] += s_
+            rows = np.array([k[0] for k in acc], dtype=int)
+            cols = np.array([k[1] for k in acc], dtype=int)
+            hv = np.array([v[0] for v in acc.values()])
+            sv = np.array([v[1] for v in acc.values()])
+            kv = hv - 0.5 * (e[rows] + e[cols]) * sv
+            self.pair_coupling_blocks[key] = (rows, cols, hv, sv, kv)
 
     def assemble(
             self,
@@ -1319,6 +1461,7 @@ class TBAssembler:
         S = np.zeros((dim, dim))
         np.fill_diagonal(S, 1.0)
 
+        self._pair_offdiag = {}
         # transport model uses its own assembly method
         if self.model == 'transport':
             if tt_energies or tt_corrections:
@@ -1345,6 +1488,9 @@ class TBAssembler:
                         lc = self.CT_idx[(p.frag_A, p.frag_B, l)]
                         H[kc, lc] = p.H_CT_CT[k, l]
                         S[kc, lc] = p.S_CT_CT[k, l]
+                        if k < l:
+                            self._own((p.frag_A, p.frag_B), kc, lc,
+                                      p.H_CT_CT[k, l], p.S_CT_CT[k, l])
 
         # --- triplet pair states (sf): orthogonal to all other states;
         # with explicit CT they couple to the CT states of their pair ---
@@ -1379,6 +1525,8 @@ class TBAssembler:
                     jt = JT.get((min(j, k), max(j, k)), 0.0)
                     a, b = self.TT_idx[k1], self.TT_idx[k2]
                     H[a, b] = H[b, a] = jt
+                    if jt != 0.0:
+                        self._own((min(j, k), max(j, k)), a, b, jt)
         for p in self.TT_pairs:
             tt = self.TT_idx[(p.frag_A, p.frag_B)]
             H[tt, tt] = self.tt_energy[(p.frag_A, p.frag_B)]
@@ -1386,6 +1534,7 @@ class TBAssembler:
                 for k in range(p.n_CT):
                     kc = self.CT_idx[(p.frag_A, p.frag_B, k)]
                     H[kc, tt] = H[tt, kc] = p.H_CT_TT[k]
+                    self._own((p.frag_A, p.frag_B), kc, tt, p.H_CT_TT[k])
 
         # --- downfolded BSE pairs: effective Hamiltonian of FE_A, FE_B
         # (and TT) with the CT states folded in, orthonormal pair basis.
@@ -1426,6 +1575,8 @@ class TBAssembler:
                         else:
                             H[ga, gb] = H_eff[a, b]
                             S[ga, gb] = 0.0
+                        if a < b:
+                            self._own(key, ga, gb, H_eff[a, b])
 
         # --- off-diagonal blocks ---
         # pairs whose CT states are in the basis get the FE-CT blocks; this
@@ -1446,12 +1597,16 @@ class TBAssembler:
                         for j, jb in enumerate(idx_B):
                             H[ia, jb] = H[jb, ia] = p.H_AB[i, j]
                             S[ia, jb] = S[jb, ia] = p.S_AB[i, j]
+                            self._own((p.frag_A, p.frag_B), ia, jb,
+                                      p.H_AB[i, j], p.S_AB[i, j])
             else:
                 # BSE unsafe: direct FE-FE + explicit CT
                 for i, ia in enumerate(idx_A):
                     for j, jb in enumerate(idx_B):
                         H[ia, jb] = H[jb, ia] = p.H_AB[i, j]
                         S[ia, jb] = S[jb, ia] = p.S_AB[i, j]
+                        self._own((p.frag_A, p.frag_B), ia, jb,
+                                  p.H_AB[i, j], p.S_AB[i, j])
                 # FE-CT blocks
                 all_fe = [(ia, i) for i, ia in enumerate(idx_A)] + \
                          [(jb, p.n_A + j) for j, jb in enumerate(idx_B)]
@@ -1460,9 +1615,12 @@ class TBAssembler:
                         kc = self.CT_idx[(p.frag_A, p.frag_B, k)]
                         H[glob_idx, kc] = H[kc, glob_idx] = p.H_FE_CT[loc_idx, k]
                         S[glob_idx, kc] = S[kc, glob_idx] = p.S_FE_CT[loc_idx, k]
+                        self._own((p.frag_A, p.frag_B), glob_idx, kc,
+                                  p.H_FE_CT[loc_idx, k], p.S_FE_CT[loc_idx, k])
 
         H = 0.5 * (H + H.T)
         S = 0.5 * (S + S.T)
+        self._finish_pair_blocks(H)
 
         # --- transition dipoles <basis state|mu|0> [e*bohr] ---
         # FE: monomer dipoles; explicit CT: projected CT dipoles (zero if the
@@ -2031,8 +2189,7 @@ class TBDynamics:
                              sigma_eV: float,
                              tau_fs: float,
                              n_realisations: int = 200,
-                             noise_on_couplings: bool = False,
-                             sigma_coupling_eV: Optional[float] = None,
+                             noise: Optional[NoiseModel] = None,
                              store_coherences: bool = False,
                              seed: Optional[int] = None,
                              bath: str = 'state',
@@ -2062,8 +2219,9 @@ class TBDynamics:
         sigma_eV         : site energy fluctuation amplitude [eV]
         tau_fs           : correlation time of fluctuations [fs]
         n_realisations   : number of stochastic trajectories to average
-        noise_on_couplings : also add noise to off-diagonal H elements
-        sigma_coupling_eV  : coupling noise amplitude [eV]; defaults to sigma_eV/3
+        noise            : NoiseModel with per-bath sigma/tau of the site
+                           energies and per-pair coupling fluctuations
+                           (sigma_eV, tau_fs are the defaults)
         store_coherences : store |ρ_ij(t)| averaged over realisations
         seed             : random seed for reproducibility
 
@@ -2089,9 +2247,13 @@ class TBDynamics:
         N = int(n_realisations)
         dim = self.dim
 
-        if tau_fs > 0 and dt_fs > tau_fs / 5.0:
-            warnings.warn(f"dt={dt_fs} fs > tau/5={tau_fs/5:.2f} fs: the noise "
-                          f"is held constant over each step, reduce dt")
+        A_b, sig_b, tau_b = self.noise_baths(bath, sigma_eV, tau_fs, ct_scale,
+                                             tt_scale, noise)
+        pairs = self.pair_noise(noise)
+        taus = list(tau_b[sig_b > 0]) + [p[2] for p in pairs]
+        if taus and dt_fs > min(taus) / 5.0:
+            warnings.warn(f"dt={dt_fs} fs > tau/5={min(taus)/5:.2f} fs: the "
+                          f"noise is held constant over each step, reduce dt")
 
         # initial states of all realisations (orthonormal basis), (dim, N)
         is_mixed_init = (np.ndim(psi0_or_rho0) == 2)
@@ -2107,24 +2269,28 @@ class TBDynamics:
             psi_o = self._sqrt_S @ np.asarray(psi0_or_rho0, dtype=complex)
             Psi = np.repeat(psi_o[:, None], N, axis=1)
 
-        # OU noise: site energies (raw basis diagonal) and, optionally, the
-        # non-zero off-diagonal couplings (upper triangle, symmetrised)
-        exp_dt = np.exp(-dt_fs / tau_fs) if tau_fs > 0 else 0.0
-        ou_std = sigma_eV * np.sqrt(1.0 - exp_dt**2)
-        # independent OU baths, coupled to the orthonormalised basis states
-        # as in propagate_master (bath_coupling)
-        Acoup = self.bath_coupling(bath, ct_scale, tt_scale)
-        n_b = Acoup.shape[0]
-        deps = rng.normal(0.0, sigma_eV, (N, n_b))
-        if noise_on_couplings:
-            sigma_coup = (sigma_coupling_eV if sigma_coupling_eV is not None
-                          else sigma_eV / 3.0)
-            ou_std_c = sigma_coup * np.sqrt(1.0 - exp_dt**2)
-            mask = np.triu(np.abs(self._H_dense) > 1e-10, k=1)
-            ci, cj = np.nonzero(mask)
-            dcoup = rng.normal(0.0, sigma_coup, (N, len(ci)))
-        else:
-            sigma_coup = 0.0
+        # OU noise, unit variance per process: site-energy baths, coupled to
+        # the orthonormalised basis states (noise_baths), and one coordinate
+        # per pair scaling its effective couplings (pair_noise)
+        n_b = A_b.shape[0]
+        exp_b = np.exp(-dt_fs / tau_b)
+        ou_b = np.sqrt(1.0 - exp_b ** 2)
+        Asig = sig_b[:, None] * A_b
+        deps = rng.normal(0.0, 1.0, (N, n_b))
+        n_p = len(pairs)
+        if n_p:
+            rows, cols, vals = [], [], []
+            for q, (_, s_amp, _, M) in enumerate(pairs):
+                Mc = M.tocoo()
+                rows.append(Mc.row * dim + Mc.col)
+                cols.append(np.full(Mc.nnz, q))
+                vals.append(s_amp * Mc.data)
+            Bp = sp.csr_matrix((np.concatenate(vals),
+                                (np.concatenate(rows), np.concatenate(cols))),
+                               shape=(dim * dim, n_p))
+            exp_p = np.exp(-dt_fs / np.array([p[2] for p in pairs]))
+            ou_p = np.sqrt(1.0 - exp_p ** 2)
+            xcoup = rng.normal(0.0, 1.0, (N, n_p))
 
         # Exact propagator for H constant over a step (no RK4: an explicit
         # integrator is not unitary at excitation energies of eV, and
@@ -2165,8 +2331,9 @@ class TBDynamics:
                 A = np.abs(C)
                 coh[:, :, ti] = (A @ A.T) / N
             # rho = (1/N) sum_r |psi_r><psi_r| (orthonormal basis) has the
-            # same non-zero eigenvalues as the N x N overlap matrix G / N
-            G = (Psi.conj().T @ Psi) / N
+            # same non-zero eigenvalues as the N x N overlap G / N (the smaller)
+            G = ((Psi.conj().T @ Psi) if N <= dim
+                 else (Psi @ Psi.conj().T)) / N
             lam = np.clip(np.linalg.eigvalsh(G), 0.0, None)
             purity_arr[ti] = float(np.sum(lam ** 2))
             lam = lam[lam > 1e-12]
@@ -2175,18 +2342,28 @@ class TBDynamics:
             if ti == n_t - 1:
                 break
             dt = t_steps[ti + 1] - t_steps[ti]
-            d_state = deps @ Acoup                       # (N, dim)
-            for r in range(N):
-                Hr = H0 + np.diag(d_state[r])
-                if noise_on_couplings:
-                    dH = np.zeros((dim, dim))
-                    dH[ci, cj] = dcoup[r]
-                    dH[cj, ci] = dcoup[r]
-                    Hr = Hr + (dH if self._orthogonal else isq @ dH @ isq)
-                Psi[:, r] = expm_multiply((-1j * dt / hbar) * Hr, Psi[:, r])
-            deps = deps * exp_dt + rng.normal(0.0, ou_std, (N, n_b))
-            if noise_on_couplings:
-                dcoup = dcoup * exp_dt + rng.normal(0.0, ou_std_c, dcoup.shape)
+            d_state = deps @ Asig                        # (N, dim)
+            if dim <= 64:
+                # small systems: batched eigendecomposition of all H_r
+                Hs = np.broadcast_to(H0, (N, dim, dim)).copy()
+                Hs[:, np.arange(dim), np.arange(dim)] += d_state
+                if n_p:
+                    Hs += np.asarray(Bp @ xcoup.T).T.reshape(N, dim, dim)
+                w, V = np.linalg.eigh(Hs)
+                c = np.einsum('nji,jn->ni', V.conj(), Psi)
+                c *= np.exp((-1j * dt / hbar) * w)
+                Psi = np.einsum('nij,nj->in', V, c)
+            else:
+                for r in range(N):
+                    Hr = H0 + np.diag(d_state[r])
+                    if n_p:
+                        Hr = Hr + (Bp @ xcoup[r]).reshape(dim, dim)
+                    Psi[:, r] = expm_multiply((-1j * dt / hbar) * Hr,
+                                              Psi[:, r])
+            deps = deps * exp_b + ou_b * rng.normal(0.0, 1.0, (N, n_b))
+            if n_p:
+                xcoup = xcoup * exp_p + ou_p * rng.normal(0.0, 1.0,
+                                                          (N, n_p))
 
         # Decoherence time: first time purity < 1/e
         decoherence_time = None
@@ -2242,6 +2419,105 @@ class TBDynamics:
             A[:, idx] *= tt_scale
         return A
 
+    def noise_baths(self, model: str, sigma_eV: float, tau_fs: float,
+                    ct_scale: float = 1.0, tt_scale: float = 1.0,
+                    noise: Optional[NoiseModel] = None):
+        """
+        Site-energy baths with their own amplitude and time:
+        (A, sigma, tau) with A[b, k] the coupling of bath b to basis state k
+        (bath_coupling), sigma[b] [eV] and tau[b] [fs]. Without a noise
+        model every bath has sigma_eV and tau_fs. With one:
+        'state' bath: a fragment state takes its 'site' entry (state, then
+          '*'; transport: the carrier's entry, then the one without carrier);
+          CT/TT states take 'ct'/'tt' as the fluctuation of their energy
+          (amplitude 1; the scale factors then do not apply to them).
+        'fragment' bath: a fragment takes its 'site <frag> *' entry; state,
+          ct and tt entries are not defined for this bath model.
+        """
+        A = self.bath_coupling(model, ct_scale, tt_scale)
+        n_b = A.shape[0]
+        sig = np.full(n_b, float(sigma_eV))
+        tau = np.full(n_b, float(tau_fs))
+        if noise is None:
+            return A, sig, tau
+        asm = self.assembler
+        used = set()
+
+        def lookup(frag, state, carrier):
+            for k in ((frag, state, carrier), (frag, state, None),
+                      (frag, '*', carrier), (frag, '*', None)):
+                if k in noise.site:
+                    used.add(k)
+                    return noise.site[k]
+            return None
+
+        if model == 'state':
+            for key, idx in asm.state_idx.items():
+                carrier = key[2] if len(key) == 3 else None
+                v = lookup(key[0], key[1], carrier)
+                if v is not None:
+                    sig[idx], tau[idx] = v
+            for kind, idxs in (('ct', list(asm.CT_idx.values())),
+                               ('tt', list(asm.TT_idx.values()))):
+                v = getattr(noise, kind)
+                if v is not None:
+                    for idx in idxs:
+                        A[idx, idx] = 1.0
+                        sig[idx], tau[idx] = v
+        else:
+            if noise.ct is not None or noise.tt is not None:
+                raise ValueError("noise model: ct/tt entries need the "
+                                 "'state' bath")
+            bad = [k for k in noise.site if k[1] != '*']
+            if bad:
+                raise ValueError(f"noise model: per-state site entries "
+                                 f"need the 'state' bath: {bad}")
+            for frag, fi in self.frag_to_idx.items():
+                v = lookup(frag, '*', None)
+                if v is not None:
+                    sig[fi], tau[fi] = v
+        unknown = [k for k in noise.site if k not in used]
+        if unknown:
+            raise ValueError(f"noise model: site entries for states not in "
+                             f"the basis: {unknown}")
+        return A, sig, tau
+
+    def pair_noise(self, noise: Optional[NoiseModel]):
+        """Coupling fluctuations of the pairs: list of (key, s, tau, M) with
+        M the pair's effective couplings K in the orthonormal basis
+        (S^-1/2 K S^-1/2, sparse, symmetric) and s the amplitude of its unit
+        OU coordinate ('rel': f; 'abs': sigma / max|K|). Pairs without an
+        entry and without a '*' default have no coupling noise."""
+        out = []
+        if noise is None or not noise.pair:
+            return out
+        blocks = getattr(self.assembler, 'pair_coupling_blocks', {})
+        unknown = [k for k in noise.pair if k != '*' and k not in blocks]
+        if unknown:
+            raise ValueError(f"noise model: pair entries for pairs without "
+                             f"couplings: {unknown}")
+        dim = self.dim
+        isq = self._isqrt_S
+        for key, (r, c, hv, sv, kv) in blocks.items():
+            spec = noise.pair.get(key, noise.pair.get('*'))
+            if spec is None or spec[1] == 0.0 or not np.any(kv):
+                continue
+            kind, val, tau = spec
+            s_amp = val if kind == 'rel' else val / np.abs(kv).max()
+            K = sp.coo_matrix((kv, (r, c)), shape=(dim, dim)).tocsr()
+            K = K + K.T
+            if self._orthogonal:
+                M = K
+            else:
+                # S^-1/2 K S^-1/2 through the few non-zero rows of K
+                nz = np.unique(np.concatenate([r, c]))
+                Md = isq[:, nz] @ np.asarray(K[nz, :] @ isq)
+                Md = 0.5 * (Md + Md.T)
+                Md[np.abs(Md) < 1e-9 * np.abs(Md).max()] = 0.0
+                M = sp.csr_matrix(Md)
+            out.append((key, float(s_amp), float(tau), M))
+        return out
+
     def _bath_coupling_base(self, model: str) -> np.ndarray:
         asm = self.assembler
         if model == 'state':
@@ -2290,7 +2566,8 @@ class TBDynamics:
                          ct_scale: float = 1.0,
                          tt_scale: float = 1.0,
                          form: str = 'davies',
-                         rtol: float = 1e-6) -> Dict:
+                         rtol: float = 1e-6,
+                         noise: Optional[NoiseModel] = None) -> Dict:
         """
         Thermalising Markovian master equation in the eigenbasis of the
         orthogonalised H. form='davies' (default): secular Bloch-Redfield,
@@ -2336,10 +2613,22 @@ class TBDynamics:
         if form == 'redfield':
             return self.propagate_redfield(
                 psi0_or_rho0, t_max_fs, dt_fs, sigma_eV, tau_fs, T_K=T_K,
-                bath=bath, ct_scale=ct_scale, tt_scale=tt_scale, rtol=rtol)
+                bath=bath, ct_scale=ct_scale, tt_scale=tt_scale, rtol=rtol,
+                noise=noise)
         if form != 'davies':
             raise ValueError(f"master form must be 'davies' or 'redfield', "
                              f"not '{form}'")
+        if noise is not None and noise.has_pair_noise():
+            raise ValueError("coupling fluctuations are only implemented for "
+                             "the SSE (propagate_stochastic)")
+        A_b, sig_b, tau_b = self.noise_baths(bath, sigma_eV, tau_fs, ct_scale,
+                                             tt_scale, noise)
+        t_used = np.unique(tau_b[sig_b > 0])
+        if len(t_used) > 1:
+            raise ValueError(f"the Davies form takes one bath time; the noise "
+                             f"model has {list(t_used)} fs: use "
+                             f"form='redfield'")
+        tau_fs = float(t_used[0]) if len(t_used) else float(tau_fs)
         hbar = self.HBAR_EV_FS
         kT = 8.617333262e-5 * T_K
         if kT <= 0:
@@ -2347,13 +2636,13 @@ class TBDynamics:
         dim = self.dim
         E, U = np.linalg.eigh(self._H_orth)
         U2 = U ** 2
-        Acoup = self.bath_coupling(bath, ct_scale, tt_scale)
+        Acoup = sig_b[:, None] * A_b      # amplitudes x sigma, unit spectrum
         # thermal (carrier) energies: -E for hole eigenstates (hole and
         # electron blocks are not coupled, every eigenstate has one carrier)
         Eth = np.sign(U2.T @ self._carrier_sign) * E
 
         def spectrum(dE):
-            return self._ou_spectrum(dE, sigma_eV, tau_fs, kT)
+            return self._ou_spectrum(dE, 1.0, tau_fs, kT)
 
         # clusters of (near-)degenerate eigenvalues
         clusters = []
@@ -2563,49 +2852,63 @@ class TBDynamics:
         return lor * f / hbar ** 2
 
     def _redfield_operators(self, sigma_eV, tau_fs, T_K, bath, ct_scale,
-                            tt_scale):
+                            tt_scale, noise=None):
         """Time-independent pieces of the Redfield dissipator for baths that
         are diagonal in the (orthonormalised) basis,
-        A_b = sum_k a_bk |k><k|. With Lambda_b = sum_k a_bk Lambda^(k),
-        Lambda^(k) = U D_k G D_k U^T, D_k = diag(U[k, :]),
-        G_ab = 1/2 C(Eth_b - Eth_a) / hbar^2 (energy loss b -> a; Lamb
-        shift neglected), and Q = A^T A:
-          L    = sum_b A_b Lambda_b            (precomputed, dim x dim)
-          K(r) = sum_b Lambda_b r A_b          (pairs k, k' with Q != 0)
-        Cost O(s dim^3), s = basis states sharing a bath."""
+        A_b = sigma_b sum_k a_bk |k><k| with unit-variance OU spectra of
+        time tau_b (noise_baths). Baths with the same tau form a group g
+        with one spectrum G_g,ab = 1/2 C_g(Eth_b - Eth_a) / hbar^2 (energy
+        loss b -> a; Lamb shift neglected). With
+        Lambda^(k)_g = U D_k G_g D_k U^T, D_k = diag(U[k, :]), and
+        Q_g = A_g^T A_g:
+          L    = sum_b A_b Lambda_b            (precomputed, all groups)
+          K(r) = sum_b Lambda_b r A_b          (per group, pairs k, k' with
+                                                Q_g != 0)
+        Cost O(s dim^3) per group, s = basis states sharing a bath."""
         kT = 8.617333262e-5 * T_K
         if kT <= 0:
             raise ValueError("Redfield needs T > 0")
+        if noise is not None and noise.has_pair_noise():
+            raise ValueError("coupling fluctuations are only implemented for "
+                             "the SSE (propagate_stochastic)")
         E, U = np.linalg.eigh(self._H_orth)
         U2 = U ** 2
         Eth = np.sign(U2.T @ self._carrier_sign) * E
-        G = 0.5 * self._ou_spectrum(Eth[None, :] - Eth[:, None], sigma_eV,
-                                    tau_fs, kT)
-        A = self.bath_coupling(bath, ct_scale, tt_scale)
-        Q = A.T @ A
-        kp, kk = np.nonzero(np.abs(Q) > 1e-14)
-        q = Q[kp, kk]
+        A_b, sig_b, tau_b = self.noise_baths(bath, sigma_eV, tau_fs, ct_scale,
+                                             tt_scale, noise)
+        Asig = sig_b[:, None] * A_b
         P = U.T                                 # P[:, k] = U[k, :]
-        Sel = sp.csr_matrix((np.ones(len(kp)), (np.arange(len(kp)), kp)),
-                            shape=(len(kp), self.dim))
-        # rows of L: L[k', :] = sum_k Q_k'k ((u_k' o u_k)^T G o u_k^T) U^T
-        R = (G.T @ (P[:, kp] * P[:, kk])) * P[:, kk]
-        Lrow = (Sel.T @ (R * q).T)
-        L = np.asarray(Lrow) @ U.T
-        return dict(U=U, P=P, G=G, L=L, kp=kp, kk=kk, q=q, Sel=Sel, E=E,
-                    Eth=Eth)
+        L = np.zeros((self.dim, self.dim))
+        groups = []
+        for tg in np.unique(tau_b[sig_b > 0]):
+            Ag = Asig[(tau_b == tg) & (sig_b > 0)]
+            G = 0.5 * self._ou_spectrum(Eth[None, :] - Eth[:, None], 1.0,
+                                        float(tg), kT)
+            Q = Ag.T @ Ag
+            kp, kk = np.nonzero(np.abs(Q) > 1e-14 * max(np.abs(Q).max(),
+                                                        1e-300))
+            q = Q[kp, kk]
+            Sel = sp.csr_matrix((np.ones(len(kp)), (np.arange(len(kp)), kp)),
+                                shape=(len(kp), self.dim))
+            # rows of L: L[k', :] = sum_k Q_k'k ((u_k' o u_k)^T G o u_k^T) U^T
+            R = (G.T @ (P[:, kp] * P[:, kk])) * P[:, kk]
+            L += np.asarray(Sel.T @ (R * q).T) @ U.T
+            groups.append(dict(G=G, kp=kp, kk=kk, q=q, Sel=Sel, tau=float(tg)))
+        return dict(U=U, P=P, L=L, groups=groups, E=E, Eth=Eth)
 
     def _redfield_rhs(self, rho, ops):
         """d rho/dt of the full Redfield equation (orthonormal basis):
         -i/hbar [H, rho] + K(rho) - L rho + h.c."""
         H = self._H_orth
-        U, P, G = ops['U'], ops['P'], ops['G']
-        kp, kk, q, Sel = ops['kp'], ops['kk'], ops['q'], ops['Sel']
+        U, P = ops['U'], ops['P']
         Y = U.T @ rho
-        Wp = P[:, kk] * Y[:, kp]
-        Vp = (q * P[:, kk]) * (G @ Wp)
-        K = U @ np.asarray((Sel.T @ Vp.T).T)
-        D = K - ops['L'] @ rho
+        Z = np.zeros_like(Y)
+        for g in ops['groups']:
+            kp, kk, q, Sel = g['kp'], g['kk'], g['q'], g['Sel']
+            Wp = P[:, kk] * Y[:, kp]
+            Vp = (q * P[:, kk]) * (g['G'] @ Wp)
+            Z += np.asarray((Sel.T @ Vp.T).T)
+        D = U @ Z - ops['L'] @ rho
         return (-1j / self.HBAR_EV_FS) * (H @ rho - rho @ H) + D + D.conj().T
 
     def propagate_redfield(self,
@@ -2618,7 +2921,8 @@ class TBDynamics:
                            bath: str = 'state',
                            ct_scale: float = 1.0,
                            tt_scale: float = 1.0,
-                           rtol: float = 1e-6) -> Dict:
+                           rtol: float = 1e-6,
+                           noise: Optional[NoiseModel] = None) -> Dict:
         """
         Full (non-secular) Bloch-Redfield equation, Markovian, second order
         in the system-bath coupling, with the bath spectrum of
@@ -2645,7 +2949,7 @@ class TBDynamics:
         from scipy.integrate import solve_ivp
         dim = self.dim
         ops = self._redfield_operators(sigma_eV, tau_fs, T_K, bath,
-                                       ct_scale, tt_scale)
+                                       ct_scale, tt_scale, noise)
         if np.ndim(psi0_or_rho0) == 2:
             rho_o = self._sqrt_S @ psi0_or_rho0 @ self._sqrt_S
         else:
@@ -3185,13 +3489,24 @@ def main():
     parser.add_argument("--temperature", type=float, default=300.0,
                         help="Temperature [K] of the master equation and of "
                              "the thermal initial state (default: 300)")
-    parser.add_argument("--noise-couplings", action="store_true",
-                        help="Also apply OU noise to off-diagonal coupling elements. "
-                             "Physical origin: intermolecular motions modulating J. "
-                             "More expensive than site-energy-only noise.")
-    parser.add_argument("--noise-sigma-coupling", type=float, default=None,
-                        help="Coupling noise amplitude [meV] (default: noise-sigma/3). "
-                             "Only used when --noise-couplings is set.")
+    parser.add_argument("--noise-model", default=None, metavar="FILE",
+                        help="Per-bath site-energy noise and per-pair coupling "
+                             "noise (meV, fs): lines 'site <frag> <state>|* "
+                             "<sigma> <tau> [hole|electron]', 'ct|tt <sigma> "
+                             "<tau>', 'pair <fA> <fB>|* rel <f>|abs <sigma> "
+                             "<tau>'. Entries not given use --noise-sigma, "
+                             "--noise-tau. Coupling noise: SSE only")
+    parser.add_argument("--noise-coupling-rel", type=float, default=None,
+                        metavar="F",
+                        help="Coupling fluctuations of every pair, relative "
+                             "to its effective coupling (one coordinate per "
+                             "pair; same as 'pair * rel F <tau>' in a noise "
+                             "model; SSE only)")
+    parser.add_argument("--noise-coupling-tau", type=float, default=None,
+                        metavar="FS",
+                        help="Correlation time of the coupling fluctuations "
+                             "[fs] (default: --noise-tau)")
+
     args = parser.parse_args()
 
     print("=" * 60)
@@ -3479,40 +3794,60 @@ def main():
                   f"state {args.init_state_idx}")
 
         sigma_eV = args.noise_sigma * 1e-3  # meV -> eV
-        prop = args.propagation or ('master' if sigma_eV > 0 else 'coherent')
-        if prop in ('sse', 'master') and sigma_eV <= 0:
-            raise SystemExit(f"--propagation {prop} needs --noise-sigma > 0")
-        if prop == 'coherent' and sigma_eV > 0:
-            raise SystemExit("--noise-sigma has no effect with --propagation "
-                             "coherent")
-        if prop == 'master' and getattr(args, 'noise_couplings', False):
-            raise SystemExit("--noise-couplings is only implemented for "
+        try:
+            noise = (read_noise_model(args.noise_model)
+                     if args.noise_model else None)
+        except ValueError as err:
+            raise SystemExit(str(err))
+        if args.noise_coupling_rel is not None:
+            noise = noise or NoiseModel()
+            if '*' not in noise.pair:
+                noise.pair['*'] = ('rel', args.noise_coupling_rel,
+                                   args.noise_coupling_tau or args.noise_tau)
+        has_noise = sigma_eV > 0 or noise is not None
+        prop = args.propagation or ('master' if has_noise else 'coherent')
+        if prop in ('sse', 'master') and not has_noise:
+            raise SystemExit(f"--propagation {prop} needs --noise-sigma > 0 "
+                             f"or a noise model")
+        if prop == 'coherent' and has_noise:
+            raise SystemExit("--noise-sigma/--noise-model have no effect with "
+                             "--propagation coherent")
+        if prop == 'master' and noise is not None and noise.has_pair_noise():
+            raise SystemExit("coupling fluctuations (pair entries, "
+                             "--noise-coupling-rel) are only implemented for "
                              "--propagation sse")
-        if prop == 'sse' and args.dt > args.noise_tau / 5.0:
-            print(f"  WARNING: dt={args.dt} fs > tau/5={args.noise_tau/5:.1f} fs "
-                  f"— the noise is held constant over a step, reduce --dt")
+        if prop in ('sse', 'master'):
+            A_b, sig_b, tau_b = dyn.noise_baths(
+                args.bath, sigma_eV, args.noise_tau, args.bath_ct_scale,
+                args.bath_tt_scale, noise)
+            pn = dyn.pair_noise(noise) if prop == 'sse' else []
+            act = sig_b > 0
+            print(f"  Site-energy noise: {act.sum()} of {len(sig_b)} baths "
+                  f"({args.bath}), sigma "
+                  + (f"{1e3*sig_b[act].min():.1f}-{1e3*sig_b[act].max():.1f} "
+                     f"meV, tau {tau_b[act].min():.4g}-{tau_b[act].max():.4g} "
+                     f"fs" if act.any() else "0"))
+            if pn:
+                sa = np.array([p[1] for p in pn])
+                ta = np.array([p[2] for p in pn])
+                print(f"  Coupling noise: {len(pn)} pairs, amplitude "
+                      f"{sa.min():.3g}-{sa.max():.3g} x effective coupling, "
+                      f"tau {ta.min():.4g}-{ta.max():.4g} fs")
+            taus = list(tau_b[act]) + [p[2] for p in pn]
+            if prop == 'sse' and taus and args.dt > min(taus) / 5.0:
+                print(f"  WARNING: dt={args.dt} fs > tau/5={min(taus)/5:.1f} "
+                      f"fs — the noise is held constant over a step, reduce "
+                      f"--dt")
 
         if prop == 'sse':
             print(f"  Propagation: stochastic Schroedinger equation "
-                  f"(pure dephasing, no detailed balance)")
-            print(f"  Noise: sigma={args.noise_sigma} meV, "
-                  f"tau={args.noise_tau} fs, "
+                  f"(pure dephasing, no detailed balance), "
                   f"{args.n_realisations} realisations")
-            noise_on_coup = getattr(args, 'noise_couplings', False)
-            sigma_coup_eV = (args.noise_sigma_coupling * 1e-3
-                             if args.noise_sigma_coupling is not None
-                             else None)
-            if noise_on_coup:
-                coup_str = (f"{args.noise_sigma_coupling:.1f}"
-                            if args.noise_sigma_coupling is not None
-                            else f"{args.noise_sigma/3:.1f}")
-                print(f"  Coupling noise: sigma={coup_str} meV")
             dyn_result = dyn.propagate_stochastic(
                 psi0, args.t_max, args.dt,
                 sigma_eV=sigma_eV, tau_fs=args.noise_tau,
                 n_realisations=args.n_realisations,
-                noise_on_couplings=noise_on_coup,
-                sigma_coupling_eV=sigma_coup_eV, bath=args.bath,
+                noise=noise, bath=args.bath,
                 ct_scale=args.bath_ct_scale, tt_scale=args.bath_tt_scale)
             if dyn_result['decoherence_time'] is not None:
                 print(f"  Decoherence time: "
@@ -3520,9 +3855,8 @@ def main():
             dyn_mode = 'sse'
         elif prop == 'master':
             print(f"  Propagation: thermalising master equation "
-                  f"({args.master_form}) at {args.temperature} K (bath: "
-                  f"sigma={args.noise_sigma} meV, tau={args.noise_tau} fs)")
-            markov = sigma_eV * args.noise_tau / dyn.HBAR_EV_FS
+                  f"({args.master_form}) at {args.temperature} K")
+            markov = float(np.max(sig_b * tau_b)) / dyn.HBAR_EV_FS
             if markov > 1.0:
                 print(f"  WARNING: sigma*tau/hbar = {markov:.2f} > 1: slow "
                       f"bath, the Markovian master equation is not valid "
@@ -3531,7 +3865,7 @@ def main():
                 psi0, args.t_max, args.dt, sigma_eV=sigma_eV,
                 tau_fs=args.noise_tau, T_K=args.temperature, bath=args.bath,
                 ct_scale=args.bath_ct_scale, tt_scale=args.bath_tt_scale,
-                form=args.master_form)
+                form=args.master_form, noise=noise)
             if args.master_form == 'davies':
                 sr = dyn_result['secular_ratio']
                 print(f"  Secular ratio (median hbar*rate/level gap): "
