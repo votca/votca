@@ -9,10 +9,10 @@ directory as arguments.
 import os
 import shutil
 import sys
-import xml.etree.ElementTree as ET
+import xml.etree.ElementTree as ET  # nosec B405
 
 source, target = sys.argv[1], sys.argv[2]
-root = ET.parse(os.path.join(source, "qmmm_relaxed.jobs")).getroot()
+root = ET.parse(os.path.join(source, "qmmm_relaxed.jobs")).getroot()  # nosec B314
 geometry = root.find(".//geometry")
 if geometry is None:
     sys.exit("no geometry block in the qmmm_relaxed output")
@@ -20,7 +20,7 @@ lines = []
 for atom in geometry.findall("atom"):
     x, y, z = (float(v) for v in atom.text.split())
     lines.append(f"{atom.get('element')} {x:.10f} {y:.10f} {z:.10f}")
-with open(os.path.join(target, "geometry.xyz"), "w") as f:
+with open(os.path.join(target, "geometry.xyz"), "w", encoding="utf-8") as f:
     f.write(f"{len(lines)}\nqmmm_relaxed geometry\n" + "\n".join(lines) + "\n")
 orbs = [os.path.join(d, n) for d, _, files in os.walk(source)
         for n in files if n == "qmregion_final.orb"]

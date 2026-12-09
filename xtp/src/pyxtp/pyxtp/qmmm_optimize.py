@@ -45,14 +45,21 @@ with LJ, D3 within the QM region only.
 Units: ASE units (eV, Angstrom) towards the optimizer; the job output gives
 E_tot in eV and the forces in Hartree/Bohr.
 """
+# Optional dependencies (h5py, dftd3, sella, ase.optimize) are imported where
+# they are used; the calculator and optimizer classes carry many settings.
+# pylint: disable=import-outside-toplevel,too-many-instance-attributes
+# pylint: disable=too-many-arguments,too-many-positional-arguments
+# pylint: disable=too-many-locals
 
 from __future__ import annotations
 
 import os
 import re
 import shutil
-import subprocess
-import xml.etree.ElementTree as ET
+# subprocess runs xtp_parallel with a fixed argument list; the XML files
+# parsed here are VOTCA's own options and job files, not untrusted input
+import subprocess  # nosec B404
+import xml.etree.ElementTree as ET  # nosec B405
 from typing import List, Optional, Sequence
 
 import numpy as np
@@ -80,7 +87,7 @@ def environment_from_checkpoint(checkpoint: str):
         return v.decode() if isinstance(v, bytes) else str(v)
 
     with h5py.File(checkpoint, "r") as h5:
-        for name, region in h5.items():
+        for region in h5.values():
             rtype = text(np.ravel(region.attrs.get("type", [""]))[0])
             if rtype == "qmregion":
                 atoms = region["QMdata/qmmolecule/qmatoms"][()].ravel()
@@ -94,7 +101,7 @@ def environment_from_checkpoint(checkpoint: str):
             for seg in region["segments"].values():
                 for site in seg[dataset][()].ravel():
                     el = text(site["type"])
-                    if atomic_numbers.get(el, 0) == 0:  # also ASE's dummy X
+                    if not atomic_numbers.get(el, 0):  # also ASE's dummy X
                         continue
                     env_symbols.append(el)
                     env_positions.append([site["posX"], site["posY"], site["posZ"]])
@@ -164,7 +171,7 @@ class D3Dispersion:
     def env_energy(self) -> float:
         """D3 energy of the environment alone (eV), a constant."""
         if self._env_energy is None:
-            if len(self.env_symbols) == 0:
+            if not self.env_symbols:
                 self._env_energy = 0.0
             else:
                 res = self._model(self.env_symbols, self.env_positions).get_dispersion(
@@ -178,12 +185,12 @@ class D3Dispersion:
         nqm = len(symbols)
         syms = list(symbols)
         pos = np.asarray(positions, dtype=float).reshape(-1, 3)
-        if self.environment and len(self.env_symbols):
+        if self.environment and self.env_symbols:
             syms = syms + self.env_symbols
             pos = np.vstack([pos, self.env_positions])
         res = self._model(syms, pos).get_dispersion(self.param, grad=True)
         energy = res["energy"] * units.Hartree
-        if self.environment and len(self.env_symbols):
+        if self.environment and self.env_symbols:
             energy -= self.env_energy()
         forces = -res["gradient"][:nqm] * units.Hartree / units.Bohr
         return energy, forces
@@ -200,7 +207,7 @@ def _vector(text: str) -> List[float]:
 def read_job_output(jobfile: str):
     """Energy (eV), forces (Hartree/Bohr), elements, positions (Angstrom),
     initial and final state of the single job in ``jobfile``."""
-    root = ET.parse(jobfile).getroot()
+    root = ET.parse(jobfile).getroot()  # nosec B314
     job = root.find("job")
     if job is None:
         raise QMMMJobError(f"{jobfile}: no job")
@@ -288,6 +295,8 @@ class LennardJones:
 
     def set_environment(self, symbols: Sequence[str], positions: np.ndarray,
                         qm_positions: Optional[np.ndarray] = None) -> None:
+        """Set the environment atoms (symbols, positions in Angstrom); atoms
+        without parameters are left out."""
         positions = np.asarray(positions, dtype=float).reshape(-1, 3)
         keep = np.array([s in self.env_params for s in symbols], dtype=bool)
         self.missing = sorted({s for s in symbols if s not in self.env_params})
@@ -317,7 +326,7 @@ class LennardJones:
     def __call__(self, symbols: Sequence[str], positions: np.ndarray):
         """Energy (eV) and forces on the QM atoms (eV/Angstrom)."""
         pos = np.asarray(positions, dtype=float).reshape(-1, 3)
-        if len(self.env_symbols) == 0:
+        if not self.env_symbols:
             return 0.0, np.zeros_like(pos)
         sq, eq = self._qm_params(symbols)
         sig = 0.5 * (sq[:, None] + self._sig[None, :])
@@ -362,7 +371,7 @@ class QMMMCalculator(Calculator):
         super().__init__(**kwargs)
         self.setup = os.path.abspath(setup)
         self.options_file = os.path.join(self.setup, options)
-        self.options_tree = ET.parse(self.options_file)
+        self.options_tree = ET.parse(self.options_file)  # nosec B314
         qmmm = self.options_tree.getroot().find("qmmm")
         if qmmm is None:
             raise ValueError(f"{self.options_file}: expected <options><qmmm>")
@@ -390,7 +399,8 @@ class QMMMCalculator(Calculator):
 
     # ---- setup -------------------------------------------------------------
     def _select_job(self, job_id):
-        jobs = ET.parse(self.jobfile).getroot().findall("job")
+        jobs = ET.parse(self.jobfile).getroot().findall(  # nosec B314
+            "job")
         if not jobs:
             raise ValueError(f"{self.jobfile}: no jobs")
         if job_id is None:
@@ -400,7 +410,7 @@ class QMMMCalculator(Calculator):
             if len(matches) != 1:
                 raise ValueError(f"{self.jobfile}: no unique job with id {job_id}")
             job = matches[0]
-        job = ET.fromstring(ET.tostring(job))
+        job = ET.fromstring(ET.tostring(job))  # nosec B314
         for tag in ("output", "host", "time"):
             for child in job.findall(tag):
                 job.remove(child)
@@ -411,7 +421,8 @@ class QMMMCalculator(Calculator):
         return job
 
     def _write_options(self, stepdir: str, geometry: bool) -> None:
-        tree = ET.ElementTree(ET.fromstring(ET.tostring(self.options_tree.getroot())))
+        tree = ET.ElementTree(ET.fromstring(  # nosec B314
+            ET.tostring(self.options_tree.getroot())))
         qmmm = tree.getroot().find("qmmm")
         jf = qmmm.find("job_file")
         if jf is None:
@@ -448,7 +459,7 @@ class QMMMCalculator(Calculator):
                 continue
             os.symlink(src, os.path.join(stepdir, entry))
         root = ET.Element("jobs")
-        root.append(ET.fromstring(ET.tostring(self.job)))
+        root.append(ET.fromstring(ET.tostring(self.job)))  # nosec B314
         ET.ElementTree(root).write(os.path.join(stepdir, "jobs.xml"))
 
     # ---- running -----------------------------------------------------------
@@ -459,18 +470,21 @@ class QMMMCalculator(Calculator):
         stepdir = os.path.join(self.workdir, f"step_{self.nsteps:03d}")
         self._prepare_step(stepdir)
         if positions is not None:
-            with open(os.path.join(stepdir, "geometry.xyz"), "w") as f:
+            with open(os.path.join(stepdir, "geometry.xyz"), "w",
+                      encoding="utf-8") as f:
                 f.write(f"{len(elements)}\nqmmm_optimize step {self.nsteps}\n")
                 for el, r in zip(elements, positions):
                     f.write(f"{el} {r[0]:.10f} {r[1]:.10f} {r[2]:.10f}\n")
         self._write_options(stepdir, positions is not None)
         cmd = [self.executable, "-e", "qmmm", "-o", "qmmm.xml", "-f",
                self.statefile, "-t", "1", "-x", str(self.threads), "-j", "run"]
-        with open(os.path.join(stepdir, "run.log"), "w") as log:
-            proc = subprocess.run(cmd, cwd=stepdir, stdout=log,
-                                  stderr=subprocess.STDOUT)
+        # fixed argument list, no shell; the return code is checked below
+        with open(os.path.join(stepdir, "run.log"), "w",
+                  encoding="utf-8") as log:
+            proc = subprocess.run(cmd, cwd=stepdir, stdout=log,  # nosec B603
+                                  stderr=subprocess.STDOUT, check=False)
         try:
-            if proc.returncode != 0:
+            if proc.returncode:
                 raise QMMMJobError(f"xtp_parallel exited with {proc.returncode}")
             result = read_job_output(os.path.join(stepdir, "jobs.xml"))
         except QMMMJobError as err:
@@ -534,8 +548,10 @@ class QMMMCalculator(Calculator):
         atoms.calc = self
         return atoms
 
-    def calculate(self, atoms=None, properties=("energy", "forces"),
+    def calculate(self, atoms=None,  # pylint: disable=dangerous-default-value
+                  properties=("energy", "forces"),
                   system_changes=all_changes):
+        """ASE calculate: one qmmm job at the positions of atoms."""
         super().calculate(atoms, properties, system_changes)
         pos = self.atoms.get_positions()
         res = None
