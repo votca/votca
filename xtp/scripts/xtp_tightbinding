@@ -16,22 +16,6 @@
 #
 #
 
-VERSION = '@PROJECT_VERSION@ #VOTCA_GIT_ID#'
-PROGTITLE = 'THE VOTCA::XTP Tight-Binding Module'
-PROGDESCR = 'Builds a fragment DFT/GW/BSE Tight-Binding Hamiltonians and solves,...'
-VOTCAHEADER = f"""
-==================================================
-========   VOTCA (http://www.votca.org)   ========
-==================================================
-
-{PROGTITLE}
-
-please read and cite: @PROJECT_CITATION@
-and submit bugs to @PROJECT_CONTACT@
-xtp_tightbinding, version {VERSION}
-
-"""
-
 """
 TB Hamiltonian assembler, solver, and dynamics for VOTCA IQM output files.
 
@@ -108,8 +92,8 @@ direct FE-TT coupling is not included; TT states of different pairs
 couple only with --tt-separation). TT is orthogonal to all other basis
 states (S_CT_TT = 0). TT is a kept state of the adaptive CT treatment:
 downfolded pairs get the effective FE-TT couplings and the second-order
-TT shift from the same van Vleck Hamiltonian. TT has no transition dipole; in fragment populations it
-counts 0.5/0.5 for its two fragments like a CT state; the TT weight of
+TT shift from the same van Vleck Hamiltonian. TT has no transition dipole;
+in fragment populations it counts 0.5/0.5 for its two fragments like a CT state; the TT weight of
 eigenstates and the TT population in dynamics are reported separately.
 
 Triplet separation (--tt-separation, with --sf): adds the triplet pairs
@@ -152,9 +136,10 @@ Coherent wavepacket dynamics
         valid when level spacings exceed hbar * rates; in extended systems
         it spreads local excitations unphysically fast (secular ratio
         reported). Valid regime of both: sigma*tau/hbar < 1 (Markov) and
-        reorganisation sigma^2/(2kT) small against the couplings. Second order in the system-bath coupling (weak coupling,
-        one-phonon): relaxation over gaps much larger than hbar/tau is
-        suppressed by the Lorentzian tail of the OU spectrum. Incoherent
+        reorganisation sigma^2/(2kT) small against the couplings. Second order
+        in the system-bath coupling (weak coupling, one-phonon): relaxation
+        over gaps much larger than hbar/tau is suppressed by the Lorentzian tail of the OU
+        spectrum. Incoherent
         (Marcus) hopping in the strong-coupling limit is the domain of the
         kmc calculators of xtp.
 
@@ -255,21 +240,47 @@ Usage
         --propagation sse --noise-model noise.txt --t-max 1000 --dt 2
 """
 
+# Variable names follow the physics notation (H, S, E, J, kT, ...); the
+# assembler and the propagators carry many settings and observables.
+# pylint: disable=invalid-name,too-many-lines,too-many-locals
+# pylint: disable=too-many-arguments,too-many-positional-arguments
+# pylint: disable=too-many-branches,too-many-statements
+# pylint: disable=too-many-instance-attributes
+# Keyword dict() for result records and explicit branch/continue pairs are kept
+# for readability next to the formulas they implement.
+# pylint: disable=use-dict-literal,no-else-continue
+
+import argparse
+import warnings
+import xml.etree.ElementTree as ET  # nosec B405
+from dataclasses import dataclass, field
+from typing import Dict, List, Tuple, Optional
+
 import numpy as np
-import xml.etree.ElementTree as ET
+import scipy.linalg as la
+from scipy.integrate import solve_ivp
+import scipy.sparse as sp
+import scipy.sparse.linalg as spla
+from scipy.sparse.linalg import expm_multiply
 try:
     import h5py
     HAS_HDF5 = True
 except ImportError:
     HAS_HDF5 = False
-import scipy.linalg as la
-import scipy.sparse as sp
-import scipy.sparse.linalg as spla
-from scipy.sparse.linalg import expm_multiply
-from dataclasses import dataclass, field
-from typing import Dict, List, Tuple, Optional
-import warnings
-import argparse
+
+VERSION = '@PROJECT_VERSION@ #VOTCA_GIT_ID#'
+VOTCAHEADER = f"""
+==================================================
+========   VOTCA (http://www.votca.org)   ========
+==================================================
+
+THE VOTCA::XTP tight-binding Hamiltonians and quantum dynamics
+
+please read and cite: @PROJECT_CITATION@
+and submit bugs to @PROJECT_CONTACT@
+xtp_tightbinding, version {VERSION}
+
+"""
 
 
 # =============================================================================
@@ -278,6 +289,7 @@ import argparse
 
 @dataclass
 class BSEDiagnostics:
+    """Per-segment diagnostics of the BSE (excitonic) state selection."""
     xi: float
     pt_rm_discrepancy_eV: float
     downfolding_safe: bool
@@ -285,6 +297,7 @@ class BSEDiagnostics:
 
 @dataclass
 class DFTDiagnostics:
+    """Per-segment diagnostics of the DFT orbital selection."""
     min_S_eigenvalue: float
     basis_ok: bool
 
@@ -352,6 +365,7 @@ class PairData:
 
     @property
     def downfolding_safe(self) -> bool:
+        """Whether the CT downfolding is perturbatively safe (small mixing)."""
         if isinstance(self.diagnostics, BSEDiagnostics):
             return self.diagnostics.downfolding_safe
         return True  # DFT has no CT downfolding
@@ -393,14 +407,18 @@ def parse_dft_carrier(node, frag_A: int, frag_B: int,
         mosA = mono.find("fragmentA").findall("mo")
         mosB = mono.find("fragmentB").findall("mo")
         # Support both old format (eV) and new format (eV_KS / eV_QP)
-        def _ks(m): return float(m.get("eV_KS") or m.get("eV"))
-        def _qp(m): return m.get("eV_QP")
+
+        def _ks(m):
+            return float(m.get("eV_KS") or m.get("eV"))
+
+        def _qp(m):
+            return m.get("eV_QP")
         monA = np.array([_ks(e) for e in mosA])
         monB = np.array([_ks(e) for e in mosB])
-        monA_QP = np.array([float(_qp(e)) for e in mosA]) \
-                  if all(_qp(e) is not None for e in mosA) else None
-        monB_QP = np.array([float(_qp(e)) for e in mosB]) \
-                  if all(_qp(e) is not None for e in mosB) else None
+        monA_QP = (np.array([float(_qp(e)) for e in mosA])
+                   if all(_qp(e) is not None for e in mosA) else None)
+        monB_QP = (np.array([float(_qp(e)) for e in mosB])
+                   if all(_qp(e) is not None for e in mosB) else None)
     else:
         monA = monB = monA_QP = monB_QP = None
 
@@ -462,6 +480,7 @@ def parse_bse_spin(node, frag_A: int, frag_B: int,
         monA = np.array([float(e.get("eV")) for e in energiesA])
         monB = np.array([float(e.get("eV")) for e in energiesB])
         # transition dipoles [e*bohr] — present for singlets, absent for triplets
+
         def _parse_tdips(energy_nodes):
             if energy_nodes and energy_nodes[0].get("tdx") is not None:
                 return np.array([[float(e.get("tdx")),
@@ -490,7 +509,6 @@ def parse_bse_spin(node, frag_A: int, frag_B: int,
             f"No <tb_matrices> found for pair {frag_A}-{frag_B} ({model}). "
             f"Re-run bsecoupling with output_tb=true in the calculator "
             f"options to generate TB Hamiltonian output.")
-    nFE = int(tb.get("n_FE"))
     nCT = int(tb.get("n_CT"))
     # infer n_A and n_B from state labels
     stateA_labels = sorted(set(c.get("stateA") for c in node.findall("coupling")))
@@ -510,7 +528,6 @@ def parse_bse_spin(node, frag_A: int, frag_B: int,
     # a unit diagonal of S, so normalise the states here: H -> N H N,
     # S -> N S N with N = diag(S)^-1/2 (the TT couplings H_CT_TT already
     # refer to normalised CT states).
-    nF = H_FF.shape[0]
     nF_ = 1.0 / np.sqrt(np.diag(S_FF))
     H_FF = H_FF * np.outer(nF_, nF_)
     S_FF = S_FF * np.outer(nF_, nF_)
@@ -590,7 +607,7 @@ def parse_jobs_xml(filepath: str, model: str) -> Tuple[List[PairData], List[int]
         raise ValueError(f"model must be one of hole/electron/singlet/triplet/transport, "
                          f"got '{model}'")
 
-    root = ET.parse(filepath).getroot()
+    root = ET.parse(filepath).getroot()  # nosec B314
     pairs = []
     frag_set = set()
 
@@ -781,7 +798,7 @@ def read_energy_file(path: str) -> Tuple[Dict, Dict]:
     """
     fe: Dict = {}
     tt: Dict = {}
-    with open(path) as fh:
+    with open(path, encoding="utf-8") as fh:
         for n, line in enumerate(fh, 1):
             tok = line.split('#', 1)[0].split()
             if not tok:
@@ -802,10 +819,10 @@ def read_energy_file(path: str) -> Tuple[Dict, Dict]:
                     if len(tok) != 3 or int(tok[1]) < 1:
                         raise ValueError
                     fe[(int(tok[0]), int(tok[1]) - 1)] = float(tok[2])
-            except ValueError:
+            except ValueError as exc:
                 raise ValueError(f"{path}:{n}: expected '<frag> <state> <eV>', "
                                  f"'TT <fragA> <fragB> <eV>' or 'H|E <frag> "
-                                 f"<level> <eV>', got '{line.strip()}'")
+                                 f"<level> <eV>', got '{line.strip()}'") from exc
     return fe, tt
 
 
@@ -831,6 +848,7 @@ class NoiseModel:
     pair: Dict = field(default_factory=dict)
 
     def has_pair_noise(self) -> bool:
+        """Whether pair-coupling fluctuations are active."""
         return any(v[1] != 0.0 for v in self.pair.values())
 
 
@@ -854,7 +872,7 @@ def read_noise_model(path: str) -> NoiseModel:
             raise ValueError
         return x
 
-    with open(path) as fh:
+    with open(path, encoding="utf-8") as fh:
         for n, line in enumerate(fh, 1):
             tok = line.split('#', 1)[0].split()
             if not tok:
@@ -891,12 +909,12 @@ def read_noise_model(path: str) -> NoiseModel:
                     nm.pair[key] = (kind, val, tau)
                 else:
                     raise ValueError
-            except ValueError:
+            except ValueError as exc:
                 raise ValueError(
                     f"{path}:{n}: expected 'site <frag> <state>|* <sigma> "
                     f"<tau> [hole|electron]', 'ct|tt <sigma> <tau>' or 'pair "
                     f"<fA> <fB>|* rel <f>|abs <sigma> <tau>' (meV, fs), got "
-                    f"'{line.strip()}'")
+                    f"'{line.strip()}'") from exc
     return nm
 
 
@@ -904,7 +922,7 @@ def read_positions(path: str, fragments: List[int]) -> np.ndarray:
     """Fragment positions for --positions (Angstrom): lines
     '<fragment id> <x> <y> <z>'; every fragment of the model is needed."""
     pos: Dict[int, np.ndarray] = {}
-    with open(path) as fh:
+    with open(path, encoding="utf-8") as fh:
         for n, line in enumerate(fh, 1):
             tok = line.split('#', 1)[0].split()
             if not tok:
@@ -991,6 +1009,9 @@ class TBAssembler:
                      (pairs[0].model if pairs else None)
         self.explicit_ct = explicit_ct
         self.sf = sf
+        self._site_energy_source = ""
+        self._pair_offdiag: Dict = {}
+        self.pair_coupling_blocks: Dict = {}
         self.tt_separation = tt_separation
         self.tt_max_hops = tt_max_hops
         if tt_separation and not sf:
@@ -1064,11 +1085,13 @@ class TBAssembler:
                 n_elec_frag[p.frag_B] = p.n_B
             for frag in self.fragments:
                 for i in range(n_hole_frag.get(frag, 0)):
-                    self.state_idx[(frag, i, 'hole')] = idx; idx += 1
+                    self.state_idx[(frag, i, 'hole')] = idx
+                    idx += 1
             self._elec_start = idx
             for frag in self.fragments:
                 for i in range(n_elec_frag.get(frag, 0)):
-                    self.state_idx[(frag, i, 'electron')] = idx; idx += 1
+                    self.state_idx[(frag, i, 'electron')] = idx
+                    idx += 1
             self.explicit_CT_pairs = []
             self.downfolded_pairs = list(self.pairs)
             self.total_dim = idx
@@ -1253,7 +1276,7 @@ class TBAssembler:
         )
 
         if has_monomer:
-            collected: Dict[Tuple[int,int], List[float]] = {}
+            collected: Dict[Tuple[int, int], List[float]] = {}
             for p in self.pairs:
                 for i, eps in enumerate(p.monomer_energies_A):
                     collected.setdefault((p.frag_A, i), []).append(eps)
@@ -1285,7 +1308,7 @@ class TBAssembler:
                 key = (p.frag_B, j)
                 energy_sum[key] = energy_sum.get(key, 0.0) + p.H_BB[j, j]
                 energy_count[key] = energy_count.get(key, 0) + 1
-        return ({k: energy_sum[k]/energy_count[k] for k in energy_sum},
+        return ({k: v / energy_count[k] for k, v in energy_sum.items()},
                 "dimer-projected diagonal averaged over the pairs"
                 + (" (fallback)" if self.fe_reference == 'monomer' else ""))
 
@@ -1341,8 +1364,7 @@ class TBAssembler:
                 if use_qp and p.monomer_energies_B_QP is None:
                     warnings.warn(f"QP energies unavailable for pair "
                                   f"{p.frag_A}-{p.frag_B} frag B: using KS")
-                for frag, n, mono in [(p.frag_A, p.n_A, mono_A),
-                                      (p.frag_B, p.n_B, mono_B)]:
+                for frag, mono in [(p.frag_A, mono_A), (p.frag_B, mono_B)]:
                     if mono is not None:
                         for i, eps in enumerate(mono):
                             collected.setdefault((frag, i), []).append(eps)
@@ -1385,6 +1407,11 @@ class TBAssembler:
         if sparse:
             return sp.csr_matrix(H), sp.csr_matrix(S)
         return H, S
+
+    @property
+    def site_energy_source(self) -> str:
+        """Where the site energies of the last assemble() came from."""
+        return self._site_energy_source
 
     def _own(self, key, a, b, h, s=0.0):
         """Record that pair `key` contributes h (and overlap s) to the
@@ -1483,14 +1510,14 @@ class TBAssembler:
             for k in range(p.n_CT):
                 kc = self.CT_idx[(p.frag_A, p.frag_B, k)]
                 H[kc, kc] = p.H_CT_CT[k, k]
-                for l in range(p.n_CT):
-                    if l != k:
-                        lc = self.CT_idx[(p.frag_A, p.frag_B, l)]
-                        H[kc, lc] = p.H_CT_CT[k, l]
-                        S[kc, lc] = p.S_CT_CT[k, l]
-                        if k < l:
+                for m in range(p.n_CT):
+                    if m != k:
+                        lc = self.CT_idx[(p.frag_A, p.frag_B, m)]
+                        H[kc, lc] = p.H_CT_CT[k, m]
+                        S[kc, lc] = p.S_CT_CT[k, m]
+                        if k < m:
                             self._own((p.frag_A, p.frag_B), kc, lc,
-                                      p.H_CT_CT[k, l], p.S_CT_CT[k, l])
+                                      p.H_CT_CT[k, m], p.S_CT_CT[k, m])
 
         # --- triplet pair states (sf): orthogonal to all other states;
         # with explicit CT they couple to the CT states of their pair ---
@@ -1655,6 +1682,7 @@ class TBAssembler:
         return H, S
 
     def basis_labels(self) -> List[str]:
+        """Labels of the basis states in Hamiltonian order."""
         labels = [''] * self.total_dim
         if self.model == 'transport':
             for (frag, i, carrier), idx in self.state_idx.items():
@@ -1674,7 +1702,7 @@ class TBAssembler:
     def pair_state_items(self):
         """(fA, fB, global index) of all states shared by two fragments
         (CT and TT); they count 0.5/0.5 in fragment populations."""
-        for (fA, fB, k), idx in self.CT_idx.items():
+        for (fA, fB, _), idx in self.CT_idx.items():
             yield fA, fB, idx
         for (fA, fB), idx in self.TT_idx.items():
             yield fA, fB, idx
@@ -1761,8 +1789,8 @@ class TBSolver:
         eV2Hrt = 1.0 / 27.211386245988
 
         f = np.zeros(len(evals))
-        for n in range(len(evals)):
-            mu_n = mu_basis.T @ evecs[:, n]      # (3,)
+        for n, evec in enumerate(evecs.T):
+            mu_n = mu_basis.T @ evec             # (3,)
             d_sq = float(np.dot(mu_n, mu_n))     # |<0|mu|n>|^2 in e^2*bohr^2
             f[n] = (2.0 / 3.0) * (evals[n] * eV2Hrt) * d_sq
         return f
@@ -1798,7 +1826,7 @@ class TBSolver:
         e1 = e_max if e_max is not None else evals[-1] + 3 * gamma_eV
         E = np.linspace(e0, e1, n_points)
         A = np.zeros(n_points)
-        for n, (f_n, E_n) in enumerate(zip(f, evals)):
+        for f_n, E_n in zip(f, evals):
             if f_n < 1e-10:
                 continue
             if lineshape == 'lorentzian':
@@ -1837,13 +1865,13 @@ class TBSolver:
 
         if assembler.model == 'transport':
             for key, idx in assembler.state_idx.items():
-                if key[2] == 'hole':   hole_w += w[idx]
-                else:                  elec_w += w[idx]
+                if key[2] == 'hole':
+                    hole_w += w[idx]
+                else:
+                    elec_w += w[idx]
 
         return {'fragments': frag_w, 'FE': fe_w, 'CT': ct_w, 'TT': tt_w,
                 'hole': float(hole_w), 'electron': float(elec_w)}
-
-
 
 
 # =============================================================================
@@ -1928,10 +1956,10 @@ class TBDynamics:
             raise ValueError(
                 f"Overlap matrix S has eigenvalue {evals_S.min():.2e} — "
                 f"basis is near-linearly-dependent, dynamics ill-defined.")
-        sqrt_S  = evecs_S @ np.diag(np.sqrt(evals_S))  @ evecs_S.T
+        sqrt_S = evecs_S @ np.diag(np.sqrt(evals_S))  @ evecs_S.T
         isqrt_S = evecs_S @ np.diag(1.0/np.sqrt(evals_S)) @ evecs_S.T
 
-        self._sqrt_S  = sqrt_S
+        self._sqrt_S = sqrt_S
         self._isqrt_S = isqrt_S
         self._orthogonal = bool(np.allclose(S_dense, np.eye(len(S_dense)),
                                             atol=1e-14))
@@ -1941,10 +1969,10 @@ class TBDynamics:
         if assembler.model == 'hole':
             self._carrier_sign[:] = -1.0
         elif assembler.model == 'transport':
-            for (frag, i, carrier), idx in assembler.state_idx.items():
+            for (_, _, carrier), idx in assembler.state_idx.items():
                 if carrier == 'hole':
                     self._carrier_sign[idx] = -1.0
-        self._H_orth  = isqrt_S @ H_dense @ isqrt_S  # H̃ in orthonormal basis
+        self._H_orth = isqrt_S @ H_dense @ isqrt_S  # H̃ in orthonormal basis
         self._H_dense = H_dense  # original, for noise perturbation
 
         # fragment weight matrix (1 per fragment state, 0.5/0.5 for CT/TT)
@@ -2085,7 +2113,7 @@ class TBDynamics:
         weights /= weights.sum()
         # ρ₀ = Σ_n p_n |n><n|  in site basis
         rho = np.zeros((self.dim, self.dim), dtype=complex)
-        for n, (p, evec) in enumerate(zip(weights, evecs.T)):
+        for p, evec in zip(weights, evecs.T):
             rho += p * np.outer(evec, evec.conj())
         return rho
 
@@ -2130,13 +2158,13 @@ class TBDynamics:
         n_t = len(t_steps)
 
         populations = np.zeros((self.n_frags, n_t))
-        tt_pop      = np.zeros(n_t)
-        tt_sep      = np.zeros(n_t)
-        purity      = np.ones(n_t)   # always 1 for pure state
-        entropy     = np.zeros(n_t)  # always 0 for pure state
-        ipr_arr     = np.zeros(n_t)
-        msd_arr     = np.zeros(n_t) if self.fragment_positions is not None else None
-        spread_t    = np.zeros((n_t, 3, 3)) if msd_arr is not None else None
+        tt_pop = np.zeros(n_t)
+        tt_sep = np.zeros(n_t)
+        purity = np.ones(n_t)   # always 1 for pure state
+        entropy = np.zeros(n_t)  # always 0 for pure state
+        ipr_arr = np.zeros(n_t)
+        msd_arr = np.zeros(n_t) if self.fragment_positions is not None else None
+        spread_t = np.zeros((n_t, 3, 3)) if msd_arr is not None else None
         psi_history = np.zeros((self.dim, n_t), dtype=complex)
 
         if store_coherences:
@@ -2171,7 +2199,6 @@ class TBDynamics:
             if msd_arr is not None:
                 spread_t[ti] = self._spread_tensor(populations[:, ti])
                 msd_arr[ti] = np.trace(spread_t[ti])
-
 
         result = dict(t=t_steps, populations=populations,
                       purity=purity, entropy=entropy,
@@ -2265,7 +2292,7 @@ class TBDynamics:
                           f"noise is held constant over each step, reduce dt")
 
         # initial states of all realisations (orthonormal basis), (dim, N)
-        is_mixed_init = (np.ndim(psi0_or_rho0) == 2)
+        is_mixed_init = np.ndim(psi0_or_rho0) == 2
         if is_mixed_init:
             # sample pure states from rho0 = sum_n p_n |n><n| (site basis)
             rho_o = self._sqrt_S @ psi0_or_rho0 @ self._sqrt_S
@@ -2516,7 +2543,7 @@ class TBDynamics:
                              f"couplings: {unknown}")
         dim = self.dim
         isq = self._isqrt_S
-        for key, (r, c, hv, sv, kv) in blocks.items():
+        for key, (r, c, _, _, kv) in blocks.items():
             spec = noise.pair.get(key, noise.pair.get('*'))
             if spec is None or spec[1] == 0.0 or not np.any(kv):
                 continue
@@ -2547,7 +2574,7 @@ class TBDynamics:
             A = np.zeros((self.n_frags, self.dim))
             for key, idx in asm.state_idx.items():
                 A[self.frag_to_idx[key[0]], idx] = 1.0
-            for (fA, fB, k), idx in asm.CT_idx.items():
+            for (fA, fB, _), idx in asm.CT_idx.items():
                 A[self.frag_to_idx[fA], idx] = 1.0 / np.sqrt(2.0)
                 A[self.frag_to_idx[fB], idx] = 1.0 / np.sqrt(2.0)
             for (fA, fB), idx in asm.TT_idx.items():
@@ -2818,7 +2845,7 @@ class TBDynamics:
         coh_scalar = rho_e.astype(complex).copy()
         coh_vecs = {key: rho_e[np.ix_(clusters[key[0]], clusters[key[1]])]
                     .reshape(-1, order='F') for key in coh_maps}
-        for ti, t in enumerate(t_steps):
+        for ti in range(n_t):
             if ti > 0:
                 x = P_blk @ x
                 for key in coh_vecs:
@@ -2967,7 +2994,6 @@ class TBDynamics:
 
         Returns the keys of propagate_master plus 'min_eigenvalue'.
         """
-        from scipy.integrate import solve_ivp
         dim = self.dim
         ops = self._redfield_operators(sigma_eV, tau_fs, T_K, bath,
                                        ct_scale, tt_scale, noise)
@@ -2980,7 +3006,7 @@ class TBDynamics:
         t_steps = np.arange(0.0, t_max_fs + dt_fs, dt_fs)
         t_steps = t_steps[t_steps <= t_max_fs + 1e-9]
 
-        def rhs(t, y):
+        def rhs(_t, y):
             return self._redfield_rhs(y.reshape(dim, dim), ops).ravel()
 
         sol = solve_ivp(rhs, (0.0, t_steps[-1]), rho_o.ravel(),
@@ -3171,6 +3197,7 @@ def write_dynamics_hdf5(filepath: str,
 # HDF5 output
 # =============================================================================
 
+
 def write_hdf5(filepath: str,
                assembler: TBAssembler,
                solver: 'TBSolver',
@@ -3291,7 +3318,6 @@ def write_hdf5(filepath: str,
     # transition dipoles per eigenstate
     if f_osc is not None:
         mu_basis = assembler.basis_dipoles
-        eV2Hrt = 1.0 / 27.211386245988
         td_states = np.array([mu_basis.T @ evecs[:, n] for n in range(n_states)])
 
     with h5py.File(filepath, 'w') as f:
@@ -3301,20 +3327,20 @@ def write_hdf5(filepath: str,
         meta.attrs['n_fragments'] = n_frags
         meta.attrs['n_states'] = n_states
         meta.attrs['basis_dim'] = dim
-        meta.attrs['site_energy_source'] = assembler._site_energy_source
+        meta.attrs['site_energy_source'] = assembler.site_energy_source
         meta.attrs['explicit_ct'] = assembler.explicit_ct
         meta.attrs['fragment_ids'] = np.array(fragments, dtype=np.int32)
 
         # --- basis ---
         bas = f.create_group('basis')
         bas.create_dataset('labels',
-            data=np.array(labels, dtype=h5py.string_dtype()))
+                           data=np.array(labels, dtype=h5py.string_dtype()))
         bas.create_dataset('fragment_ids',
-            data=basis_fragment_ids)
+                           data=basis_fragment_ids)
         bas.create_dataset('state_types',
-            data=np.array(basis_state_types, dtype=h5py.string_dtype()))
+                           data=np.array(basis_state_types, dtype=h5py.string_dtype()))
         bas.create_dataset('state_indices',
-            data=basis_state_indices)
+                           data=basis_state_indices)
         bas.create_dataset('ct_frag_A', data=ct_frag_A)
         bas.create_dataset('ct_frag_B', data=ct_frag_B)
 
@@ -3400,23 +3426,12 @@ def write_hdf5(filepath: str,
 # =============================================================================
 
 def main():
-    version = '@PROJECT_VERSION@ #VOTCA_GIT_ID#'
-    header = f"""
-==================================================
-========   VOTCA (http://www.votca.org)   ========
-==================================================
-
-THE VOTCA::XTP tight-binding Hamiltonians and quantum dynamics
-
-please read and cite: @PROJECT_CITATION@
-and submit bugs to @PROJECT_CONTACT@
-xtp_tightbinding, version {version}
-
-"""
-
+    """Command-line entry point."""
     class XtpHelpFormatter(argparse.HelpFormatter):
+        """Help formatter that prints the VOTCA header."""
         def _format_usage(self, usage, actions, groups, prefix):
-            return header
+            # pylint: disable=unused-argument
+            return VOTCAHEADER
 
     parser = argparse.ArgumentParser(
         prog='xtp_tightbinding', formatter_class=XtpHelpFormatter,
@@ -3653,12 +3668,12 @@ xtp_tightbinding, version {version}
                               electrostatic_corrections=cor_fe or None,
                               tt_energies=ext_tt or None,
                               tt_corrections=cor_tt or None)
-    print(f"\nSite energy source: {assembler._site_energy_source}")
+    print(f"\nSite energy source: {assembler.site_energy_source}")
     if args.model in ('hole', 'electron', 'transport'):
         energy_type = 'QPpert (GW)' if use_qp else 'KS (DFT)'
         print(f"  MO energies:       {energy_type}")
 
-    print(f"\nSite energies [eV]:")
+    print("\nSite energies [eV]:")
     H_dense = H.toarray() if sp.issparse(H) else H
     for key, idx in sorted(assembler.state_idx.items()):
         E = H_dense[idx, idx]
@@ -3670,33 +3685,33 @@ xtp_tightbinding, version {version}
             print(f"  Fragment {frag} state {i+1}: {E:.6f}")
 
     if assembler.CT_idx:
-        print(f"\nCT site energies [eV]:")
+        print("\nCT site energies [eV]:")
         for (fA, fB, k), idx in sorted(assembler.CT_idx.items()):
             E = H[idx, idx] if not sp.issparse(H) else H.toarray()[idx, idx]
             print(f"  CT f{fA}-f{fB} k{k+1}: {E:.6f}")
 
     if assembler.TT_idx:
-        print(f"\nTriplet pair (TT) energies [eV] (E_T1(A)+E_T1(B) from the "
-              f"XML, used), max |<TT|H|CT>| [eV]:")
+        print("\nTriplet pair (TT) energies [eV] (E_T1(A)+E_T1(B) from the "
+              "XML, used), max |<TT|H|CT>| [eV]:")
         for p in assembler.TT_pairs:
             print(f"  TT f{p.frag_A}-f{p.frag_B}: {p.E_TT:.6f}  "
                   f"{assembler.tt_energy[(p.frag_A, p.frag_B)]:.6f}   "
                   f"{np.abs(p.H_CT_TT).max():.6f}")
         if assembler.TT_separated:
-            print(f"\nSeparated triplet pairs (E_T1+E_T1 of the triplet "
-                  f"channel, used) [eV], hops:")
+            print("\nSeparated triplet pairs (E_T1+E_T1 of the triplet "
+                  "channel, used) [eV], hops:")
             for key in assembler.TT_separated:
                 e0 = (assembler.triplet_energy[key[0]]
                       + assembler.triplet_energy[key[1]])
                 print(f"  TT f{key[0]}-f{key[1]}: {e0:.6f}  "
                       f"{assembler.tt_energy[key]:.6f}   "
                       f"{assembler.TT_hops[key]}")
-            print(f"\nTriplet hopping J_T [meV] (CT folded in):")
+            print("\nTriplet hopping J_T [meV] (CT folded in):")
             for (a, b), jt in sorted(assembler.triplet_hopping().items()):
                 print(f"  f{a}-f{b}: {1000*jt:+.3f}")
 
     if assembler.pair_effective:
-        print(f"\nDownfolded pairs: effective inter-fragment couplings [meV]")
+        print("\nDownfolded pairs: effective inter-fragment couplings [meV]")
         for (fA, fB), He in sorted(assembler.pair_effective.items()):
             p = next(q for q in assembler.pairs
                      if (q.frag_A, q.frag_B) == (fA, fB))
@@ -3705,7 +3720,7 @@ xtp_tightbinding, version {version}
                     f"FE-FE {1000*He[0, p.n_A]:+.3f}")
             if He.shape[0] > n_fe:
                 line += (" FE-TT " + " ".join(f"{1000*x:+.3f}"
-                                             for x in He[:n_fe, n_fe]))
+                                              for x in He[:n_fe, n_fe]))
             print(line)
 
     # check S
@@ -3717,17 +3732,16 @@ xtp_tightbinding, version {version}
 
     # --- solve ---
     print(f"\n{'='*60}")
-    print(f"Solving TB eigenvalue problem")
+    print("Solving TB eigenvalue problem")
     print("=" * 60)
 
     solver = TBSolver(H, S)
-    n_req = args.n_states if args.n_states else assembler.total_dim
     # for sparse, can't solve all states via eigsh
     if sp.issparse(H) and args.n_states is None:
         evals, evecs = solver.solve(n_states=None)  # falls back to dense
     else:
         evals, evecs = solver.solve(n_states=args.n_states,
-                                     which='highest' if args.highest else 'lowest')
+                                    which='highest' if args.highest else 'lowest')
 
     if args.model == 'transport':
         header2 = f"{'hole':>6}  {'elec':>6}"
@@ -3742,19 +3756,19 @@ xtp_tightbinding, version {version}
           "  Dominant")
     print("-" * (55 + (40 if wide else 8 * len(fragments))))
 
-    for n in range(len(evals)):
-        evec = evecs[:, n]
+    for n, evec in enumerate(evecs.T):
         ipr = solver.participation_ratio(evec)
         w = solver.state_weights(evec, assembler, fragments)
         dom_idx = np.argmax(np.abs(evec) ** 2)
         dom = labels[dom_idx] if dom_idx < len(labels) else "?"
         if wide:
-            top = sorted(fragments, key=lambda f: -w['fragments'].get(f, 0.0))
+            wf = w['fragments']
+            top = sorted(fragments, key=lambda f, wf=wf: -wf.get(f, 0.0))
             frag_str = "  ".join(f"f{f}:{w['fragments'].get(f, 0.0):.3f}"
                                  for f in top[:3])
         else:
             frag_str = "  ".join(f"{w['fragments'].get(f, 0.0):>6.3f}"
-                                  for f in fragments)
+                                 for f in fragments)
         if args.model == 'transport':
             col2 = f"{w['hole']:>6.3f}  {w['electron']:>6.3f}"
         elif assembler.TT_idx:
@@ -3765,7 +3779,9 @@ xtp_tightbinding, version {version}
               f"{col2}  {frag_str}  {dom}")
 
     # --- oscillator strengths ---
-    f_osc = None; E_spec = None; A_spec = None
+    f_osc = None
+    E_spec = None
+    A_spec = None
     if assembler.transition_dipoles:
         print(f"\n{'='*60}")
         print("Oscillator strengths")
@@ -3774,13 +3790,13 @@ xtp_tightbinding, version {version}
         print(f"\n  {'#':>4}  {'E (eV)':>9}  {'f_osc':>10}  {'|d|^2':>10}")
         print("  " + "-" * 40)
         f_total = 0.0
-        for n in range(len(evals)):
-            d_sq = f_osc[n] / ((2.0/3.0) * evals[n]) if evals[n] > 0 else 0.0
-            print(f"  {n+1:>4}  {evals[n]:>9.4f}  {f_osc[n]:>10.4f}  {d_sq:>10.4f}")
-            f_total += f_osc[n]
+        for n, (e_n, f_n) in enumerate(zip(evals, f_osc)):
+            d_sq = f_n / ((2.0/3.0) * e_n) if e_n > 0 else 0.0
+            print(f"  {n+1:>4}  {e_n:>9.4f}  {f_n:>10.4f}  {d_sq:>10.4f}")
+            f_total += f_n
         print(f"\n  Total oscillator strength: {f_total:.4f}")
-        print(f"  (sum over the eigenstates = sum over the FE basis "
-              f"transitions at shifted energies; not a TRK sum rule check)")
+        print("  (sum over the eigenstates = sum over the FE basis "
+              "transitions at shifted energies; not a TRK sum rule check)")
 
         # broadened spectrum
         E_spec, A_spec = solver.absorption_spectrum(  # noqa
@@ -3788,8 +3804,8 @@ xtp_tightbinding, version {version}
         print(f"\n  Spectrum computed ({len(E_spec)} points, gamma=0.1 eV)")
         print(f"  Peak at E = {E_spec[np.argmax(A_spec)]:.3f} eV")
     else:
-        print(f"\n  (No transition dipoles in XML — "
-              f"rerun with updated bsecoupling to get oscillator strengths)")
+        print("\n  (No transition dipoles in XML — "
+              "rerun with updated bsecoupling to get oscillator strengths)")
 
     # --- HDF5 output ---
     if args.output:
@@ -3818,8 +3834,8 @@ xtp_tightbinding, version {version}
                          fragment_positions=positions)
 
         # Initial state
-        init_frag = args.init_frag if args.init_frag is not None \
-                    else fragments[0]
+        init_frag = (args.init_frag if args.init_frag is not None
+                     else fragments[0])
         if init_frag not in fragments:
             print(f"WARNING: --init-frag {init_frag} not in fragments {fragments}, "
                   f"using {fragments[0]}")
@@ -3863,7 +3879,7 @@ xtp_tightbinding, version {version}
             noise = (read_noise_model(args.noise_model)
                      if args.noise_model else None)
         except ValueError as err:
-            raise SystemExit(str(err))
+            raise SystemExit(str(err)) from err
         if args.noise_coupling_rel is not None:
             noise = noise or NoiseModel()
             if '*' not in noise.pair:
@@ -3882,7 +3898,7 @@ xtp_tightbinding, version {version}
                              "--noise-coupling-rel) are only implemented for "
                              "--propagation sse")
         if prop in ('sse', 'master'):
-            A_b, sig_b, tau_b = dyn.noise_baths(
+            _, sig_b, tau_b = dyn.noise_baths(
                 args.bath, sigma_eV, args.noise_tau, args.bath_ct_scale,
                 args.bath_tt_scale, noise)
             pn = dyn.pair_noise(noise) if prop == 'sse' else []
@@ -3936,19 +3952,19 @@ xtp_tightbinding, version {version}
                 print(f"  Secular ratio (median hbar*rate/level gap): "
                       f"{sr:.3g}")
                 if sr > 1.0:
-                    print(f"  WARNING: the secular approximation is violated "
-                          f"(ratio > 1): the Davies form spreads local "
-                          f"excitations unphysically fast; use "
-                          f"--master-form redfield")
+                    print("  WARNING: the secular approximation is violated "
+                          "(ratio > 1): the Davies form spreads local "
+                          "excitations unphysically fast; use "
+                          "--master-form redfield")
             else:
                 me = dyn_result['min_eigenvalue']
                 print(f"  Most negative eigenvalue of rho: {me:.2e}")
                 if me < -1e-2:
-                    print(f"  WARNING: Redfield lost positivity (bath too "
-                          f"strong for second order); results unreliable")
+                    print("  WARNING: Redfield lost positivity (bath too "
+                          "strong for second order); results unreliable")
             dyn_mode = 'master'
         else:
-            print(f"  Propagation: coherent (exact, eigenbasis)")
+            print("  Propagation: coherent (exact, eigenbasis)")
             print(f"  t_max={args.t_max} fs, dt={args.dt} fs")
             dyn_result = dyn.propagate_pure(psi0, args.t_max, args.dt)
             dyn_mode = 'coherent'
@@ -3959,14 +3975,14 @@ xtp_tightbinding, version {version}
         t_indices = np.linspace(0, len(t_report)-1, min(6, len(t_report)),
                                 dtype=int)
         if len(fragments) <= 12:
-            print(f"\n  Fragment populations at selected times:")
+            print("\n  Fragment populations at selected times:")
             header = f"  {'t(fs)':>8}  " + \
-                     '  '.join(f"{'f'+str(f):>6}" for f in fragments)
+                '  '.join(f"{'f'+str(f):>6}" for f in fragments)
             print(header)
             print('  ' + '-' * (10 + 8*len(fragments)))
             for ti in t_indices:
                 row = f"  {t_report[ti]:>8.1f}  " + \
-                      '  '.join(f"{pop[fi,ti]:>6.3f}"
+                      '  '.join(f"{pop[fi, ti]:>6.3f}"
                                 for fi in range(len(fragments)))
                 print(row)
         else:
@@ -3984,7 +4000,7 @@ xtp_tightbinding, version {version}
         if 'TT_population' in dyn_result:
             tt = dyn_result['TT_population']
             sep = dyn_result.get('TT_separated_population')
-            print(f"\n  Triplet pair population"
+            print("\n  Triplet pair population"
                   + (" (all / separated):" if sep is not None else ":"))
             for ti in t_indices:
                 print(f"  {t_report[ti]:>8.1f}  {tt[ti]:>6.3f}"
@@ -4006,13 +4022,13 @@ xtp_tightbinding, version {version}
                 if 0 < j < ti and msd[j] > 0 and msd[ti] > 0:
                     alpha[ti] = np.log(msd[ti] / msd[j]) / np.log(
                         tt[ti] / tt[j])
-            print(f"\n  Spread of the excitation <r^2>-<r>^2 [Angstrom^2] "
-                  f"(main axes of the final spread: "
+            print("\n  Spread of the excitation <r^2>-<r>^2 [Angstrom^2] "
+                  "(main axes of the final spread: "
                   + ", ".join("(" + ", ".join(f"{x:+.2f}" for x in ax) + ")"
                               for ax in axes.T)
                   + "); alpha: exponent of <r^2> ~ t^alpha over the last "
-                  f"doubling of t (2 ballistic, 1 diffusive, <1 "
-                  f"sub-diffusive, 0 localised or bounded)")
+                  "doubling of t (2 ballistic, 1 diffusive, <1 "
+                  "sub-diffusive, 0 localised or bounded)")
             has_pk = 'packet_msd' in dyn_result
             print(f"  {'t(fs)':>8}  {'total':>10}  {'axis 1':>10}  "
                   f"{'axis 2':>10}  {'alpha':>6}"
@@ -4034,15 +4050,14 @@ xtp_tightbinding, version {version}
         # Write dynamics to HDF5
         if args.output:
             write_dynamics_hdf5(args.output, dyn_result, assembler,
-                               mode=dyn_mode, append=True)
+                                mode=dyn_mode, append=True)
             print(f"  Dynamics written to: {args.output} (/dynamics/{dyn_mode}/)")
 
     # --- eigenvector composition ---
     print(f"\n{'='*60}")
     print("Eigenvector composition (|coeff| > 0.1)")
     print("=" * 60)
-    for n in range(len(evals)):
-        evec = evecs[:, n]
+    for n, evec in enumerate(evecs.T):
         significant = [(abs(c), c, lab)
                        for c, lab in zip(evec, labels) if abs(c) > 0.1]
         if significant:

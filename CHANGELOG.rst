@@ -38,7 +38,6 @@ Version 2026-dev
 -  updated readme (#1267)
 -  new XTP tutorials (#1268)
 -  improve parallel reductions (#1269)
--  xtp_tightbinding: full Redfield master equation, noise models (per-molecule site-energy and per-pair coupling fluctuations), triplet separation, CT transition dipoles, energy files; manual section 'Tight-binding Hamiltonians and quantum dynamics'
 -  cached libint2 build with analytic-force support; remove PySCF charge-response tools (#1270)
 -  orb2diabat tool for Diabat 2.0, fchk writer fixes (#1271)
 -  finite-field excited-state dipoles in pyxtp (xtp_excited_dipoles), crfit XML output, fix pyxtp deadlock with several threads (#1272)
@@ -50,6 +49,7 @@ Version 2026-dev
 -  relaxed excited state densities (#1278)
 -  open-shell (UKS) GW-BSE: excited-state transition dipoles, environment screening, QSGW, ion states in QM/MM, relaxed densities and analytic excited-state forces with QP response; relaxed densities by default in iterative QM/MM (#1279)
 -  optimizations in an environment (#1280)
+-  singlet-fission couplings in bsecoupling (triplet pairs, CT-TT couplings, transition dipoles of projected states); xtp_tightbinding: tight-binding Hamiltonians from coupling calculations, coherent, stochastic and Redfield dynamics with noise models, triplet separation; manual sections on tight-binding theory and use (#1281)
 
 Version 2026 (released 09.03.26)
 ================================
