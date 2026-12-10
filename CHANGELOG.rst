@@ -49,6 +49,7 @@ Version 2026-dev
 -  relaxed excited state densities (#1278)
 -  open-shell (UKS) GW-BSE: excited-state transition dipoles, environment screening, QSGW, ion states in QM/MM, relaxed densities and analytic excited-state forces with QP response; relaxed densities by default in iterative QM/MM (#1279)
 -  optimizations in an environment (#1280)
+-  singlet-fission couplings in bsecoupling (triplet pairs, CT-TT couplings, transition dipoles of projected states); xtp_tightbinding: tight-binding Hamiltonians from coupling calculations, coherent, stochastic and Redfield dynamics with noise models, triplet separation; manual sections on tight-binding theory and use (#1281)
 
 Version 2026 (released 09.03.26)
 ================================

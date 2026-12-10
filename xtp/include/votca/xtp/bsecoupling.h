@@ -54,6 +54,28 @@ class BSECoupling : public CouplingBase {
   void CalculateCouplings(const Orbitals& orbitalsA, const Orbitals& orbitalsB,
                           const Orbitals& orbitalsAB) override;
 
+  // T1 amplitudes of a monomer in the CT orbital window, (n_occ x n_unocc):
+  // row r = occupied level HOMO - n_occ + 1 + r (last row = HOMO), column
+  // a = LUMO + a, i.e. the ordering of SetupCTStates. Divided by the norm of
+  // the full T1 vector (X part for full BSE); window_weight is the squared
+  // norm that remains inside the window.
+  static Eigen::MatrixXd TripletAmplitudesInCTWindow(const Orbitals& orbitals,
+                                                     Index n_occ, Index n_unocc,
+                                                     double& window_weight);
+
+  // Coupling of the singlet-coupled triplet pair TT = sum X_A X_B |T_A T_B>
+  // to the singlet CT states, from the one-particle couplings F of an
+  // orthonormal set of monomer orbitals:
+  //   <TT|H|A+B-(i,b)> = sqrt(3/2) (X_A F_vA_oB X_B)(i, b)
+  //   <TT|H|A-B+(j,a)> = sqrt(3/2) (X_B F_vB_oA X_A)(j, a)
+  // X_A (occA x unoccA), X_B (occB x unoccB), F_vA_oB (unoccA x occB),
+  // F_vB_oA (unoccB x occA), orderings as in TripletAmplitudesInCTWindow.
+  // Result in the CT ordering of SetupCTStates (A+B- first).
+  static Eigen::VectorXd CTTripletPairCoupling(const Eigen::MatrixXd& X_A,
+                                               const Eigen::MatrixXd& X_B,
+                                               const Eigen::MatrixXd& F_vA_oB,
+                                               const Eigen::MatrixXd& F_vB_oA);
+
  private:
   /**
    * \brief Diagnostic quantities for assessing whether CT downfolding is safe.
@@ -211,6 +233,35 @@ class BSECoupling : public CouplingBase {
   // dipoles, diagnostics, and raw H/S matrices. Default false for compact
   // output in KMC/rate workflows that only need scalar couplings.
   bool output_tb_ = false;
+  // output_tb_sf (requires output_tb_ and the singlet channel): the
+  // triplet-pair state TT = [T1_A T1_B] (singlet-coupled) and its coupling to
+  // the CT states, written with the singlet tb_matrices (H_CT_TT, E_TT).
+  bool output_tb_sf_ = false;
+
+  // <TT|H|CT_k> in Hartree, CT ordering of SetupCTStates; E(T1_A) + E(T1_B)
+  Eigen::VectorXd H_CT_TT_;
+  double E_TT_ = 0.0;
+  double E_T1_A_ = 0.0;
+  double E_T1_B_ = 0.0;
+  // weight of the T1 amplitudes inside the CT orbital window (1 = complete)
+  double tt_window_weight_A_ = 0.0;
+  double tt_window_weight_B_ = 0.0;
+  // Loewdin-orthogonalised one-particle couplings between the CT-window
+  // orbitals (Hartree): rows virtual (LUMO first), columns occupied
+  // (ascending, last = HOMO)
+  Eigen::MatrixXd F_vA_oB_;
+  Eigen::MatrixXd F_vB_oA_;
+  // transition dipoles <state|mu|0> of the raw projected singlet FE and CT
+  // states (e*bohr), written with output_tb
+  Eigen::MatrixXd dipoles_FE_singlet_;
+  Eigen::MatrixXd dipoles_CT_singlet_;
+  void CalculateTripletPairCoupling(const Orbitals& orbitalsA,
+                                    const Orbitals& orbitalsB,
+                                    const Eigen::MatrixXd& Hqp_bse,
+                                    const Eigen::MatrixXd& A_AB,
+                                    const Eigen::MatrixXd& B_AB,
+                                    Index bseA_vtotal, Index bseB_vtotal);
+
   Index levA_;
   Index levB_;
   Index occA_;

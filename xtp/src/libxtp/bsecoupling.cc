@@ -60,6 +60,16 @@ void BSECoupling::Initialize(Property& options) {
   // output in KMC/rate workflows that only need scalar couplings.
   output_tb_ =
       options.ifExistsReturnElseReturnDefault<bool>("output_tb", false);
+  output_tb_sf_ =
+      options.ifExistsReturnElseReturnDefault<bool>("output_tb_sf", false);
+  if (output_tb_sf_ && !output_tb_) {
+    throw std::runtime_error("output_tb_sf requires output_tb=true");
+  }
+  if (output_tb_sf_ && !doSinglets_) {
+    throw std::runtime_error(
+        "output_tb_sf requires the singlet channel (spin singlet or all): the "
+        "triplet pair TT couples to the singlet CT states");
+  }
 
   levA_ = options.get("moleculeA.states").as<Index>();
   levB_ = options.get("moleculeB.states").as<Index>();
@@ -234,8 +244,56 @@ void BSECoupling::Addoutput(Property& type_summary, const Orbitals& orbitalsA,
           WriteMatrixToProperty(tb_prop, "S_CT_CT",
                                 S_dimer.bottomRightCorner(ct, ct));
         }
+        // transition dipoles of the raw projected states [e*bohr]
+        if (spin_type == QMStateType::Singlet &&
+            dipoles_CT_singlet_.rows() == ct) {
+          WriteMatrixToProperty(tb_prop, "D_FE", dipoles_FE_singlet_);
+          if (ct > 0) {
+            WriteMatrixToProperty(tb_prop, "D_CT", dipoles_CT_singlet_);
+          }
+        }
       }
     }  // output_tb_
+
+    // Triplet pair TT = [T1_A T1_B] (singlet-coupled) and its coupling to
+    // the CT states (output_tb_sf). TT is a double excitation and lies
+    // outside the BSE space of FE and CT states: <TT|H|CT> is evaluated
+    // with Loewdin-orthogonalised monomer orbitals, TT is normalised and
+    // taken orthogonal to the FE and CT states (S_CT_TT = 0, S_TT_TT = 1).
+    // The direct FE-TT coupling (two-electron) is not included.
+    if (output_tb_ && output_tb_sf_ && spin_type == QMStateType::Singlet &&
+        H_CT_TT_.size() > 0) {
+      Property& tb_prop = spin_summary.get("tb_matrices");
+      tb_prop.setAttribute("n_TT", 1);
+      WriteMatrixToProperty(tb_prop, "H_CT_TT", H_CT_TT_,
+                            votca::tools::conv::hrt2ev);
+      WriteMatrixToProperty(tb_prop, "S_CT_TT",
+                            Eigen::VectorXd::Zero(H_CT_TT_.size()));
+      WriteMatrixToProperty(tb_prop, "H_TT_TT",
+                            Eigen::MatrixXd::Constant(1, 1, E_TT_),
+                            votca::tools::conv::hrt2ev);
+      WriteMatrixToProperty(tb_prop, "S_TT_TT",
+                            Eigen::MatrixXd::Identity(1, 1));
+
+      Property& tt_prop = spin_summary.add("triplet_pair", "");
+      auto ev = [](double x) {
+        return (format("%1$1.6e") % (x * votca::tools::conv::hrt2ev)).str();
+      };
+      tt_prop.setAttribute("E_TT_eV", ev(E_TT_));
+      tt_prop.setAttribute("E_T1_A_eV", ev(E_T1_A_));
+      tt_prop.setAttribute("E_T1_B_eV", ev(E_T1_B_));
+      tt_prop.setAttribute("window_weight_A",
+                           (format("%1$1.6f") % tt_window_weight_A_).str());
+      tt_prop.setAttribute("window_weight_B",
+                           (format("%1$1.6f") % tt_window_weight_B_).str());
+      // one-particle couplings LUMO_A..-HOMO_B.. and LUMO_B..-HOMO_A..
+      // (rows virtual from the LUMO up, columns occupied ascending to the
+      // HOMO), eV
+      WriteMatrixToProperty(tt_prop, "F_vA_oB", F_vA_oB_,
+                            votca::tools::conv::hrt2ev);
+      WriteMatrixToProperty(tt_prop, "F_vB_oA", F_vB_oA_,
+                            votca::tools::conv::hrt2ev);
+    }
   };
 
   if (doSinglets_) {
@@ -583,6 +641,32 @@ void BSECoupling::CalculateCouplings(const Orbitals& orbitalsA,
         bseB, B_AB, bseB_vtotal, bseB_ctotal, bseAB_vtotal, bseAB_ctotal);
     Eigen::MatrixXd CTStates = SetupCTStates(
         bseA_vtotal, bseB_vtotal, bseAB_vtotal, bseAB_ctotal, A_AB, B_AB);
+    if (output_tb_) {
+      // transition dipoles <state|mu|0> of the projected FE and CT states
+      // (raw, as H/S), singlet: -sqrt(2) sum_vc X_vc <c|r|v> over the dimer
+      // BSE window (vector index c + ctotal * v)
+      AODipole aodip;
+      aodip.Fill(orbitalsAB.getDftBasis());
+      const Eigen::MatrixXd occ = MOsAB.leftCols(bseAB_vtotal);
+      const Eigen::MatrixXd vir = MOsAB.rightCols(bseAB_ctotal);
+      std::array<Eigen::MatrixXd, 3> d_cv;
+      for (Index i = 0; i < 3; ++i) {
+        d_cv[i] = vir.transpose() * aodip.Matrix()[i] * occ;
+      }
+      auto dipoles = [&](const Eigen::MatrixXd& states) {
+        Eigen::MatrixXd D(states.cols(), 3);
+        for (Index k = 0; k < states.cols(); ++k) {
+          Eigen::Map<const Eigen::MatrixXd> X(states.col(k).data(),
+                                              bseAB_ctotal, bseAB_vtotal);
+          for (Index i = 0; i < 3; ++i) {
+            D(k, i) = -std::sqrt(2.0) * X.cwiseProduct(d_cv[i]).sum();
+          }
+        }
+        return D;
+      };
+      dipoles_FE_singlet_ = dipoles(FE_AB);
+      dipoles_CT_singlet_ = dipoles(CTStates);
+    }
     JAB_singlet =
         ProjectExcitons(FE_AB, CTStates, bse.getSingletOperator_TDA(),
                         J_dimer_singlet_, S_dimer_singlet_, diag_singlet_);
@@ -617,6 +701,10 @@ void BSECoupling::CalculateCouplings(const Orbitals& orbitalsA,
                         J_dimer_triplet_, S_dimer_triplet_, diag_triplet_);
     XTP_LOG(Log::error, *pLog_)
         << TimeStamp() << "   calculated triplet couplings " << flush;
+  }
+  if (output_tb_sf_) {
+    CalculateTripletPairCoupling(orbitalsA, orbitalsB, bse.getHqp(), A_AB, B_AB,
+                                 bseA_vtotal, bseB_vtotal);
   }
   XTP_LOG(Log::error, *pLog_)
       << TimeStamp() << "  Done with exciton couplings" << flush;
@@ -1015,6 +1103,129 @@ Eigen::MatrixXd BSECoupling::Fulldiag(const Eigen::MatrixXd& J_dimer) const {
     }
   }
   return Jmat;
+}
+
+// =============================================================================
+// Triplet pair (singlet fission)
+// =============================================================================
+Eigen::MatrixXd BSECoupling::TripletAmplitudesInCTWindow(
+    const Orbitals& orbitals, Index n_occ, Index n_unocc,
+    double& window_weight) {
+  if (!orbitals.hasBSETriplets()) {
+    throw std::runtime_error(
+        "output_tb_sf: the monomer orbitals have no triplet BSE states; run "
+        "the monomer GW-BSE with triplets");
+  }
+  const Eigen::VectorXd x = orbitals.BSETriplets().eigenvectors().col(0);
+  const Index vtotal = orbitals.getBSEvmax() - orbitals.getBSEvmin() + 1;
+  const Index ctotal = orbitals.getBSEcmax() - orbitals.getBSEcmin() + 1;
+  if (x.size() != vtotal * ctotal) {
+    throw std::runtime_error(
+        "output_tb_sf: triplet eigenvector size does not match the BSE window");
+  }
+  if (n_occ > vtotal || n_unocc > ctotal) {
+    throw std::runtime_error(
+        "output_tb_sf: CT orbital window exceeds the monomer BSE window");
+  }
+  const double norm = x.norm();
+  // BSE index v * ctotal + c, v from bse_vmin (v = vtotal - 1 is the HOMO),
+  // c from the LUMO
+  Eigen::MatrixXd result(n_occ, n_unocc);
+  for (Index r = 0; r < n_occ; ++r) {
+    const Index v = vtotal - n_occ + r;
+    for (Index a = 0; a < n_unocc; ++a) {
+      result(r, a) = x(v * ctotal + a) / norm;
+    }
+  }
+  window_weight = result.squaredNorm();
+  return result;
+}
+
+Eigen::VectorXd BSECoupling::CTTripletPairCoupling(
+    const Eigen::MatrixXd& X_A, const Eigen::MatrixXd& X_B,
+    const Eigen::MatrixXd& F_vA_oB, const Eigen::MatrixXd& F_vB_oA) {
+  const Index occA = X_A.rows();
+  const Index unoccA = X_A.cols();
+  const Index occB = X_B.rows();
+  const Index unoccB = X_B.cols();
+  if (F_vA_oB.rows() != unoccA || F_vA_oB.cols() != occB ||
+      F_vB_oA.rows() != unoccB || F_vB_oA.cols() != occA) {
+    throw std::runtime_error("CTTripletPairCoupling: inconsistent dimensions");
+  }
+  const double pref = std::sqrt(1.5);
+  const Eigen::MatrixXd J_AB = pref * X_A * F_vA_oB * X_B;  // (occA, unoccB)
+  const Eigen::MatrixXd J_BA = pref * X_B * F_vB_oA * X_A;  // (occB, unoccA)
+  const Index noAB = occA * unoccB;
+  Eigen::VectorXd result(noAB + occB * unoccA);
+  for (Index i = 0; i < occA; ++i) {
+    for (Index b = 0; b < unoccB; ++b) {
+      result(i * unoccB + b) = J_AB(i, b);
+    }
+  }
+  for (Index j = 0; j < occB; ++j) {
+    for (Index a = 0; a < unoccA; ++a) {
+      result(noAB + j * unoccA + a) = J_BA(j, a);
+    }
+  }
+  return result;
+}
+
+// The CT-window orbitals of both monomers, projected onto the dimer BSE
+// window (A_AB, B_AB: the occupied orbitals keep their small virtual-dimer
+// components, which SetupCTStates drops; these components carry the
+// LUMO_A-HOMO_B couplings). One-particle Hamiltonian: the QP Hamiltonian of
+// the dimer BSE (Hqp in the BSE window), Loewdin-orthogonalised over the
+// monomer orbitals.
+void BSECoupling::CalculateTripletPairCoupling(
+    const Orbitals& orbitalsA, const Orbitals& orbitalsB,
+    const Eigen::MatrixXd& Hqp_bse, const Eigen::MatrixXd& A_AB,
+    const Eigen::MatrixXd& B_AB, Index bseA_vtotal, Index bseB_vtotal) {
+  const Eigen::MatrixXd X_A = TripletAmplitudesInCTWindow(
+      orbitalsA, occA_, unoccA_, tt_window_weight_A_);
+  const Eigen::MatrixXd X_B = TripletAmplitudesInCTWindow(
+      orbitalsB, occB_, unoccB_, tt_window_weight_B_);
+  const Index n = occA_ + unoccA_ + occB_ + unoccB_;
+  Eigen::MatrixXd P(A_AB.rows(), n);
+  P.leftCols(occA_) = A_AB.middleCols(bseA_vtotal - occA_, occA_);
+  P.middleCols(occA_, unoccA_) = A_AB.middleCols(bseA_vtotal, unoccA_);
+  P.middleCols(occA_ + unoccA_, occB_) =
+      B_AB.middleCols(bseB_vtotal - occB_, occB_);
+  P.rightCols(unoccB_) = B_AB.middleCols(bseB_vtotal, unoccB_);
+  const Eigen::MatrixXd S = P.transpose() * P;
+  const Eigen::MatrixXd F = P.transpose() * Hqp_bse * P;
+  Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(S);
+  if (es.eigenvalues().minCoeff() < 1e-4) {
+    throw std::runtime_error(
+        "output_tb_sf: the projected monomer orbitals are linearly dependent "
+        "(smallest overlap eigenvalue " +
+        std::to_string(es.eigenvalues().minCoeff()) + ")");
+  }
+  const Eigen::MatrixXd Sm = es.operatorInverseSqrt();
+  const Eigen::MatrixXd Fo = Sm * F * Sm;
+  const Index oA = 0;
+  const Index vA = occA_;
+  const Index oB = occA_ + unoccA_;
+  const Index vB = oB + occB_;
+  F_vA_oB_ = Fo.block(vA, oB, unoccA_, occB_);
+  F_vB_oA_ = Fo.block(vB, oA, unoccB_, occA_);
+  H_CT_TT_ = CTTripletPairCoupling(X_A, X_B, F_vA_oB_, F_vB_oA_);
+  E_T1_A_ = orbitalsA.BSETriplets().eigenvalues()(0);
+  E_T1_B_ = orbitalsB.BSETriplets().eigenvalues()(0);
+  E_TT_ = E_T1_A_ + E_T1_B_;
+  XTP_LOG(Log::error, *pLog_)
+      << TimeStamp() << "   Triplet pair T1_A T1_B: E_TT = "
+      << E_TT_ * votca::tools::conv::hrt2ev
+      << " eV, T1 weight in the CT window " << tt_window_weight_A_ << " (A), "
+      << tt_window_weight_B_ << " (B), max |<TT|H|CT>| = "
+      << H_CT_TT_.cwiseAbs().maxCoeff() * votca::tools::conv::hrt2ev << " eV"
+      << flush;
+  if (std::min(tt_window_weight_A_, tt_window_weight_B_) < 0.9) {
+    XTP_LOG(Log::error, *pLog_)
+        << TimeStamp()
+        << "   WARNING: less than 90% of a T1 lies in the CT orbital window "
+           "(occLevels/unoccLevels); the TT couplings are incomplete"
+        << flush;
+  }
 }
 
 }  // namespace xtp
