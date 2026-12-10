@@ -380,27 +380,43 @@ void EwaldReciprocalSpaceSum::AddFieldAtMany(
   // result matches the serial one. The progress callback is deliberately
   // not invoked from inside this loop -- it is called during
   // TotalStructureFactors, which stays serial.
+  // k-only factors folded once (as in PotentialAtMany): the Gaussian
+  // weight is one exp() per k, not per (target, k) pair, and the inner
+  // loop is a cos/sin pair with no complex arithmetic:
+  // Im[(c_re + i c_im) e^{i theta}] = c_re sin(theta) + c_im cos(theta).
+  const std::size_t n_k = kvectors_.size();
+  std::vector<double> c_re(n_k);
+  std::vector<double> c_im(n_k);
+  const double inv_four_alpha2 = 1.0 / (4.0 * alpha_ * alpha_);
+  for (std::size_t idx = 0; idx < n_k; ++idx) {
+    const double weight = prefactor *
+                          std::exp(-kvectors_[idx].k2 * inv_four_alpha2) /
+                          kvectors_[idx].k2;
+    c_re[idx] = weight * S[idx].real();
+    c_im[idx] = weight * S[idx].imag();
+  }
+
   const Index n_targets = Index(targets.size());
   std::vector<Eigen::Vector3d> fields(targets.size());
 #pragma omp parallel for schedule(static)
   for (Index t_i = 0; t_i < n_targets; ++t_i) {
-    const PolarSite& target = *targets[std::size_t(t_i)];
-
-    const Eigen::Vector3d r = target.getPos();
-    Eigen::Vector3d field = Eigen::Vector3d::Zero();
-
-    for (std::size_t idx = 0; idx < kvectors_.size(); ++idx) {
-      const KVector& kv = kvectors_[idx];
-      double weight = std::exp(-kv.k2 / (4.0 * alpha_ * alpha_)) / kv.k2;
-
+    const Eigen::Vector3d r = targets[std::size_t(t_i)]->getPos();
+    double fx = 0.0;
+    double fy = 0.0;
+    double fz = 0.0;
+    for (std::size_t idx = 0; idx < n_k; ++idx) {
       // E(r) = (4*pi/V) * sum_{k!=0} (k/k^2) * exp(-k^2/4a^2) *
       //        Im[ S(k) * exp(i*k.r) ]
       // See class documentation for the derivation.
-      const std::complex<double> phase = std::polar(1.0, kv.k.dot(r));
-      double im_part = (S[idx] * phase).imag();
-      field += prefactor * weight * im_part * kv.k;
+      const Eigen::Vector3d& k = kvectors_[idx].k;
+      const double theta = k.dot(r);
+      const double im_part =
+          c_re[idx] * std::sin(theta) + c_im[idx] * std::cos(theta);
+      fx += im_part * k.x();
+      fy += im_part * k.y();
+      fz += im_part * k.z();
     }
-    fields[std::size_t(t_i)] = field;
+    fields[std::size_t(t_i)] = Eigen::Vector3d(fx, fy, fz);
   }
 
   for (std::size_t t_i = 0; t_i < targets.size(); ++t_i) {

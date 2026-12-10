@@ -217,6 +217,33 @@ set(EXTERNAL_BOND_IGNORE_FIELDS
   --ignore-field bonded_partner_id.0 --ignore-field bonded_partner_id.1
   --ignore-field bonded_partner_id.2 --ignore-field bonded_partner_id.3)
 
+# QM/MM tests that compute forces (compute_forces true). Without libint2
+# derivative integrals (VOTCA_LIBINT_FORCES OFF) they run the same job with
+# compute_forces false and compare against the same reference, ignoring
+# the elements written only with forces (forces, geometry). One run per
+# build either way: a forces run includes the energy.
+if(VOTCA_LIBINT_FORCES)
+  set(XTP_QMMM_NOFORCE_IGNORE "")
+else()
+  set(XTP_QMMM_NOFORCE_IGNORE --ignore-tag forces --ignore-tag geometry)
+endif()
+# Puts the options file NAME of REFPATH into RUNPATH: a symlink with
+# derivative support, otherwise a copy with compute_forces false. The old
+# entry is removed first so that file(WRITE) never writes through a
+# symlink into the source tree.
+function(xtp_qmmm_force_options REFPATH RUNPATH NAME)
+  file(REMOVE ${RUNPATH}/${NAME})
+  if(VOTCA_LIBINT_FORCES)
+    execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/${NAME} ${RUNPATH}/${NAME})
+  else()
+    file(READ ${REFPATH}/${NAME} _opts)
+    string(REPLACE "<compute_forces>true</compute_forces>"
+                   "<compute_forces>false</compute_forces>" _opts "${_opts}")
+    file(WRITE ${RUNPATH}/${NAME} "${_opts}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${REFPATH}/${NAME})
+  endif()
+endfunction()
+
 # build and run xtp integration tests
 if(RUN_XTP_INTEGRATIONTESTS)
   # xtp_map test
@@ -329,7 +356,7 @@ if(RUN_XTP_INTEGRATIONTESTS)
   # every run, not once at configure time, so the test can be rerun.
   add_test(NAME integration_Setup_xtp_parallel_qmmm_screened_jobs COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/qmmm_screened.jobs ${RUNPATH}/qmmm_screened.jobs)
   set_tests_properties(integration_Setup_xtp_parallel_qmmm_screened_jobs PROPERTIES FIXTURES_SETUP qmmm_screened_jobs)
-  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/qmmm_screened.xml ${RUNPATH}/qmmm_screened.xml)
+  xtp_qmmm_force_options(${REFPATH} ${RUNPATH} qmmm_screened.xml)
   execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MD_FILES ${RUNPATH}/MD_FILES)
   execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/QC_FILES ${RUNPATH}/QC_FILES)
   execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MP_FILES ${RUNPATH}/MP_FILES)
@@ -341,7 +368,7 @@ if(RUN_XTP_INTEGRATIONTESTS)
   # iterations converge normally; nothing hangs.
   set_tests_properties(integration_Run_xtp_parallel_qmmm_screened PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_REQUIRED qmmm_screened_jobs TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
   if(HAS_XML_COMPARE)
-    add_test(NAME integration_Compare_xtp_parallel_qmmm_screened_output COMMAND ${Python_EXECUTABLE} $<TARGET_FILE:VOTCA::votca_compare_xml> ${REFPATH}/qmmm_screened_run.jobs ${RUNPATH}/qmmm_screened.jobs --ignore-tag Compute_Time --ignore-tag host --ignore-tag time --atol 1e-5 --rtol 1e-6 --tag-tol atom:1e-3:1e-5 --tag-tol E_total:1e-6:2e-3 --tag-tol E_tot:1e-6:2e-3 --tag-tol E_ground:1e-6:2e-3 --tag-tol h:1e-6:2e-3 --tag-tol e:1e-6:2e-3 --tag-tol s:1e-6:2e-3 WORKING_DIRECTORY ${RUNPATH})
+    add_test(NAME integration_Compare_xtp_parallel_qmmm_screened_output COMMAND ${Python_EXECUTABLE} $<TARGET_FILE:VOTCA::votca_compare_xml> ${REFPATH}/qmmm_screened_run.jobs ${RUNPATH}/qmmm_screened.jobs ${XTP_QMMM_NOFORCE_IGNORE} --ignore-tag Compute_Time --ignore-tag host --ignore-tag time --atol 1e-5 --rtol 1e-6 --tag-tol atom:1e-3:1e-5 --tag-tol E_total:1e-6:2e-3 --tag-tol E_tot:1e-6:2e-3 --tag-tol E_ground:1e-6:2e-3 --tag-tol h:1e-6:2e-3 --tag-tol e:1e-6:2e-3 --tag-tol s:1e-6:2e-3 WORKING_DIRECTORY ${RUNPATH})
     set_tests_properties(integration_Compare_xtp_parallel_qmmm_screened_output PROPERTIES DEPENDS integration_Run_xtp_parallel_qmmm_screened)
   else()
     message(STATUS "Skipping XML comparison test for integration_Run_xtp_parallel_qmmm_screened (votca_compare_xml not found)")
@@ -399,14 +426,14 @@ if(RUN_XTP_INTEGRATIONTESTS)
   execute_process(COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/state_einternal.hdf5 ${RUNPATH}/state.hdf5)
   add_test(NAME integration_Setup_xtp_parallel_qmmm_relaxed_jobs COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/qmmm_relaxed.jobs ${RUNPATH}/qmmm_relaxed.jobs)
   set_tests_properties(integration_Setup_xtp_parallel_qmmm_relaxed_jobs PROPERTIES FIXTURES_SETUP qmmm_relaxed_jobs)
-  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/qmmm_relaxed.xml ${RUNPATH}/qmmm_relaxed.xml)
+  xtp_qmmm_force_options(${REFPATH} ${RUNPATH} qmmm_relaxed.xml)
   execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MD_FILES ${RUNPATH}/MD_FILES)
   execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/QC_FILES ${RUNPATH}/QC_FILES)
   execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MP_FILES ${RUNPATH}/MP_FILES)
   add_test(NAME integration_Run_xtp_parallel_qmmm_relaxed COMMAND xtp_parallel -e qmmm -o qmmm_relaxed.xml -f state.hdf5 -x 1 -t 1 -j run WORKING_DIRECTORY ${RUNPATH})
   set_tests_properties(integration_Run_xtp_parallel_qmmm_relaxed PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_REQUIRED qmmm_relaxed_jobs TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
   if(HAS_XML_COMPARE)
-    add_test(NAME integration_Compare_xtp_parallel_qmmm_relaxed_output COMMAND ${Python_EXECUTABLE} $<TARGET_FILE:VOTCA::votca_compare_xml> ${REFPATH}/qmmm_relaxed_run.jobs ${RUNPATH}/qmmm_relaxed.jobs --ignore-tag Compute_Time --ignore-tag host --ignore-tag time --atol 1e-5 --rtol 1e-6 --tag-tol E_total:1e-6:2e-3 --tag-tol E_tot:1e-6:2e-3 --tag-tol E_polar:1e-6:2e-3 --tag-tol E_static:1e-6:2e-3 --tag-tol atom:1e-3:1e-5 WORKING_DIRECTORY ${RUNPATH})
+    add_test(NAME integration_Compare_xtp_parallel_qmmm_relaxed_output COMMAND ${Python_EXECUTABLE} $<TARGET_FILE:VOTCA::votca_compare_xml> ${REFPATH}/qmmm_relaxed_run.jobs ${RUNPATH}/qmmm_relaxed.jobs ${XTP_QMMM_NOFORCE_IGNORE} --ignore-tag Compute_Time --ignore-tag host --ignore-tag time --atol 1e-5 --rtol 1e-6 --tag-tol E_total:1e-6:2e-3 --tag-tol E_tot:1e-6:2e-3 --tag-tol E_polar:1e-6:2e-3 --tag-tol E_static:1e-6:2e-3 --tag-tol atom:1e-3:1e-5 WORKING_DIRECTORY ${RUNPATH})
     set_tests_properties(integration_Compare_xtp_parallel_qmmm_relaxed_output PROPERTIES DEPENDS integration_Run_xtp_parallel_qmmm_relaxed)
   else()
     message(STATUS "Skipping XML comparison test for integration_Run_xtp_parallel_qmmm_relaxed (votca_compare_xml not found)")
@@ -422,14 +449,14 @@ if(RUN_XTP_INTEGRATIONTESTS)
   execute_process(COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/state_einternal.hdf5 ${RUNPATH}/state.hdf5)
   add_test(NAME integration_Setup_xtp_parallel_qmmm_ground_jobs COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/qmmm_ground.jobs ${RUNPATH}/qmmm_ground.jobs)
   set_tests_properties(integration_Setup_xtp_parallel_qmmm_ground_jobs PROPERTIES FIXTURES_SETUP qmmm_ground_jobs)
-  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/qmmm_ground.xml ${RUNPATH}/qmmm_ground.xml)
+  xtp_qmmm_force_options(${REFPATH} ${RUNPATH} qmmm_ground.xml)
   execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MD_FILES ${RUNPATH}/MD_FILES)
   execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/QC_FILES ${RUNPATH}/QC_FILES)
   execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MP_FILES ${RUNPATH}/MP_FILES)
   add_test(NAME integration_Run_xtp_parallel_qmmm_ground COMMAND xtp_parallel -e qmmm -o qmmm_ground.xml -f state.hdf5 -x 1 -t 1 -j run WORKING_DIRECTORY ${RUNPATH})
   set_tests_properties(integration_Run_xtp_parallel_qmmm_ground PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_REQUIRED qmmm_ground_jobs TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
   if(HAS_XML_COMPARE)
-    add_test(NAME integration_Compare_xtp_parallel_qmmm_ground_output COMMAND ${Python_EXECUTABLE} $<TARGET_FILE:VOTCA::votca_compare_xml> ${REFPATH}/qmmm_ground_run.jobs ${RUNPATH}/qmmm_ground.jobs --ignore-tag Compute_Time --ignore-tag host --ignore-tag time --atol 1e-5 --rtol 1e-6 --tag-tol E_total:1e-6:2e-3 --tag-tol E_tot:1e-6:2e-3 --tag-tol E_polar:1e-6:2e-3 --tag-tol E_static:1e-6:2e-3 --tag-tol atom:1e-3:1e-5 WORKING_DIRECTORY ${RUNPATH})
+    add_test(NAME integration_Compare_xtp_parallel_qmmm_ground_output COMMAND ${Python_EXECUTABLE} $<TARGET_FILE:VOTCA::votca_compare_xml> ${REFPATH}/qmmm_ground_run.jobs ${RUNPATH}/qmmm_ground.jobs ${XTP_QMMM_NOFORCE_IGNORE} --ignore-tag Compute_Time --ignore-tag host --ignore-tag time --atol 1e-5 --rtol 1e-6 --tag-tol E_total:1e-6:2e-3 --tag-tol E_tot:1e-6:2e-3 --tag-tol E_polar:1e-6:2e-3 --tag-tol E_static:1e-6:2e-3 --tag-tol atom:1e-3:1e-5 WORKING_DIRECTORY ${RUNPATH})
     set_tests_properties(integration_Compare_xtp_parallel_qmmm_ground_output PROPERTIES DEPENDS integration_Run_xtp_parallel_qmmm_ground)
   else()
     message(STATUS "Skipping XML comparison test for integration_Run_xtp_parallel_qmmm_ground (votca_compare_xml not found)")
@@ -443,14 +470,14 @@ if(RUN_XTP_INTEGRATIONTESTS)
   execute_process(COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/state_einternal.hdf5 ${RUNPATH}/state.hdf5)
   add_test(NAME integration_Setup_xtp_parallel_qmmm_ground_cr_jobs COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/qmmm_ground_cr.jobs ${RUNPATH}/qmmm_ground_cr.jobs)
   set_tests_properties(integration_Setup_xtp_parallel_qmmm_ground_cr_jobs PROPERTIES FIXTURES_SETUP qmmm_ground_cr_jobs)
-  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/qmmm_ground_cr.xml ${RUNPATH}/qmmm_ground_cr.xml)
+  xtp_qmmm_force_options(${REFPATH} ${RUNPATH} qmmm_ground_cr.xml)
   execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MD_FILES ${RUNPATH}/MD_FILES)
   execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/QC_FILES ${RUNPATH}/QC_FILES)
   execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MP_FILES ${RUNPATH}/MP_FILES)
   add_test(NAME integration_Run_xtp_parallel_qmmm_ground_cr COMMAND xtp_parallel -e qmmm -o qmmm_ground_cr.xml -f state.hdf5 -x 1 -t 1 -j run WORKING_DIRECTORY ${RUNPATH})
   set_tests_properties(integration_Run_xtp_parallel_qmmm_ground_cr PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_REQUIRED qmmm_ground_cr_jobs TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
   if(HAS_XML_COMPARE)
-    add_test(NAME integration_Compare_xtp_parallel_qmmm_ground_cr_output COMMAND ${Python_EXECUTABLE} $<TARGET_FILE:VOTCA::votca_compare_xml> ${REFPATH}/qmmm_ground_cr_run.jobs ${RUNPATH}/qmmm_ground_cr.jobs --ignore-tag Compute_Time --ignore-tag host --ignore-tag time --atol 1e-5 --rtol 1e-6 --tag-tol E_total:1e-6:2e-3 --tag-tol E_tot:1e-6:2e-3 --tag-tol E_polar:1e-6:2e-3 --tag-tol E_static:1e-6:2e-3 --tag-tol atom:1e-3:1e-5 WORKING_DIRECTORY ${RUNPATH})
+    add_test(NAME integration_Compare_xtp_parallel_qmmm_ground_cr_output COMMAND ${Python_EXECUTABLE} $<TARGET_FILE:VOTCA::votca_compare_xml> ${REFPATH}/qmmm_ground_cr_run.jobs ${RUNPATH}/qmmm_ground_cr.jobs ${XTP_QMMM_NOFORCE_IGNORE} --ignore-tag Compute_Time --ignore-tag host --ignore-tag time --atol 1e-5 --rtol 1e-6 --tag-tol E_total:1e-6:2e-3 --tag-tol E_tot:1e-6:2e-3 --tag-tol E_polar:1e-6:2e-3 --tag-tol E_static:1e-6:2e-3 --tag-tol atom:1e-3:1e-5 WORKING_DIRECTORY ${RUNPATH})
     set_tests_properties(integration_Compare_xtp_parallel_qmmm_ground_cr_output PROPERTIES DEPENDS integration_Run_xtp_parallel_qmmm_ground_cr)
   else()
     message(STATUS "Skipping XML comparison test for integration_Run_xtp_parallel_qmmm_ground_cr (votca_compare_xml not found)")
@@ -493,18 +520,18 @@ if(RUN_XTP_INTEGRATIONTESTS)
   execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/system.xml ${RUNPATH}/system.xml)
   execute_process(COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/state_einternal.hdf5 ${RUNPATH}/state.hdf5)
   execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/ewaldbackground.xml ${RUNPATH}/ewaldbackground.xml)
-  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/qmmm_ewald.xml ${RUNPATH}/qmmm_ewald.xml)
+  xtp_qmmm_force_options(${REFPATH} ${RUNPATH} qmmm_ewald.xml)
   execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MD_FILES ${RUNPATH}/MD_FILES)
   execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/QC_FILES ${RUNPATH}/QC_FILES)
   execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MP_FILES ${RUNPATH}/MP_FILES)
   add_test(NAME integration_Setup_xtp_parallel_qmmm_ewald_jobs COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/qmmm_ewald.jobs ${RUNPATH}/qmmm_ewald.jobs)
   set_tests_properties(integration_Setup_xtp_parallel_qmmm_ewald_jobs PROPERTIES FIXTURES_SETUP qmmm_ewald_jobs)
-  add_test(NAME integration_Run_xtp_run_ewaldbackground COMMAND xtp_run -e ewaldbackground -o ewaldbackground.xml -f state.hdf5 WORKING_DIRECTORY ${RUNPATH})
+  add_test(NAME integration_Run_xtp_run_ewaldbackground COMMAND xtp_run -e ewaldbackground -o ewaldbackground.xml -f state.hdf5 -t 0 WORKING_DIRECTORY ${RUNPATH})
   set_tests_properties(integration_Run_xtp_run_ewaldbackground PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_SETUP qmmm_ewald_background TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
   add_test(NAME integration_Run_xtp_parallel_qmmm_ewald COMMAND xtp_parallel -e qmmm -o qmmm_ewald.xml -f state.hdf5 -x 1 -t 1 -j run WORKING_DIRECTORY ${RUNPATH})
   set_tests_properties(integration_Run_xtp_parallel_qmmm_ewald PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_REQUIRED "qmmm_ewald_jobs;qmmm_ewald_background" TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
   if(HAS_XML_COMPARE)
-    add_test(NAME integration_Compare_xtp_parallel_qmmm_ewald_output COMMAND ${Python_EXECUTABLE} $<TARGET_FILE:VOTCA::votca_compare_xml> ${REFPATH}/qmmm_ewald_run.jobs ${RUNPATH}/qmmm_ewald.jobs --ignore-tag Compute_Time --ignore-tag host --ignore-tag time --atol 1e-5 --rtol 1e-6 --tag-tol E_total:1e-6:2e-3 --tag-tol E_tot:1e-6:2e-3 --tag-tol atom:1e-3:1e-5 WORKING_DIRECTORY ${RUNPATH})
+    add_test(NAME integration_Compare_xtp_parallel_qmmm_ewald_output COMMAND ${Python_EXECUTABLE} $<TARGET_FILE:VOTCA::votca_compare_xml> ${REFPATH}/qmmm_ewald_run.jobs ${RUNPATH}/qmmm_ewald.jobs ${XTP_QMMM_NOFORCE_IGNORE} --ignore-tag Compute_Time --ignore-tag host --ignore-tag time --atol 1e-5 --rtol 1e-6 --tag-tol E_total:1e-6:2e-3 --tag-tol E_tot:1e-6:2e-3 --tag-tol atom:1e-3:1e-5 WORKING_DIRECTORY ${RUNPATH})
     set_tests_properties(integration_Compare_xtp_parallel_qmmm_ewald_output PROPERTIES DEPENDS integration_Run_xtp_parallel_qmmm_ewald)
   else()
     message(STATUS "Skipping XML comparison test for integration_Run_xtp_parallel_qmmm_ewald (votca_compare_xml not found)")
@@ -1140,24 +1167,18 @@ foreach(_t ${XTP_HEAVY_TESTS})
   endif()
 endforeach()
 
-# QM/MM integration tests with compute_forces true: they need the libint2
-# derivative integrals (VOTCA_LIBINT_FORCES, see xtp/CMakeLists.txt).
-# Without them the QM region throws, xtp_parallel reports the job as FAILED
-# and the output comparison fails; disable them instead (reported as
-# "Not Run (Disabled)", not as a failure).
+# qmmm_geometry starts from the geometry block of the qmmm_relaxed output,
+# which is written only with forces: without libint2 derivative integrals
+# it stays disabled. The other force tests then run without forces, see
+# xtp_qmmm_force_options above.
 if(NOT VOTCA_LIBINT_FORCES)
-  foreach(_case screened relaxed ground ground_cr geometry ewald)
-    foreach(_t integration_Run_xtp_parallel_qmmm_${_case}
-               integration_Compare_xtp_parallel_qmmm_${_case}_output)
-      if(TEST ${_t})
-        set_tests_properties(${_t} PROPERTIES DISABLED TRUE)
-      endif()
-    endforeach()
+  foreach(_t integration_Setup_xtp_parallel_qmmm_geometry_input
+             integration_Run_xtp_parallel_qmmm_geometry
+             integration_Compare_xtp_parallel_qmmm_geometry_output)
+    if(TEST ${_t})
+      set_tests_properties(${_t} PROPERTIES DISABLED TRUE)
+    endif()
   endforeach()
-  if(TEST integration_Setup_xtp_parallel_qmmm_geometry_input)
-    set_tests_properties(integration_Setup_xtp_parallel_qmmm_geometry_input
-                         PROPERTIES DISABLED TRUE)
-  endif()
-  message(STATUS "libint2 without derivative integrals: QM/MM force "
-                 "integration tests (compute_forces) disabled")
+  message(STATUS "libint2 without derivative integrals: QM/MM tests run "
+                 "without compute_forces, qmmm_geometry disabled")
 endif()
