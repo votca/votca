@@ -51,6 +51,7 @@ Version 2026-dev
 -  optimizations in an environment (#1280)
 -  singlet-fission couplings in bsecoupling (triplet pairs, CT-TT couplings, transition dipoles of projected states); xtp_tightbinding: tight-binding Hamiltonians from coupling calculations, coherent, stochastic and Redfield dynamics with noise models, triplet separation; manual sections on tight-binding theory and use (#1281)
 -  faster heavy tests (#1282)
+-  fix stream test (#1283)
    
 Version 2026 (released 09.03.26)
 ================================
