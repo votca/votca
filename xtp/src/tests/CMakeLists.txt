@@ -763,15 +763,30 @@ if(RUN_XTP_INTEGRATIONTESTS)
 
   # xtp_tools -e dftgwbse with stream_rpa (G0W0, evGW and UKS evGW of the
   # cation): same QP and singlet (UKS: exciton) energies as with all
-  # integrals stored (formaldehyde + 2 waters, windows of +-4 eV)
+  # integrals stored (formaldehyde + 2 waters, windows of +-4 eV).
+  # Both GW-BSE runs of a case start from one DFT run (tasks gwbse on a
+  # copy of its .orb), so the comparison sees only the streamed vs. the
+  # stored RPA. Two separate SCFs converged to 1e-6 can stop 1e-7 Ha apart
+  # where the BLAS is not run-to-run reproducible (oneAPI MKL), which is
+  # more than the 1e-8 Ha the check allows.
   set(REFPATH ${CMAKE_CURRENT_SOURCE_DIR}/DataFiles/xtp_tools_integration_tests)
-  foreach(stream_case stream stream_ref stream_evgw stream_evgw_ref stream_uks stream_uks_ref)
-    set(RUNPATH ${CMAKE_CURRENT_BINARY_DIR}/Run_xtp_tools_dftgwbse_${stream_case})
-    file(MAKE_DIRECTORY ${RUNPATH})
-    execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/formaldehyde_water.xyz ${RUNPATH}/molecule_${stream_case}.xyz)
-    execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/dftgwbse_${stream_case}.xml ${RUNPATH}/dftgwbse_${stream_case}.xml)
-    add_test(NAME integration_Run_xtp_tools_dftgwbse_${stream_case} COMMAND xtp_tools -e dftgwbse -o dftgwbse_${stream_case}.xml WORKING_DIRECTORY ${RUNPATH})
-    set_tests_properties(integration_Run_xtp_tools_dftgwbse_${stream_case} PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}")
+  foreach(stream_base stream stream_evgw stream_uks)
+    set(DFTPATH ${CMAKE_CURRENT_BINARY_DIR}/Run_xtp_tools_dftgwbse_${stream_base}_dft)
+    file(MAKE_DIRECTORY ${DFTPATH})
+    execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/formaldehyde_water.xyz ${DFTPATH}/molecule_${stream_base}.xyz)
+    execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/dftgwbse_${stream_base}.xml ${DFTPATH}/dftgwbse_${stream_base}.xml)
+    add_test(NAME integration_Run_xtp_tools_dftgwbse_${stream_base}_dft COMMAND xtp_tools -e dftgwbse -o dftgwbse_${stream_base}.xml -c tasks=input,dft,parse WORKING_DIRECTORY ${DFTPATH})
+    set_tests_properties(integration_Run_xtp_tools_dftgwbse_${stream_base}_dft PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_SETUP ${stream_base}_dft)
+    foreach(stream_case ${stream_base} ${stream_base}_ref)
+      set(RUNPATH ${CMAKE_CURRENT_BINARY_DIR}/Run_xtp_tools_dftgwbse_${stream_case})
+      file(MAKE_DIRECTORY ${RUNPATH})
+      execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/formaldehyde_water.xyz ${RUNPATH}/molecule_${stream_case}.xyz)
+      execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/dftgwbse_${stream_case}.xml ${RUNPATH}/dftgwbse_${stream_case}.xml)
+      add_test(NAME integration_Setup_xtp_tools_dftgwbse_${stream_case} COMMAND ${CMAKE_COMMAND} -E copy ${DFTPATH}/molecule_${stream_base}.orb ${RUNPATH}/molecule_${stream_case}.orb)
+      set_tests_properties(integration_Setup_xtp_tools_dftgwbse_${stream_case} PROPERTIES FIXTURES_REQUIRED ${stream_base}_dft FIXTURES_SETUP ${stream_case}_orb)
+      add_test(NAME integration_Run_xtp_tools_dftgwbse_${stream_case} COMMAND xtp_tools -e dftgwbse -o dftgwbse_${stream_case}.xml -c tasks=gwbse WORKING_DIRECTORY ${RUNPATH})
+      set_tests_properties(integration_Run_xtp_tools_dftgwbse_${stream_case} PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_REQUIRED ${stream_case}_orb)
+    endforeach()
   endforeach()
   if(HAS_HDF5_COMPARE)
     add_test(NAME integration_Check_xtp_tools_dftgwbse_stream COMMAND ${Python_EXECUTABLE} ${REFPATH}/check_pbe_inactive.py
