@@ -548,10 +548,42 @@ void GWBSE::Initialize(tools::Property& options) {
       << " Sigma integration: " << gwopt_.sigma_integration << flush;
   gwopt_.eta = options.get("gw.eta").as<double>();
   XTP_LOG(Log::error, *pLog_) << " eta: " << gwopt_.eta << flush;
-  if (gwopt_.sigma_integration == "exact") {
+  if (gwopt_.sigma_integration == "exact" ||
+      gwopt_.sigma_integration == "prpa") {
     XTP_LOG(Log::error, *pLog_)
         << " RPA Hamiltonian size: " << (homo + 1 - rpamin) * (rpamax - homo)
         << flush;
+  }
+  if (gwopt_.sigma_integration == "prpa") {
+    if (orbitals_.hasUnrestrictedOrbitals()) {
+      throw std::runtime_error(
+          "GWBSE: sigma_integrator prpa is implemented for RKS only");
+    }
+    gwopt_.prpa_poles = options.get("gw.prpa.poles").as<Index>();
+    gwopt_.prpa_nu = options.get("gw.prpa.fit_nu").as<double>();
+    gwopt_.prpa_ratio = options.get("gw.prpa.fit_ratio").as<double>();
+    gwopt_.prpa_tol = options.get("gw.prpa.tol").as<double>();
+    XTP_LOG(Log::error, *pLog_)
+        << " Projected RPA: " << 2 * gwopt_.prpa_poles
+        << " imaginary frequencies (0 and " << gwopt_.prpa_nu << " x "
+        << gwopt_.prpa_ratio << "^(l-" << gwopt_.prpa_poles
+        << ") Ha), truncation " << gwopt_.prpa_tol << flush;
+  }
+  if (gwopt_.sigma_integration == "ppmk") {
+    if (orbitals_.hasUnrestrictedOrbitals()) {
+      throw std::runtime_error(
+          "GWBSE: sigma_integrator ppmk is implemented for RKS only");
+    }
+    gwopt_.ppmk_poles = options.get("gw.ppmk.poles").as<Index>();
+    gwopt_.ppmk_nu = options.get("gw.ppmk.fit_nu").as<double>();
+    gwopt_.ppmk_ratio = options.get("gw.ppmk.fit_ratio").as<double>();
+    gwopt_.ppmk_offdiagonal = options.get("gw.ppmk.coupling").as<bool>();
+    XTP_LOG(Log::error, *pLog_)
+        << " Multi-pole PPM: " << gwopt_.ppmk_poles << " poles per mode at "
+        << 2 * gwopt_.ppmk_poles << " imaginary frequencies (0 and "
+        << gwopt_.ppmk_nu << " x " << gwopt_.ppmk_ratio << "^(l-"
+        << gwopt_.ppmk_poles << ") Ha), mode coupling "
+        << (gwopt_.ppmk_offdiagonal ? "on" : "off") << flush;
   }
   if (gwopt_.sigma_integration == "cda") {
     gwopt_.order = options.get("gw.quadrature_order").as<Index>();
@@ -782,9 +814,10 @@ void GWBSE::Initialize(tools::Property& options) {
 
   if (options.exists("gw.sigma_dump")) {
     if (gwopt_.sigma_integration != "ppm" &&
-        gwopt_.sigma_integration != "exact") {
+        gwopt_.sigma_integration != "exact" &&
+        gwopt_.sigma_integration != "prpa") {
       throw std::runtime_error(
-          "gw.sigma_dump needs sigma_integrator ppm or exact");
+          "gw.sigma_dump needs sigma_integrator ppm, exact or prpa");
     }
     if (gwopt_.do_qsgw) {
       throw std::runtime_error("gw.sigma_dump is not implemented for QSGW");

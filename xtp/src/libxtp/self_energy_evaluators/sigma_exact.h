@@ -60,6 +60,11 @@ class Sigma_Exact : public Sigma_base {
   DiagPoleForm PoleForm(Index gw_level) const final;
   ScreeningData ScreeningDump(const Eigen::VectorXd& nu) const final;
 
+ protected:
+  /// The RPA poles Omega_s and (X+Y)_s the residues are built from; the
+  /// full two-particle problem here, a projected one in Sigma_PRPA.
+  virtual RPA::rpa_eigensolution SolveRPA() { return rpa_.Diagonalize_H2p(); }
+
  private:
   Eigen::VectorXd rpa_omegas_;  // Eigenvalues from RPA
   // residues of GW level n (column n): the RPA levels x modes array

@@ -22,7 +22,19 @@
   <gw>
     <mode help="use single short (G0W0) or self-consistent GW (evGW)" default="evGW" choices="evGW,G0W0" />
     <scissor_shift help="preshift unoccupied MOs by a constant for GW calculation" default="0.0" unit="hartree" choices="float" />
-    <sigma_integrator help="self-energy correlation integration method" default="ppm" choices="ppm, exact, cda" />
+    <sigma_integrator help="self-energy correlation integration method: ppm (plasmon-pole model), ppmk (multi-pole plasmon-pole model: K poles per mode of the plasmon-pole frame plus the coupling between modes, from eps at 2K imaginary frequencies), exact (full RPA pole sum), prpa (projected RPA: the RPA problem projected onto the resolvents at a few imaginary frequencies, built from eps(i nu) only; close to exact at a fraction of its cost and memory, RKS only), cda (contour deformation)" default="ppm" choices="ppm, ppmk, exact, prpa, cda" />
+    <ppmk help="options of the multi-pole plasmon-pole model (sigma_integrator ppmk)">
+      <poles help="K: poles per mode of the plasmon-pole frame, fitted to eps^-1(i nu) at 2K imaginary frequencies (0 and K-1 below, K above fit_nu)" default="3" choices="int+" />
+      <fit_nu help="middle imaginary frequency" default="1.0" unit="Hartree" choices="float+" />
+      <fit_ratio help="ratio of neighbouring frequencies: nu_l = fit_nu * fit_ratio^(l - K), l = 1..2K-1" default="2.0" choices="float+" />
+      <coupling help="include the coupling between the modes (off-diagonal eps^-1 in the frame, 2K shared poles); without it and with K = 1, fit_nu = 0.5 this is the plasmon-pole model" default="true" choices="bool" />
+    </ppmk>
+    <prpa help="options of the projected RPA (sigma_integrator prpa)">
+      <poles help="K: the projection uses 2K imaginary frequencies (0 and K-1 below, K above fit_nu); W is exact at them" default="2" choices="int+" />
+      <fit_nu help="middle imaginary frequency" default="1.0" unit="Hartree" choices="float+" />
+      <fit_ratio help="ratio of neighbouring frequencies: nu_l = fit_nu * fit_ratio^(l - K), l = 1..2K-1" default="2.0" choices="float+" />
+      <tol help="truncation of the projection subspace: singular values below tol times the largest are dropped (at least 1e-7, the resolution of the Gram matrix)" default="1e-3" choices="float+" />
+    </prpa>
     <eta help="small parameter eta of the Green's function" default="1e-3" unit="Hartree" choices="float+" />
     <alpha help="parameter to smooth residue and integral calculation for the contour deformation technique" default="1e-3" choices="float" />
     <quadrature_scheme help="If CDA is used for sigma integration this set the quadrature scheme to use" default="legendre" choices="hermite,laguerre,legendre" />

@@ -33,7 +33,7 @@ void Sigma_Exact::PrepareScreening() {
   RPA::rpa_eigensolution rpa_solution;
   {
     OptionalTiming t(timings_, "screening: RPA pair eigenproblem");
-    rpa_solution = rpa_.Diagonalize_H2p();
+    rpa_solution = SolveRPA();
   }
   OptionalTiming t(timings_, "screening: residues");
   rpa_omegas_ = rpa_solution.omega;

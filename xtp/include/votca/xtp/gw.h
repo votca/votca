@@ -95,6 +95,16 @@ class GW {
     std::string quadrature_scheme;  // Kind of Gaussian-quadrature scheme to use
     Index order;   // only needed for complex integration sigma CDA
     double alpha;  // smooth tail in complex integration sigma CDA
+    // projected RPA (sigma_integrator prpa), see Sigma_base::options
+    Index prpa_poles = 2;
+    double prpa_nu = 1.0;
+    double prpa_ratio = 2.0;
+    double prpa_tol = 1e-3;
+    // multi-pole plasmon-pole model (sigma_integrator ppmk)
+    Index ppmk_poles = 3;
+    double ppmk_nu = 1.0;
+    double ppmk_ratio = 2.0;
+    bool ppmk_offdiagonal = true;
     bool qp_restrict_search = true;
     // evGW: after the first iteration keep each level on the root branch of
     // the previous iteration (closest accepted root) instead of re-choosing

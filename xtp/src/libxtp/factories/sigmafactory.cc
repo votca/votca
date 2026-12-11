@@ -25,6 +25,8 @@
 #include "self_energy_evaluators/sigma_cda.h"
 #include "self_energy_evaluators/sigma_exact.h"
 #include "self_energy_evaluators/sigma_ppm.h"
+#include "self_energy_evaluators/sigma_ppmk.h"
+#include "self_energy_evaluators/sigma_prpa.h"
 
 namespace votca {
 namespace xtp {
@@ -33,6 +35,8 @@ void SigmaFactory::RegisterAll(void) {
   this->Register<Sigma_CDA>("cda");
   this->Register<Sigma_Exact>("exact");
   this->Register<Sigma_PPM>("ppm");
+  this->Register<Sigma_PPMK>("ppmk");
+  this->Register<Sigma_PRPA>("prpa");
 }
 }  // namespace xtp
 }  // namespace votca

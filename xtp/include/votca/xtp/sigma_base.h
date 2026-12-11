@@ -51,6 +51,20 @@ class Sigma_base {
     std::string quadrature_scheme;  // Gaussian-quadrature scheme to use in CDA
     Index order = 0;  // used in numerical integration of CDA Sigma
     double alpha = 0.0;
+    // projected RPA (sigma_integrator prpa): the 2 prpa_poles imaginary
+    // frequencies 0 and prpa_nu * prpa_ratio^(l - prpa_poles),
+    // l = 1..2 prpa_poles - 1; subspace truncation prpa_tol
+    Index prpa_poles = 2;
+    double prpa_nu = 1.0;
+    double prpa_ratio = 2.0;
+    double prpa_tol = 1e-3;
+    // multi-pole plasmon-pole model (sigma_integrator ppmk): ppmk_poles
+    // poles per mode at the frequencies 0 and ppmk_nu * ppmk_ratio^(l - K),
+    // with or without the mode coupling
+    Index ppmk_poles = 3;
+    double ppmk_nu = 1.0;
+    double ppmk_ratio = 2.0;
+    bool ppmk_offdiagonal = true;
   };
 
   void configure(options opt) {
@@ -121,8 +135,8 @@ class Sigma_base {
   /// on the diagonal (1 - exp(-2 s D^2)) / D. Hermitian without
   /// symmetrisation; s -> infinity gives the eta -> 0 limit of the
   /// symmetrised form on the diagonal. Throws without a pole form.
-  Eigen::MatrixXd CalcCorrelationSRG(const Eigen::VectorXd& frequencies,
-                                     double s) const;
+  virtual Eigen::MatrixXd CalcCorrelationSRG(const Eigen::VectorXd& frequencies,
+                                             double s) const;
 
   // Sets up the screening parametrisation
   virtual void PrepareScreening() = 0;
