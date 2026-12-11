@@ -54,7 +54,7 @@ class Sigma_base {
     // projected RPA (sigma_integrator prpa): the 2 prpa_poles imaginary
     // frequencies 0 and prpa_nu * prpa_ratio^(l - prpa_poles),
     // l = 1..2 prpa_poles - 1; subspace truncation prpa_tol
-    Index prpa_poles = 2;
+    Index prpa_poles = 3;
     double prpa_nu = 1.0;
     double prpa_ratio = 2.0;
     double prpa_tol = 1e-3;
