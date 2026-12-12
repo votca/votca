@@ -819,8 +819,9 @@ void GWBSE::Initialize(tools::Property& options) {
       throw std::runtime_error(
           "gw.sigma_dump needs sigma_integrator ppm, exact or prpa");
     }
-    if (gwopt_.do_qsgw) {
-      throw std::runtime_error("gw.sigma_dump is not implemented for QSGW");
+    if (gwopt_.do_qsgw && is_uks) {
+      throw std::runtime_error(
+          "gw.sigma_dump is not implemented for QSGW with open shells");
     }
     do_sigma_dump_ = true;
     sigma_dump_opt_.filename =
@@ -1661,6 +1662,12 @@ bool GWBSE::Evaluate() {
         gw.PrintQSGW_Energies(seed_label, gw.getQSGWSeedEnergies(),
                               qsgw_energies);
         gw.PrintQSGW_Composition();
+
+        // in the QSGW orbitals, before the integrals are refilled below
+        if (do_sigma_dump_) {
+          gw.DumpSigma(sigma_dump_opt_, "QSGW",
+                       votca::tools::ToolsVersionStr());
+        }
 
         // The QSGW orbitals and energies: QPdiag holds U (DFT MOs -> QSGW
         // orbitals, columns) and the energies, so that BSE-only runs from the

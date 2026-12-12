@@ -54,9 +54,16 @@ void GW::configure(const options& opt) {
   sigma_ = SigmaFactory().Create(opt_.sigma_integration, Mmn_, rpa_);
   sigma_->setTimings(&timings_);
   rpa_.setTimings(&timings_);
+  sigma_->configure(SigmaOptions(opt_.qpmax));
+  Sigma_x_ = Eigen::MatrixXd::Zero(qptotal_, qptotal_);
+  Sigma_c_ = Eigen::MatrixXd::Zero(qptotal_, qptotal_);
+  Sigma_reac_ = Eigen::MatrixXd::Zero(qptotal_, qptotal_);
+}
+
+Sigma_base::options GW::SigmaOptions(Index qpmax) const {
   Sigma_base::options sigma_opt;
   sigma_opt.homo = opt_.homo;
-  sigma_opt.qpmax = opt_.qpmax;
+  sigma_opt.qpmax = qpmax;
   sigma_opt.qpmin = opt_.qpmin;
   sigma_opt.rpamin = opt_.rpamin;
   sigma_opt.rpamax = opt_.rpamax;
@@ -72,10 +79,7 @@ void GW::configure(const options& opt) {
   sigma_opt.ppmk_nu = opt_.ppmk_nu;
   sigma_opt.ppmk_ratio = opt_.ppmk_ratio;
   sigma_opt.ppmk_offdiagonal = opt_.ppmk_offdiagonal;
-  sigma_->configure(sigma_opt);
-  Sigma_x_ = Eigen::MatrixXd::Zero(qptotal_, qptotal_);
-  Sigma_c_ = Eigen::MatrixXd::Zero(qptotal_, qptotal_);
-  Sigma_reac_ = Eigen::MatrixXd::Zero(qptotal_, qptotal_);
+  return sigma_opt;
 }
 
 void GW::setReactionField(const Eigen::MatrixXd& R) {
@@ -663,13 +667,16 @@ void GW::PrintCompetingRoots(Log::Level level) const {
 }
 
 Eigen::VectorXd GW::SolveQP(const Eigen::VectorXd& frequencies) const {
-  sigma_->ResetDiagEvalCounter();
-  competing_roots_.assign(std::size_t(qptotal_), qp_solver::CompetingRoots{});
-  Eigen::VectorXd env = Eigen::VectorXd::Zero(qptotal_);
-
   const Eigen::VectorXd intercepts =
       dft_energies_.segment(opt_.qpmin, qptotal_) + Sigma_x_.diagonal() +
       Sigma_reac_.diagonal() - vxc_.diagonal();
+  return SolveQP(frequencies, intercepts);
+}
+
+Eigen::VectorXd GW::SolveQP(const Eigen::VectorXd& frequencies,
+                            const Eigen::VectorXd& intercepts) const {
+  sigma_->ResetDiagEvalCounter();
+  competing_roots_.assign(std::size_t(qptotal_), qp_solver::CompetingRoots{});
 
   Eigen::VectorXd frequencies_new = frequencies;
   Eigen::Array<bool, Eigen::Dynamic, 1> converged =
@@ -1311,25 +1318,7 @@ void GW::CalculateQSGW() {
 
   // If trimmed, reconfigure sigma for the reduced window
   if (window_trimmed) {
-    Sigma_base::options sigma_opt;
-    sigma_opt.homo = opt_.homo;
-    sigma_opt.qpmin = opt_.qpmin;
-    sigma_opt.qpmax = qsgw_qpmax;
-    sigma_opt.rpamin = opt_.rpamin;
-    sigma_opt.rpamax = opt_.rpamax;
-    sigma_opt.eta = opt_.eta;
-    sigma_opt.quadrature_scheme = opt_.quadrature_scheme;
-    sigma_opt.order = opt_.order;
-    sigma_opt.alpha = opt_.alpha;
-    sigma_opt.prpa_poles = opt_.prpa_poles;
-    sigma_opt.prpa_nu = opt_.prpa_nu;
-    sigma_opt.prpa_ratio = opt_.prpa_ratio;
-    sigma_opt.prpa_tol = opt_.prpa_tol;
-    sigma_opt.ppmk_poles = opt_.ppmk_poles;
-    sigma_opt.ppmk_nu = opt_.ppmk_nu;
-    sigma_opt.ppmk_ratio = opt_.ppmk_ratio;
-    sigma_opt.ppmk_offdiagonal = opt_.ppmk_offdiagonal;
-    sigma_->configure(sigma_opt);
+    sigma_->configure(SigmaOptions(qsgw_qpmax));
     Sigma_x_ = Eigen::MatrixXd::Zero(qsgw_qptotal, qsgw_qptotal);
     Sigma_c_ = Eigen::MatrixXd::Zero(qsgw_qptotal, qsgw_qptotal);
   }
@@ -1486,7 +1475,9 @@ void GW::CalculateQSGW() {
 
   Eigen::VectorXd S_in;  // the tilde_Sigma the current (e_qp, U) came from
   bool converged = false;
+  qsgw_iterations_ = 0;
   for (Index iter = 0; iter < opt_.qsgw_max_iterations; iter++) {
+    qsgw_iterations_ = iter + 1;
 
     // ── Step 1: integrals in the current QP orbitals ────────────────────────
     for (Index m = 0; m < mtotal; m++) {
@@ -1630,6 +1621,7 @@ void GW::CalculateQSGW() {
     qsgw_rotation_ = es.eigenvectors();
     rpa_.UpdateRPAInputEnergies(dft_energies_, e_qp, opt_.qpmin);
   }
+  qsgw_converged_ = converged;
   if (!converged) {
     XTP_LOG(Log::error, log_)
         << TimeStamp() << "  WARNING: QSGW did not converge in "
@@ -1641,6 +1633,10 @@ void GW::CalculateQSGW() {
   // eigenvectors; getGWAResults() returns the former. Sigma_x_ holds the
   // last iteration's exchange in the QP basis of that iteration.
   qsgw_final_energies_ = e_qp;
+  // the energies in G and W of the converged loop (outside a trimmed window
+  // the RPA levels carry the out-of-window shift, not the seed energies
+  // merged below)
+  const Eigen::VectorXd rpa_energies_loop = rpa_.getRPAInputEnergies();
 
   // If the virtual window was trimmed, merge converged QSGW energies for
   // [qpmin, qsgw_qpmax] with perturbative seed energies for (qsgw_qpmax,
@@ -1676,22 +1672,132 @@ void GW::CalculateQSGW() {
     Sigma_x_ = Eigen::MatrixXd::Zero(qptotal_, qptotal_);
     Sigma_c_ = Eigen::MatrixXd::Zero(qptotal_, qptotal_);
 
-    // Restore the full-size sigma configuration.
-    Sigma_base::options sigma_opt_full;
-    sigma_opt_full.homo = opt_.homo;
-    sigma_opt_full.qpmin = opt_.qpmin;
-    sigma_opt_full.qpmax = opt_.qpmax;
-    sigma_opt_full.rpamin = opt_.rpamin;
-    sigma_opt_full.rpamax = opt_.rpamax;
-    sigma_opt_full.eta = opt_.eta;
-    sigma_opt_full.quadrature_scheme = opt_.quadrature_scheme;
-    sigma_opt_full.order = opt_.order;
-    sigma_opt_full.alpha = opt_.alpha;
-    sigma_->configure(sigma_opt_full);
+    // Restore the full-size sigma configuration (all model options).
+    sigma_->configure(SigmaOptions(opt_.qpmax));
   }
 
   XTP_LOG(Log::error, log_)
       << TimeStamp() << " QSGW loop complete." << std::flush;
+
+  if (keep_screening_data_) {
+    PrepareQSGWDump(Mmn_orig, aux_frame_orig, qsgw_qptotal, rpa_energies_loop);
+  }
+}
+
+void GW::PrepareQSGWDump(const std::vector<Eigen::MatrixXd>& Mmn_orig,
+                         const Eigen::MatrixXd& aux_frame_orig,
+                         Index qsgw_qptotal,
+                         const Eigen::VectorXd& rpa_energies_loop) {
+  // One more evaluation of the converged QSGW state over the full QP window
+  // (sigma_ is configured for it again): the integrals in the final QSGW
+  // orbitals (padded with the DFT MOs of trimmed levels), G and W with the
+  // RPA energies the loop ended with. Then the dynamic QP equation once on
+  // top of it. Everything DumpSigma writes for QSGW is fixed here.
+  const Eigen::VectorXd rpa_energies_final = rpa_.getRPAInputEnergies();
+  rpa_.setRPAInputEnergies(rpa_energies_loop);
+  XTP_LOG(Log::error, log_)
+      << TimeStamp() << " QSGW sigma dump: dynamic QP equation in the QSGW "
+      << "orbitals" << std::flush;
+  const Index mtotal = Mmn_.msize();
+  for (Index m = 0; m < mtotal; m++) {
+    Mmn_[m] = Mmn_orig[m];
+  }
+  Mmn_.RestoreAuxFrame(aux_frame_orig);
+
+  const Eigen::VectorXd e_ref = getGWAResults();  // QSGW, seed if trimmed
+  const Eigen::MatrixXd& U = qsgw_rotation_;      // qptotal_ x qptotal_
+
+  // H0 = diag(e_DFT) - V_xc - a K[DFT] and J[rho_DFT] over the full
+  // window, as in CalculateQSGW (there over the QSGW window only)
+  Eigen::MatrixXd H0 = -vxc_;
+  H0.diagonal() += dft_energies_.segment(opt_.qpmin, qptotal_);
+  if (opt_.ScaHFX > 0.0) {
+    Eigen::MatrixXd K0 = sigma_->CalcExchangeMatrix();
+    if (core_exchange_.size() > 0) {
+      K0 += core_exchange_;
+    }
+    H0 -= opt_.ScaHFX * K0;
+  }
+  const bool hartree_screened = opt_.qsgw_hartree_update &&
+                                opt_.qsgw_hartree_screened &&
+                                reaction_field_.size() > 0;
+  Eigen::MatrixXd J0;
+  if (opt_.qsgw_hartree_update) {
+    J0 = hartree_screened ? sigma_->CalcHartreeMatrix(reaction_field_)
+                          : sigma_->CalcHartreeMatrix();
+  }
+
+  Mmn_.RotateOrbitals(U, opt_.qpmin, opt_.qpmax);
+  Eigen::MatrixXd sigma_reac = Eigen::MatrixXd::Zero(qptotal_, qptotal_);
+  if (reaction_field_.size() > 0) {
+    sigma_reac = sigma_->CalcReactionFieldMatrix(reaction_field_);
+  }
+  sigma_->PrepareScreening();
+
+  Eigen::MatrixXd sigma_x = sigma_->CalcExchangeMatrix();
+  if (core_exchange_.size() > 0) {
+    sigma_x += U.transpose() * core_exchange_ * U;
+  }
+  Eigen::MatrixXd sigma_static;
+  if (opt_.qsgw_regularization == "srg") {
+    sigma_static = sigma_->CalcCorrelationSRG(e_ref, opt_.qsgw_srg_s);
+  } else {
+    sigma_static = sigma_->CalcCorrelationOffDiag(e_ref);
+    sigma_static.diagonal() = sigma_->CalcCorrelationDiag(e_ref);
+  }
+
+  // The static part of the QP equation, e_ref - tilde_Sigma_c,nn. At
+  // self-consistency it equals the diagonal of U^T (H0 + dJ) U + Sigma_x +
+  // Sigma_reac, apart from the residual of the loop: the check below. For
+  // trimmed levels (DFT MOs, seed energies) only the latter is meaningful
+  // and used.
+  Eigen::MatrixXd Hs = U.transpose() * H0 * U + sigma_x + sigma_reac;
+  if (opt_.qsgw_hartree_update) {
+    const Eigen::MatrixXd J = hartree_screened
+                                  ? sigma_->CalcHartreeMatrix(reaction_field_)
+                                  : sigma_->CalcHartreeMatrix();
+    Hs += J - U.transpose() * J0 * U;
+  }
+  const Index nsc = qsgw_qptotal;
+  QSGWDumpState& d = qsgw_dump_;
+  d.e_ref = e_ref;
+  d.intercept_check = Hs.diagonal();
+  d.e_static = d.intercept_check;
+  d.e_static.head(nsc) = e_ref.head(nsc) - sigma_static.diagonal().head(nsc);
+  d.sigma_c_static = sigma_static;
+  d.sigma_x = sigma_x;
+  d.sigma_reac = sigma_reac.diagonal();
+  d.self_consistent = Eigen::Matrix<Index, Eigen::Dynamic, 1>::Zero(qptotal_);
+  d.self_consistent.head(nsc).setOnes();
+  const double dev =
+      (d.intercept_check - d.e_static).head(nsc).cwiseAbs().maxCoeff();
+  // off-diagonal elements of the QSGW Hamiltonian in its own orbitals
+  Eigen::MatrixXd Hqp =
+      Hs.topLeftCorner(nsc, nsc) + sigma_static.topLeftCorner(nsc, nsc);
+  Hqp.diagonal().setZero();
+  XTP_LOG(Log::error, log_)
+      << TimeStamp() << " QSGW sigma dump: max|e_QSGW - (H_QSGW)_nn| = "
+      << dev * tools::conv::hrt2ev << " eV, max|(H_QSGW)_mn| (m != n) = "
+      << Hqp.cwiseAbs().maxCoeff() * tools::conv::hrt2ev
+      << " eV in the QSGW orbitals" << std::flush;
+
+  // the dynamic QP equation, full root search from the QSGW energies
+  const bool tracking = tracking_active_;
+  tracking_active_ = false;
+  qp_solution_ = SolveQP(e_ref, d.e_static);
+  tracking_active_ = tracking;
+  rpa_energies_solved_ = rpa_energies_loop;
+  d.sigma_c_qp = sigma_->CalcCorrelationDiag(qp_solution_);
+  rpa_.setRPAInputEnergies(rpa_energies_final);
+  PrintCompetingRoots(Log::info);
+  const Index h = opt_.homo - opt_.qpmin;
+  if (h >= 0 && h + 1 < qptotal_) {
+    XTP_LOG(Log::error, log_)
+        << TimeStamp() << " QSGW sigma dump: dynamic QP on QSGW, HOMO "
+        << (qp_solution_(h) - e_ref(h)) * tools::conv::hrt2ev << " eV, LUMO "
+        << (qp_solution_(h + 1) - e_ref(h + 1)) * tools::conv::hrt2ev
+        << " eV from QSGW" << std::flush;
+  }
 }
 
 namespace {
@@ -1718,6 +1824,13 @@ Eigen::MatrixXd GW::SigmaCurves(const std::vector<Index>& levels, Index steps,
                                 double spacing) const {
   // grid of level n: e_dft(n) + (k - (steps-1)/2) spacing, the same for all
   // GW flavours computed from one DFT calculation
+  return SigmaCurves(levels, steps, spacing,
+                     dft_energies_.segment(opt_.qpmin, qptotal_));
+}
+
+Eigen::MatrixXd GW::SigmaCurves(const std::vector<Index>& levels, Index steps,
+                                double spacing,
+                                const Eigen::VectorXd& centers) const {
   const Index nlev = Index(levels.size());
   Eigen::MatrixXd curves = Eigen::MatrixXd::Zero(nlev, steps);
   // One batched evaluation per level and chunk of frequencies: the
@@ -1734,7 +1847,7 @@ Eigen::MatrixXd GW::SigmaCurves(const std::vector<Index>& levels, Index steps,
     const Index first = (task % nchunks) * chunk;
     const Index n = std::min(chunk, steps - first);
     const Index gw_level = levels[std::size_t(i)];
-    const double center = dft_energies_(opt_.qpmin + gw_level);
+    const double center = centers(gw_level);
     Eigen::VectorXd omega(n);
     for (Index k = 0; k < n; ++k) {
       omega(k) =
@@ -1810,12 +1923,22 @@ void GW::DumpSigma(const sigma_dump_options& dopt, const std::string& gw_mode,
                    const std::string& version) {
   if (!sigma_->HasPoleForm()) {
     throw std::runtime_error(
-        "gw.sigma_dump needs sigma_integrator ppm or exact");
+        "gw.sigma_dump needs sigma_integrator ppm, exact or prpa");
   }
   if (qp_solution_.size() != qptotal_) {
     throw std::runtime_error(
         "GW::DumpSigma called before CalculateGWPerturbation");
   }
+  // QSGW: the levels are the QSGW orbitals, the reference energies the
+  // QSGW ones (PrepareQSGWDump); otherwise DFT orbitals and energies
+  const bool qsgw = qsgw_dump_.e_ref.size() == qptotal_;
+  if (qsgw_rotation_.size() > 0 && !qsgw) {
+    throw std::runtime_error(
+        "GW::DumpSigma after QSGW needs setKeepScreeningData(true) before "
+        "CalculateQSGW");
+  }
+  const Eigen::VectorXd e_dft = dft_energies_.segment(opt_.qpmin, qptotal_);
+  const Eigen::VectorXd e_ref = qsgw ? qsgw_dump_.e_ref : e_dft;
   auto t0 = std::chrono::steady_clock::now();
   XTP_LOG(Log::error, log_) << TimeStamp() << " Dumping self-energy data to '"
                             << dopt.filename << "'" << std::flush;
@@ -1824,17 +1947,21 @@ void GW::DumpSigma(const sigma_dump_options& dopt, const std::string& gw_mode,
   RPAEnergyGuard guard(rpa_, rpa_energies_solved_);
 
   const Index homo = opt_.homo;
-  const double e_lumo = dft_energies_(homo + 1);
   // fixed reference of the imaginary axis: the DFT midgap, the same for all
   // GW flavours from one DFT calculation
-  const double mu = 0.5 * (dft_energies_(homo) + e_lumo);
+  const double mu = 0.5 * (dft_energies_(homo) + dft_energies_(homo + 1));
 
-  // levels with spectra and imaginary-axis data: qpmin .. qpmin + nspec - 1
+  // levels with spectra and imaginary-axis data: qpmin .. qpmin + nspec - 1,
+  // up to levels_emax above the reference LUMO
   Index nspec = qptotal_;
+  const Index lumo_w = homo + 1 - opt_.qpmin;
   if (dopt.levels_emax_ev > 0.0) {
+    const double e_lumo = (lumo_w >= 0 && lumo_w < qptotal_)
+                              ? e_ref(lumo_w)
+                              : dft_energies_(homo + 1);
     const double limit = e_lumo + dopt.levels_emax_ev * tools::conv::ev2hrt;
     nspec = 0;
-    while (nspec < qptotal_ && dft_energies_(opt_.qpmin + nspec) <= limit) {
+    while (nspec < qptotal_ && e_ref(nspec) <= limit) {
       ++nspec;
     }
   }
@@ -1845,13 +1972,12 @@ void GW::DumpSigma(const sigma_dump_options& dopt, const std::string& gw_mode,
   const Eigen::VectorXd& nu = grid.nu;
   const Eigen::VectorXd& nu_weights = grid.nu_weights;
   const Eigen::VectorXd& bin_edges = grid.bin_edges;
-  const SigmaDumpLevels lv = ComputeSigmaDumpLevels(
-      *sigma_, qp_solution_, dft_energies_.segment(opt_.qpmin, qptotal_), nspec,
-      grid);
+  const SigmaDumpLevels lv =
+      ComputeSigmaDumpLevels(*sigma_, qp_solution_, e_ref, nspec, grid);
   const Eigen::VectorXd& sigma_check = lv.sigma_check;
   const Eigen::VectorXd& dsigma = lv.dsigma;
   const Eigen::VectorXd& d2sigma = lv.d2sigma;
-  const Eigen::VectorXd& sigma_dft = lv.sigma_dft;
+  const Eigen::VectorXd& sigma_ref = lv.sigma_dft;  // at e_ref
   const Eigen::MatrixXf& spectral = lv.spectral;
   const Eigen::VectorXd& weight_below = lv.weight_below;
   const Eigen::VectorXd& weight_above = lv.weight_above;
@@ -1860,7 +1986,8 @@ void GW::DumpSigma(const sigma_dump_options& dopt, const std::string& gw_mode,
   const Eigen::MatrixXd& imag_re = lv.imag_re;
   const Eigen::MatrixXd& imag_im = lv.imag_im;
 
-  const Eigen::VectorXd sigma_c = Sigma_c_.diagonal();
+  const Eigen::VectorXd sigma_c =
+      qsgw ? qsgw_dump_.sigma_c_qp : Eigen::VectorXd(Sigma_c_.diagonal());
   const double max_dev = (sigma_check - sigma_c).cwiseAbs().maxCoeff();
   XTP_LOG(Log::error, log_)
       << TimeStamp()
@@ -1870,14 +1997,15 @@ void GW::DumpSigma(const sigma_dump_options& dopt, const std::string& gw_mode,
 
   const Sigma_base::ScreeningData scr = sigma_->ScreeningDump(nu);
 
-  // Sigma_c(omega) of every QP level on a grid around its DFT energy
+  // Sigma_c(omega) of every QP level on a grid around its reference energy
   Eigen::MatrixXf curves;
   if (dopt.plot_steps > 0) {
     std::vector<Index> all(static_cast<std::size_t>(qptotal_));
     for (Index n = 0; n < qptotal_; ++n) {
       all[std::size_t(n)] = n;
     }
-    curves = SigmaCurves(all, dopt.plot_steps, dopt.plot_spacing).cast<float>();
+    curves = SigmaCurves(all, dopt.plot_steps, dopt.plot_spacing, e_ref)
+                 .cast<float>();
   }
 
   Eigen::Matrix<Index, Eigen::Dynamic, 1> levels(qptotal_);
@@ -1900,16 +2028,21 @@ void GW::DumpSigma(const sigma_dump_options& dopt, const std::string& gw_mode,
     CheckpointWriter w = cpf.getWriter("/sigma");
     w(std::string(
           "Sigma_c,nn(w) = sum_p a_p Re[1/(w - z_p +- i eta)]; Hartree; "
-          "levels = absolute MO indices qpmin..qpmax; per-level spectra "
-          "and imaginary axis (z = mu + i nu) and the matrices vxc, sigma_x, "
-          "Hqp for the first n_spec levels; sigma_c_curves(n, k) = "
-          "Sigma_c(e_dft(n) + (k - (curve_steps-1)/2) curve_spacing) for all "
-          "levels"),
+          "levels = absolute MO indices qpmin..qpmax, the DFT orbitals "
+          "(reference dft) or the QSGW orbitals (reference qsgw); e_ref = "
+          "e_dft or the QSGW energies; per-level spectra and imaginary axis "
+          "(z = mu + i nu) and the matrices for the first n_spec levels "
+          "(e_ref up to levels_emax above the reference LUMO); "
+          "sigma_c_curves(n, k) = Sigma_c(e_ref(n) + (k - (curve_steps-1)/2) "
+          "curve_spacing) for all levels; qp_solution solves E = e_static + "
+          "Sigma_c(E), e_static = e_dft + sigma_x + sigma_reac - vxc (dft) or "
+          "e_ref - sigma_c_static_diag (qsgw)"),
       "description");
-    w(std::string("2"), "format_version");
+    w(std::string("3"), "format_version");
     w(version, "xtp_version");
     w(opt_.sigma_integration, "sigma_integrator");
     w(gw_mode, "gw_mode");
+    w(std::string(qsgw ? "qsgw" : "dft"), "reference");
     w(homo, "homo");
     w(opt_.qpmin, "qpmin");
     w(opt_.qpmax, "qpmax");
@@ -1928,22 +2061,44 @@ void GW::DumpSigma(const sigma_dump_options& dopt, const std::string& gw_mode,
 
     w(levels, "levels");
     w(Eigen::VectorXd(dft_energies_), "e_dft_all");
-    w(Eigen::VectorXd(dft_energies_.segment(opt_.qpmin, qptotal_)), "e_dft");
-    // diagonals for all QP levels, matrices for the first n_spec levels
-    // (the full QP window of a G0W0 over all levels would dominate the file)
-    w(Eigen::VectorXd(vxc_.diagonal()), "vxc_diag");
-    w(Eigen::VectorXd(Sigma_x_.diagonal()), "sigma_x_diag");
-    w(Eigen::VectorXd(Sigma_reac_.diagonal()), "sigma_reac");
-    w(Eigen::MatrixXd(vxc_.topLeftCorner(nspec, nspec)), "vxc");
-    w(Eigen::MatrixXd(Sigma_x_.topLeftCorner(nspec, nspec)), "sigma_x");
-    w(Eigen::MatrixXd(getHQP().topLeftCorner(nspec, nspec)), "Hqp");
+    w(e_dft, "e_dft");
+    w(e_ref, "e_ref");
+    w(sigma_ref, "sigma_c_at_e_ref");
+    if (qsgw) {
+      // in the QSGW orbitals; vxc and H_qp of the DFT orbitals do not apply
+      const QSGWDumpState& d = qsgw_dump_;
+      w(opt_.qsgw_regularization, "qsgw_regularization");
+      w(opt_.qsgw_srg_s, "qsgw_srg_s");
+      w(qsgw_iterations_, "qsgw_iterations");
+      w(Index(qsgw_converged_ ? 1 : 0), "qsgw_converged");
+      w(d.self_consistent, "self_consistent");
+      w(Eigen::MatrixXd(qsgw_rotation_), "qsgw_rotation");
+      w(Eigen::VectorXd(d.sigma_x.diagonal()), "sigma_x_diag");
+      w(d.sigma_reac, "sigma_reac");
+      w(Eigen::MatrixXd(d.sigma_x.topLeftCorner(nspec, nspec)), "sigma_x");
+      w(Eigen::VectorXd(d.sigma_c_static.diagonal()), "sigma_c_static_diag");
+      w(Eigen::MatrixXd(d.sigma_c_static.topLeftCorner(nspec, nspec)),
+        "sigma_c_static");
+      w(d.e_static, "e_static");
+      w(d.intercept_check, "e_static_from_h");
+    } else {
+      w(Eigen::VectorXd(vxc_.diagonal()), "vxc_diag");
+      w(Eigen::VectorXd(Sigma_x_.diagonal()), "sigma_x_diag");
+      w(Eigen::VectorXd(Sigma_reac_.diagonal()), "sigma_reac");
+      w(Eigen::MatrixXd(vxc_.topLeftCorner(nspec, nspec)), "vxc");
+      w(Eigen::MatrixXd(Sigma_x_.topLeftCorner(nspec, nspec)), "sigma_x");
+      w(Eigen::MatrixXd(getHQP().topLeftCorner(nspec, nspec)), "Hqp");
+      w(Eigen::VectorXd(e_dft + Sigma_x_.diagonal() + Sigma_reac_.diagonal() -
+                        vxc_.diagonal()),
+        "e_static");
+      w(sigma_ref, "sigma_c_at_e_dft");  // format 2 name
+    }
     w(getGWAResults(), "e_qp");
     w(qp_solution_, "qp_solution");
     w(sigma_c, "sigma_c");
     w(dsigma, "dsigma_c");
     w(d2sigma, "d2sigma_c");
     w(Z, "Z");
-    w(sigma_dft, "sigma_c_at_e_dft");
     w(competing, "competing_roots");
     w(omega_alt, "omega_alt");
     w(Z_alt, "Z_alt");

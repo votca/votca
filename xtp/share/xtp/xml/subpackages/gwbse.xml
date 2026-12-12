@@ -84,9 +84,9 @@
       <spacing help="spacing of points units" default="1e-2" unit="Hartree" choices="float+" />
       <filename help="File with the sigma plot data" default="QPenergies_sigma.dat" />
     </sigma_plot>
-    <sigma_dump help="Write self-energy and screening data (static parts, Sigma_c and derivatives and Z at the QP solution, pole spectrum and imaginary-axis Sigma_c per level, W_c in modes and in the plasmon-pole frame) to a separate HDF5 file; ppm and exact, G0W0 and evGW. UKS writes /sigma_alpha and /sigma_beta in place of /sigma (no /sigma_reac) and both spin channels' modes in /screening" default="OPTIONAL">
+    <sigma_dump help="Write self-energy and screening data (static parts, Sigma_c and derivatives and Z at the QP solution, pole spectrum and imaginary-axis Sigma_c per level, W_c in modes and in the plasmon-pole frame) to a separate HDF5 file; ppm, exact and prpa; G0W0, evGW and QSGW (closed shells: in the QSGW orbitals, with the dynamic QP equation solved once on top of QSGW). UKS writes /sigma_alpha and /sigma_beta in place of /sigma (no /sigma_reac) and both spin channels' modes in /screening" default="OPTIONAL">
       <filename help="HDF5 output file" default="sigma_dump.h5" />
-      <levels_emax help="pole spectra and imaginary-axis Sigma_c only for levels up to this energy above the DFT LUMO; 0 = all QP levels" unit="eV" default="20" choices="float+" />
+      <levels_emax help="pole spectra and imaginary-axis Sigma_c only for levels up to this energy above the LUMO (DFT, or QSGW for QSGW); 0 = all QP levels" unit="eV" default="20" choices="float+" />
       <imag_points help="number of Gauss-Legendre points on the imaginary axis" default="24" choices="int+" />
       <imag_scale help="scale s of the imaginary grid nu = s(1+x)/(1-x)" default="0.5" unit="hartree" choices="float+" />
       <spectral_min help="lower edge of the pole histogram (absolute energy)" default="-3.0" unit="hartree" choices="float" />
