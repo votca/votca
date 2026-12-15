@@ -1032,4 +1032,90 @@ BOOST_AUTO_TEST_CASE(second_order_scf_open_shell) {
   BOOST_CHECK_CLOSE(e_trah, -75.456593793657646, 1e-5);
 }
 
+namespace {
+// Water cation, PBE0/3-21G, 4-centre integrals; with orbfile_guess the SCF
+// starts from the orbitals in orb. Returns the converged energy and the log.
+std::pair<double, std::string> RunCationStability(Orbitals& orb,
+                                                  const std::string& stability,
+                                                  bool orbfile_guess) {
+  DFTEngine dft;
+  // 3-21G under the name of its file, so that the orbfile guess (which
+  // compares the basis name of the orbitals with the option) accepts it
+  WriteBasis321G();
+  {
+    std::ifstream in("3-21G.xml");
+    std::stringstream buf;
+    buf << in.rdbuf();
+    std::string text = buf.str();
+    const std::string from = "name=\"3-21G\"";
+    text.replace(text.find(from), from.size(), "name=\"stability-3-21G.xml\"");
+    std::ofstream out("stability-3-21G.xml");
+    out << text;
+  }
+  std::ofstream xml("dftengine_stability.xml");
+  xml << "<dftpackage>\n<spin>2</spin>\n<name>xtp</name>\n";
+  xml << "<charge>1</charge>\n";
+  xml << "<functional>XC_HYB_GGA_XC_PBEH</functional>\n";
+  xml << "<basisset>stability-3-21G.xml</basisset>\n";
+  xml << "<initial_guess>" << (orbfile_guess ? "orbfile" : "huckel_dft")
+      << "</initial_guess>\n<xtpdft>\n";
+  xml << "<screening_eps>1e-9</screening_eps>\n";
+  xml << "<fock_matrix_reset>5</fock_matrix_reset>\n";
+  xml << "<stability>" << stability << "</stability>\n<convergence>\n";
+  xml << "<energy>1e-8</energy>\n<method>DIIS</method>\n";
+  xml << "<DIIS_start>0.002</DIIS_start>\n<ADIIS_start>0.8</ADIIS_start>\n";
+  xml << "<DIIS_length>20</DIIS_length>\n<levelshift>0.0</levelshift>\n";
+  xml << "<levelshift_end>0.2</levelshift_end>\n";
+  xml << "<max_iterations>100</max_iterations>\n<error>1e-7</error>\n";
+  xml << "<DIIS_maxout>false</DIIS_maxout>\n<mixing>0.7</mixing>\n";
+  xml << "<mixing_max>0.98</mixing_max>\n<mixing_end>0.8</mixing_end>\n";
+  xml << "<davidson_max_iter>50</davidson_max_iter>\n";
+  xml << "<second_order>off</second_order>\n";
+  xml << "</convergence>\n<integration_grid>xcoarse</integration_grid>\n";
+  xml << "</xtpdft>\n</dftpackage>\n";
+  xml.close();
+  votca::tools::Property prop;
+  prop.LoadFromXML("dftengine_stability.xml");
+  Logger log;
+  log.setReportLevel(votca::Log::error);
+  dft.setLogger(&log);
+  dft.Initialize(prop.get("dftpackage"));
+  orb.setChargeAndSpin(1, 2);
+  BOOST_REQUIRE(dft.Evaluate(orb));
+  std::stringstream ss;
+  ss << log;
+  return {orb.getDFTTotalEnergy(), ss.str()};
+}
+}  // namespace
+
+BOOST_AUTO_TEST_CASE(uks_stability_check_and_follow) {
+  // The 2B1 ground state of H2O+ is stable. Moving the beta hole from 1b1
+  // into 3a1 gives a converged 2A1 solution (DIIS keeps the symmetry),
+  // which is a saddle point: check flags it, follow returns to 2B1.
+  libint2::initialize();
+  Orbitals orb;
+  orb.QMAtoms() = Water();
+  auto [e_ground, log_ground] = RunCationStability(orb, "check", false);
+  BOOST_CHECK_CLOSE(e_ground, -75.456593793657646, 1e-5);
+  BOOST_CHECK(log_ground.find("the solution is stable") != std::string::npos);
+  BOOST_CHECK(log_ground.find("UNSTABLE") == std::string::npos);
+
+  // beta orbitals: swap the HOMO (hole after the swap) and HOMO-1
+  const Index homo_b = orb.getNumberOfBetaElectrons() - 1;
+  Orbitals excited = orb;
+  excited.MOs_beta().eigenvectors().col(homo_b).swap(
+      excited.MOs_beta().eigenvectors().col(homo_b + 1));
+  Orbitals start = excited;
+  auto [e_saddle, log_saddle] = RunCationStability(excited, "check", true);
+  BOOST_TEST_MESSAGE("H2O+ ground " << e_ground << " saddle " << e_saddle);
+  BOOST_CHECK_GT(e_saddle, e_ground + 1e-3);
+  BOOST_CHECK(log_saddle.find("UNSTABLE") != std::string::npos);
+
+  auto [e_follow, log_follow] = RunCationStability(start, "follow", true);
+  BOOST_CHECK(log_follow.find("following the instability") !=
+              std::string::npos);
+  BOOST_CHECK_CLOSE(e_follow, e_ground, 1e-6);
+  libint2::finalize();
+}
+
 BOOST_AUTO_TEST_SUITE_END()

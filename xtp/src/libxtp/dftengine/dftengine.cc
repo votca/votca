@@ -118,6 +118,17 @@ void DFTEngine::Initialize(tools::Property& options) {
     force_uks_path_ = options.get(key_xtpdft + ".force_uks_path").as<bool>();
   }
 
+  if (options.exists(key_xtpdft + ".stability")) {
+    stability_ = options.get(key_xtpdft + ".stability").as<std::string>();
+    if (stability_ != "none" && stability_ != "check" &&
+        stability_ != "follow") {
+      throw std::runtime_error(
+          "xtpdft.stability must be none, check or "
+          "follow, not '" +
+          stability_ + "'");
+    }
+  }
+
   if (options.exists(key_xtpdft + ".polarizability")) {
     compute_polarizability_ =
         options.get(key_xtpdft + ".polarizability").as<bool>();
@@ -893,6 +904,7 @@ tools::EigenSystem DFTEngine::ModelPotentialGuess(
 
 bool DFTEngine::Evaluate(Orbitals& orb) {
   timings_.Reset();
+  stability_follows_ = 0;
   if (cdft_enabled_) {
     citations::Cite("Wu:2005");
   }
@@ -1685,6 +1697,21 @@ bool DFTEngine::EvaluateUKS(Orbitals& orb, const Mat_p_Energy& H0,
 
     PrintMOsUKS(MOs_alpha.eigenvalues(), MOs_beta.eigenvalues(), Log::info);
 
+    if (conv_uks.isConverged() && stability_ != "none" &&
+        constraints_.empty() && num_alpha_electrons_ != num_beta_electrons_) {
+      XTP_LOG(Log::error, *pLog_)
+          << TimeStamp() << " UKS converged after " << this_iter + 1
+          << " iterations, energy " << std::setprecision(12) << totenergy
+          << " Ha" << std::flush;
+      if (CheckAndFollowUKSStability(orb, H0, vxcpotential, MOs_alpha, MOs_beta,
+                                     H_alpha, H_beta, totenergy)) {
+        const std::string saved_guess = initial_guess_;
+        initial_guess_ = "orbfile";
+        const bool ok = EvaluateUKS(orb, H0, vxcpotential);
+        initial_guess_ = saved_guess;
+        return ok;
+      }
+    }
     if (conv_uks.isConverged()) {
       Index nuclear_charge = 0;
       for (const QMAtom& atom : orb.QMAtoms()) {
@@ -3607,9 +3634,7 @@ Eigen::MatrixXd DFTEngine::SitesGradient(
         }
         ga += gk;
 #pragma omp critical(external_sites_gradient)
-        {
-          site_gradient.row(k) -= gk.transpose();
-        }
+        { site_gradient.row(k) -= gk.transpose(); }
       }
       grad.row(a) += ga.transpose();
     }

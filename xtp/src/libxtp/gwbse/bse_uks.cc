@@ -34,6 +34,7 @@
 #include "votca/xtp/davidsonsolver.h"
 #include "votca/xtp/environmentscreening.h"
 #include "votca/xtp/memorybudget.h"
+#include "votca/xtp/mosymmetry.h"
 #include "votca/xtp/populationanalysis.h"
 #include "votca/xtp/rpa_uks.h"
 
@@ -678,6 +679,13 @@ void BSE_UKS::Analyze_excitons_uks(
         << flush;
   }
 
+  // symmetry labels in the abelian subgroup of the input frame
+  std::string sym_group;
+  const std::vector<std::string> sym = ExcitonSymmetryLabels(
+      orb, QMStateType(QMStateType::ExcitonUKS), sym_group);
+  XTP_LOG(Log::error, log_) << "  Symmetry labels: " << sym_group
+                            << " (axes of the input frame)" << flush;
+
   if (orb.getTDAApprox()) {
     XTP_LOG(Log::error, log_)
         << "  ====== combined UKS TDA exciton energies (eV) ====== " << flush;
@@ -692,11 +700,12 @@ void BSE_UKS::Analyze_excitons_uks(
     XTP_LOG(Log::error, log_)
         << boost::format(
                "  XU%1$-4d %2$+1.6f  <S^2> = %3$.4f  <FT> = %4$+1.4f "
-               "%7$s = %5$+1.4f <K_d> = %6$+1.4f") %
+               "%7$s = %5$+1.4f <K_d> = %6$+1.4f  sym = %8$s") %
                (i + 1) % (es.eigenvalues()(i) * tools::conv::hrt2ev) % s2(i) %
                (ft(i) * tools::conv::hrt2ev) % (kx(i) * tools::conv::hrt2ev) %
                (kd(i) * tools::conv::hrt2ev) %
-               (DressedRoute() ? "<K_x+K_reac>" : "<K_x>")
+               (DressedRoute() ? "<K_x+K_reac>" : "<K_x>") %
+               (i < Index(sym.size()) ? sym[i] : std::string("?"))
         << flush;
 
     const Eigen::Vector3d& trdip = orb.TransitionDipoles()[i];

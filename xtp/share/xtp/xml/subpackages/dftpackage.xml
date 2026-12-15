@@ -36,6 +36,7 @@
     <fock_matrix_reset help="how often the fock matrix is reset" default="5" choices="int+" />
     <integration_grid help="vxc grid quality" default="medium" choices="xcoarse,coarse,medium,fine,xfine" />
     <force_uks_path help="forcing UKS path" default="false" choices="bool"/>
+    <stability help="Internal stability of a converged open-shell UKS solution (real orbital rotations): lowest eigenvalues of the orbital Hessian. check: log them and warn if the solution is a saddle point (a lower UKS solution exists); follow: in that case rotate the orbitals along the instability and restart the SCF from them (at most 3 times); none: skip. Not with CDFT constraints" default="check" choices="none,check,follow"/>
     <polarizability help="After the SCF, compute the static dipole polarizability tensor analytically (coupled-perturbed Kohn-Sham with the three dipole operators; closed-shell states, LDA/GGA/global hybrids) and store it in the orb (HDF5) file, e.g. as the target for molpol (qmpackage xtp)." default="false" choices="bool"/>
     <compute_forces help="Compute analytic ground-state DFT nuclear forces (RI, and hybrid exchange for UKS) and store them in the orb (HDF5) file. Adds cost to every converged SCF." default="false" choices="bool"/>
     <cdft help="Constrained DFT (CDFT): Hirshfeld charge constraint on a fragment, enforced by an outer Lagrange-multiplier loop around the UKS SCF (Wu-Van Voorhis). Active only if enabled is true.">

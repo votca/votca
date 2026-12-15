@@ -42,6 +42,7 @@
 #include "votca/xtp/gwbse.h"
 #include "votca/xtp/logger.h"
 #include "votca/xtp/memorybudget.h"
+#include "votca/xtp/mosymmetry.h"
 #include "votca/xtp/orbitals.h"
 #include "votca/xtp/ppm.h"
 #include "votca/xtp/rpa_uks.h"
@@ -824,6 +825,19 @@ void GWBSE::addoutput(tools::Property& summary) {
         (boost::format("%1$+1.6f ") % (orbitals_.getDFTTotalEnergy() * hrt2ev))
             .str());
 
+    // symmetry labels of the DFT orbitals (abelian subgroup, input axes)
+    std::string sym_group;
+    const std::vector<std::string> sym_a =
+        MOSymmetryLabels(orbitals_, false, sym_group);
+    const std::vector<std::string> sym_b =
+        orbitals_.hasUnrestrictedOrbitals()
+            ? MOSymmetryLabels(orbitals_, true, sym_group)
+            : std::vector<std::string>();
+    gwbse_summary.setAttribute("point_group", sym_group);
+    auto sym_of = [](const std::vector<std::string>& v, Index i) {
+      return i < Index(v.size()) ? v[i] : std::string("?");
+    };
+
     if (orbitals_.hasUnrestrictedOrbitals()) {
       gwbse_summary.add("dft_alpha", "");
       gwbse_summary.add("dft_beta", "");
@@ -838,6 +852,7 @@ void GWBSE::addoutput(tools::Property& summary) {
       for (Index state = 0; state < gwopt_.qpmax + 1 - gwopt_.qpmin; state++) {
         tools::Property& level_alpha = alpha_summary.add("level", "");
         level_alpha.setAttribute("number", state + gwopt_.qpmin);
+        level_alpha.setAttribute("sym", sym_of(sym_a, state + gwopt_.qpmin));
         level_alpha.add(
             "dft_energy",
             (boost::format("%1$+1.6f ") %
@@ -855,6 +870,7 @@ void GWBSE::addoutput(tools::Property& summary) {
 
         tools::Property& level_beta = beta_summary.add("level", "");
         level_beta.setAttribute("number", state + gwopt_.qpmin);
+        level_beta.setAttribute("sym", sym_of(sym_b, state + gwopt_.qpmin));
         level_beta.add(
             "dft_energy",
             (boost::format("%1$+1.6f ") %
@@ -878,6 +894,7 @@ void GWBSE::addoutput(tools::Property& summary) {
       for (Index state = 0; state < gwopt_.qpmax + 1 - gwopt_.qpmin; state++) {
         tools::Property& level_summary = dft_summary.add("level", "");
         level_summary.setAttribute("number", state + gwopt_.qpmin);
+        level_summary.setAttribute("sym", sym_of(sym_a, state + gwopt_.qpmin));
         level_summary.add(
             "dft_energy",
             (boost::format("%1$+1.6f ") %
@@ -896,9 +913,15 @@ void GWBSE::addoutput(tools::Property& summary) {
   }
   if (do_bse_singlets_) {
     tools::Property& singlet_summary = gwbse_summary.add("singlets", "");
+    std::string sym_group;
+    const std::vector<std::string> sym = ExcitonSymmetryLabels(
+        orbitals_, QMStateType(QMStateType::Singlet), sym_group);
+    singlet_summary.setAttribute("point_group", sym_group);
     for (Index state = 0; state < bseopt_.nmax; ++state) {
       tools::Property& level_summary = singlet_summary.add("level", "");
       level_summary.setAttribute("number", state + 1);
+      level_summary.setAttribute(
+          "sym", state < Index(sym.size()) ? sym[state] : std::string("?"));
       level_summary.add(
           "omega", (boost::format("%1$+1.6f ") %
                     (orbitals_.BSESinglets().eigenvalues()(state) * hrt2ev))
@@ -921,9 +944,15 @@ void GWBSE::addoutput(tools::Property& summary) {
   }
   if (do_bse_triplets_) {
     tools::Property& triplet_summary = gwbse_summary.add("triplets", "");
+    std::string sym_group;
+    const std::vector<std::string> sym = ExcitonSymmetryLabels(
+        orbitals_, QMStateType(QMStateType::Triplet), sym_group);
+    triplet_summary.setAttribute("point_group", sym_group);
     for (Index state = 0; state < bseopt_.nmax; ++state) {
       tools::Property& level_summary = triplet_summary.add("level", "");
       level_summary.setAttribute("number", state + 1);
+      level_summary.setAttribute(
+          "sym", state < Index(sym.size()) ? sym[state] : std::string("?"));
       level_summary.add(
           "omega", (boost::format("%1$+1.6f ") %
                     (orbitals_.BSETriplets().eigenvalues()(state) * hrt2ev))
@@ -958,6 +987,10 @@ void GWBSE::addoutput(tools::Property& summary) {
     }
     // spin contamination of the excitons
     const Eigen::VectorXd s2 = orbitals_.ExcitonUKSSpinSquared();
+    std::string sym_group;
+    const std::vector<std::string> sym = ExcitonSymmetryLabels(
+        orbitals_, QMStateType(QMStateType::ExcitonUKS), sym_group);
+    exciton_uks_summary.setAttribute("point_group", sym_group);
     exciton_uks_summary.setAttribute(
         "reference_S2",
         (boost::format("%1$.6f") % orbitals_.GroundStateSpinSquared()).str());
@@ -973,6 +1006,8 @@ void GWBSE::addoutput(tools::Property& summary) {
                          (orbitals_.BSEUKS().eigenvalues()(state) * hrt2ev))
                             .str());
       level_summary.add("S2", (boost::format("%1$.6f") % s2(state)).str());
+      level_summary.add(
+          "sym", state < Index(sym.size()) ? sym[state] : std::string("?"));
       const Index ndip =
           static_cast<Index>(orbitals_.TransitionDipoles().size());
       const Index nosc = static_cast<Index>(oscs.size());

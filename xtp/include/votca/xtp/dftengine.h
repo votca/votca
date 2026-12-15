@@ -539,6 +539,44 @@ class DFTEngine {
                                     const Eigen::MatrixXd& F_beta,
                                     const Eigen::MatrixXd& X);
 
+  /// Internal stability of a converged UKS solution: lowest eigenpairs of
+  /// the orbital Hessian (UKSOrbitalHessian) for occupied-virtual rotations
+  /// of both spins (layout of trah.h, alpha block first)
+  struct UKSStability {
+    Eigen::VectorXd eigenvalues;
+    Eigen::MatrixXd vectors;
+    bool converged = false;
+    Index iterations = 0;
+  };
+  UKSStability UKSStabilityAnalysis(const Vxc_Potential<Vxc_Grid>& vxc,
+                                    const tools::EigenSystem& mos_alpha,
+                                    const tools::EigenSystem& mos_beta,
+                                    const Eigen::MatrixXd& F_alpha,
+                                    const Eigen::MatrixXd& F_beta,
+                                    Index nroots);
+  /// MO coefficients C_s exp(angle K_s), K_s antisymmetric from the
+  /// occupied-virtual rotation x (same layout)
+  std::array<Eigen::MatrixXd, 2> RotateUKSOrbitals(
+      const tools::EigenSystem& mos_alpha, const tools::EigenSystem& mos_beta,
+      const Eigen::VectorXd& x, double angle) const;
+  /// UKS total energy of the spin densities
+  double UKSEnergy(const Mat_p_Energy& H0,
+                   const Vxc_Potential<Vxc_Grid>& vxcpotential,
+                   const Eigen::MatrixXd& P_alpha,
+                   const Eigen::MatrixXd& P_beta);
+  std::string DescribeUKSRotation(const tools::EigenSystem& mos_alpha,
+                                  const tools::EigenSystem& mos_beta,
+                                  const Eigen::VectorXd& x) const;
+  /// stability check after UKS convergence (option stability); returns
+  /// true if the orbitals in orb were rotated along an instability and the
+  /// SCF has to be restarted from them
+  bool CheckAndFollowUKSStability(Orbitals& orb, const Mat_p_Energy& H0,
+                                  const Vxc_Potential<Vxc_Grid>& vxcpotential,
+                                  const tools::EigenSystem& mos_alpha,
+                                  const tools::EigenSystem& mos_beta,
+                                  const Eigen::MatrixXd& F_alpha,
+                                  const Eigen::MatrixXd& F_beta, double energy);
+
   std::vector<Eigen::MatrixXd> CoupledResponse(
       const Vxc_Potential<Vxc_Grid>& vxc, const Eigen::MatrixXd& P0,
       const Eigen::MatrixXd& C_occ, const Eigen::MatrixXd& C_virt,
@@ -908,6 +946,11 @@ class DFTEngine {
   Index spin_ = 1;
   Index charge_ = 0;
   bool force_uks_path_ = false;
+  // UKS stability analysis after convergence: none, check, follow
+  std::string stability_ = "check";
+  Index stability_follows_ = 0;
+  static constexpr Index kMaxStabilityFollows = 3;
+  static constexpr double kStabilityThreshold = 1e-4;  // Ha
   // xtpdft.compute_forces: compute the nuclear gradient after the SCF.
   // Off by default because of its cost (one-electron and overlap
   // derivatives, RI-J, XC and, for hybrids, RI-K gradients).
