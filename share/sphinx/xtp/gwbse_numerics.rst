@@ -1094,6 +1094,36 @@ then components of the :math:`C_{\infty v}` states (a :math:`\Delta` state
 appears as separate ``A1`` and ``A2`` states, the second :math:`\Pi`
 component as a low-lying ``B1`` or ``B2`` state).
 
+Natural transition orbitals
+===========================
+
+For every exciton (singlets, triplets, UKS excitons) the log lists the
+weights of its natural transition orbitals (NTOs): the singular value
+decomposition :math:`T = U \,\mathrm{diag}(\sigma)\, V^T` of the excitation
+amplitudes :math:`T_{vc}` of the BSE eigenvector :math:`X`, normalized to 1
+(the de-excitation part :math:`Y` of the full BSE is ignored, as in other
+codes), gives hole orbitals :math:`C_v U` and particle orbitals :math:`C_c V`
+with weights :math:`\sigma^2` [Martin:2003]_. For UKS excitons the two spin
+channels are decomposed separately and the weights are normalized over both,
+e.g. ``NTO weights: beta 95.1% 2.3% | alpha 1.2%  (PR 1.11)``. PR is the
+participation ratio :math:`(\sum w)^2/\sum w^2`, the effective number of
+hole-particle pairs (1 for a single pair). The orbitals themselves are
+written by ``xtp_tools -e orb2mol`` with ``nto=xu3`` (or ``s1``, ``t2``) to
+``job_name_nto_XU3.molden``: per spin the hole (occupied) and particle
+(empty) NTOs, with the weight as orbital energy. For an unrestricted
+reference ``orb2mol`` now writes the alpha and beta orbitals with single
+occupations.
+
+Molden files are written in the standard sign convention of the spherical f
+and g functions (as read by Molden, PySCF, Jmol, ...); ``convention=orca``
+writes ORCA's (``orca_2mkl``), which flips f(:math:`m=\pm3`) and
+g(:math:`m=\pm3,\pm4`). The convention is named in the title of the file.
+When reading (``mol2orb``, ORCA interface), the orbitals are checked for
+orthonormality with VOTCA's overlap matrix: a file in the other convention
+is detected and read correctly (with a warning), and a file that fits
+neither (e.g. a different basis set) is rejected.
+
+
 Platforms
 =========
 

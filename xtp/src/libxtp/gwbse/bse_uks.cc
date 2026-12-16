@@ -35,6 +35,7 @@
 #include "votca/xtp/environmentscreening.h"
 #include "votca/xtp/memorybudget.h"
 #include "votca/xtp/mosymmetry.h"
+#include "votca/xtp/nto.h"
 #include "votca/xtp/populationanalysis.h"
 #include "votca/xtp/rpa_uks.h"
 
@@ -724,6 +725,15 @@ void BSE_UKS::Analyze_excitons_uks(
     }
 
     PrintWeightsUKS(weights);
+    XTP_LOG(Log::error, log_)
+        << "           NTO weights: "
+        << NTOSummary(
+               {ChannelNTOWeights(es.eigenvectors().col(i).head(alpha_size_),
+                                  alpha_vtotal_, alpha_ctotal_, "alpha"),
+                ChannelNTOWeights(
+                    es.eigenvectors().col(i).segment(alpha_size_, beta_size_),
+                    beta_vtotal_, beta_ctotal_, "beta")})
+        << flush;
     for (const QMFragment<BSE_Population>& frag : fragments) {
       const double dq = frag.value().H[i] + frag.value().E[i];
       XTP_LOG(Log::error, log_)

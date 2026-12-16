@@ -38,6 +38,7 @@
 #include "votca/xtp/environmentscreening.h"
 #include "votca/xtp/memorybudget.h"
 #include "votca/xtp/mosymmetry.h"
+#include "votca/xtp/nto.h"
 #include "votca/xtp/populationanalysis.h"
 #include "votca/xtp/qmfragment.h"
 #include "votca/xtp/rpa.h"
@@ -669,6 +670,11 @@ void BSE::Analyze_singlets(std::vector<QMFragment<BSE_Population>> fragments,
         << flush;
 
     PrintWeights(weights);
+    XTP_LOG(Log::error, log_)
+        << "           NTO weights: "
+        << NTOSummary({ChannelNTOWeights(bse.eigenvectors().col(i), bse_vtotal_,
+                                         bse_ctotal_)})
+        << flush;
     if (fragments.size() > 0) {
       printFragInfo(fragments, i);
     }
@@ -717,6 +723,11 @@ void BSE::Analyze_triplets(std::vector<QMFragment<BSE_Population>> fragments,
         << flush;
 
     PrintWeights(weights);
+    XTP_LOG(Log::error, log_)
+        << "           NTO weights: "
+        << NTOSummary({ChannelNTOWeights(bse.eigenvectors().col(i), bse_vtotal_,
+                                         bse_ctotal_)})
+        << flush;
     if (fragments.size() > 0) {
       printFragInfo(fragments, i);
     }

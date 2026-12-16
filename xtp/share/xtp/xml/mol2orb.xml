@@ -4,5 +4,6 @@
     <job_name help="Input file name without extension, also used for intermediate files" default="system"/>
     <basisset help="Basis set for MOs" default="def2-tzvp"/>
     <auxbasisset help="Auxiliary basis set for RI" default="aux-def2-tzvp"/>
+    <convention help="Sign convention of the f and g functions assumed for the file, unless it states its own (files from VOTCA): standard (Molden, PySCF, ...) or orca (orca_2mkl). The MOs read are checked for orthonormality; if they are orthonormal only in the other convention, that one is used with a warning" default="standard" choices="standard,orca"/>
   </mol2orb>
 </options>

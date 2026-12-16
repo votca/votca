@@ -18,6 +18,7 @@ void Mol2Orb::ParseOptions(const tools::Property& options) {
 
   basisset_name_ = options.get(".basisset").as<std::string>();
   aux_basisset_name_ = options.get(".auxbasisset").as<std::string>();
+  convention_ = options.get(".convention").as<std::string>();
 }
 
 bool Mol2Orb::Run() {
@@ -29,6 +30,7 @@ bool Mol2Orb::Run() {
 
   Molden molden(log_);
   molden.setBasissetInfo(basisset_name_, aux_basisset_name_);
+  molden.setConvention(Molden::ConventionFromString(convention_));
   molden.parseMoldenFile(moldenfile_, orbitals);
 
   // Save orbitals object
