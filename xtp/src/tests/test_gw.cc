@@ -31,6 +31,7 @@
 
 // Local VOTCA includes
 #include "votca/xtp/ERIs.h"
+#include "votca/xtp/checkpoint.h"
 #include "votca/xtp/environmentscreening.h"
 #include "votca/xtp/gw.h"
 #include "votca/xtp/gw_uks.h"
@@ -2180,6 +2181,121 @@ BOOST_AUTO_TEST_CASE(qsgw_fixed_point_in_qp_basis) {
                                                      << "): " << residual);
     BOOST_CHECK_SMALL(residual, 1e-6);
   }
+  libint2::finalize();
+}
+
+namespace {
+// QSGW on methane/3-21G with the sigma dump: the dump is read back and the
+// dynamic QP equation on top of QSGW checked.
+void CheckQSGWDump(const std::string& sigma_integration, votca::Index qpmax,
+                   double max_virt_correction, votca::Index expected_trimmed) {
+  using votca::Index;
+  GWTestSystem system("mo_eigenvectors.mm", "vxc.mm");
+  GW::options opt = MakeGWTestOptions();
+  opt.sigma_integration = sigma_integration;
+  opt.do_qsgw = true;
+  opt.qsgw_max_iterations = 50;
+  opt.qsgw_sc_limit = 1e-6;
+  opt.gw_mixing_order = 20;
+  opt.gw_mixing_alpha = 0.2;
+  opt.qpmax = qpmax;
+  opt.qsgw_max_virt_correction = max_virt_correction;
+  opt.qsgw_regularization = "srg";
+  const Index qptotal = opt.qpmax - opt.qpmin + 1;
+  const Eigen::MatrixXd vxc = system.vxc.block(0, 0, qptotal, qptotal);
+  Orbitals orbitals;
+  orbitals.QMAtoms().LoadFromFile(std::string(XTP_TEST_DATA_FOLDER) +
+                                  "/gw/molecule.xyz");
+  orbitals.SetupDftBasis(std::string(XTP_TEST_DATA_FOLDER) + "/gw/3-21G.xml");
+  BasisSet basis;
+  basis.Load(std::string(XTP_TEST_DATA_FOLDER) + "/gw/3-21G.xml");
+  AOBasis aobasis;
+  aobasis.Fill(basis, orbitals.QMAtoms());
+
+  GW gw(const_cast<Logger&>(system.log),
+        const_cast<TCMatrix_gwbse&>(system.Mmn), vxc, system.mo_eigenvalues);
+  gw.configure(opt);
+  gw.setKeepScreeningData(true);
+  gw.CalculateGWPerturbation();
+  const_cast<TCMatrix_gwbse&>(system.Mmn)
+      .Fill(aobasis, aobasis, system.mo_eigenvectors);
+  gw.CalculateQSGW();
+
+  GW::sigma_dump_options dopt;
+  dopt.filename = "sigma_dump_qsgw_" + sigma_integration + ".h5";
+  dopt.levels_emax_ev = 0.0;  // all levels
+  dopt.plot_steps = 5;
+  gw.DumpSigma(dopt, "QSGW", "test");
+
+  CheckpointFile cpf(dopt.filename, CheckpointAccessLevel::READ);
+  CheckpointReader r = cpf.getReader("/sigma");
+  std::string version, reference;
+  r(version, "format_version");
+  r(reference, "reference");
+  BOOST_CHECK_EQUAL(version, "3");
+  BOOST_CHECK_EQUAL(reference, "qsgw");
+  Eigen::VectorXd e_ref, e_static, e_static_h, sigma_static, sigma_c, qp, e_qp,
+      curves_dummy;
+  Eigen::Matrix<Index, Eigen::Dynamic, 1> sc;
+  Eigen::MatrixXd U, sigma_static_mat;
+  double max_dev = 1.0;
+  Index converged = 0;
+  r(e_ref, "e_ref");
+  r(e_static, "e_static");
+  r(e_static_h, "e_static_from_h");
+  r(sigma_static, "sigma_c_static_diag");
+  r(sigma_static_mat, "sigma_c_static");
+  r(sigma_c, "sigma_c");
+  r(qp, "qp_solution");
+  r(e_qp, "e_qp");
+  r(sc, "self_consistent");
+  r(U, "qsgw_rotation");
+  r(max_dev, "sigma_c_check_max_dev");
+  r(converged, "qsgw_converged");
+
+  BOOST_CHECK_EQUAL(converged, 1);
+  BOOST_CHECK_EQUAL(e_ref.size(), qptotal);
+  BOOST_CHECK_EQUAL(U.rows(), qptotal);
+  BOOST_CHECK(e_ref.isApprox(gw.getGWAResults(), 1e-12));
+  BOOST_CHECK(e_qp.isApprox(e_ref, 1e-12));
+  if (expected_trimmed >= 0) {
+    BOOST_CHECK_EQUAL(qptotal - sc.sum(), expected_trimmed);
+  }
+  BOOST_CHECK(sigma_static_mat.isApprox(sigma_static_mat.transpose(), 1e-10));
+  // the pole sum of the dump in the QSGW orbitals reproduces Sigma_c
+  BOOST_CHECK_SMALL(max_dev, 1e-8);
+  // the dynamic QP equation is solved
+  BOOST_CHECK_SMALL((qp - e_static - sigma_c).cwiseAbs().maxCoeff(), 1e-5);
+  for (Index n = 0; n < qptotal; ++n) {
+    if (sc(n) == 1) {
+      // static replaced by dynamic: e_static + tilde_Sigma_c = e_QSGW, and
+      // e_static is the diagonal of H_QSGW without tilde_Sigma_c, apart
+      // from the residual of the loop
+      BOOST_CHECK_SMALL(e_static(n) + sigma_static(n) - e_ref(n), 1e-12);
+      BOOST_CHECK_SMALL(e_static_h(n) - e_static(n), 1e-5);
+    } else {
+      BOOST_CHECK_SMALL(e_static_h(n) - e_static(n), 1e-12);
+    }
+  }
+  // the dynamic correction on top of QSGW stays small for the frontier
+  // levels
+  const Index h = opt.homo - opt.qpmin;
+  BOOST_CHECK_SMALL(qp(h) - e_ref(h), 0.02);
+  BOOST_CHECK_SMALL(qp(h + 1) - e_ref(h + 1), 0.02);
+  BOOST_TEST_MESSAGE("QSGW dump (" << sigma_integration << "): HOMO "
+                                   << (qp(h) - e_ref(h)) << " LUMO "
+                                   << (qp(h + 1) - e_ref(h + 1)) << " Ha");
+}
+}  // namespace
+
+BOOST_AUTO_TEST_CASE(qsgw_sigma_dump) {
+  if (!libint2::initialized()) libint2::initialize();
+  CheckQSGWDump("ppm", 13, 0.35, 0);
+  CheckQSGWDump("exact", 13, 0.35, 0);
+  // trimmed window: level 16 stays a DFT MO at its seed energy
+  CheckQSGWDump("ppm", 16, 0.2, 1);
+  CheckQSGWDump("exact", 16, 0.2, 0);
+  CheckQSGWDump("exact", 16, 0.1, -1);
   libint2::finalize();
 }
 

@@ -41,6 +41,7 @@
 #include "tools/orb2mol.h"
 #include "tools/partialcharges.h"
 #include "tools/podcouplingtool.h"
+#include "tools/sigmamodels.h"
 #include "tools/spectrum.h"
 
 namespace votca {
@@ -69,6 +70,7 @@ void QMToolFactory::RegisterAll() {
   this->Register<LatticeGen>("latticegen");
   this->Register<NetworkGen>("networkgen");
   this->Register<NetworkFit>("networkfit");
+  this->Register<SigmaModels>("sigmamodels");
 }
 
 }  // namespace xtp

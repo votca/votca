@@ -25,6 +25,7 @@
 #include "votca/xtp/vc2index.h"
 #include <algorithm>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -203,6 +204,127 @@ RPA::rpa_eigensolution RPA::Diagonalize_H2p() const {
         Omega_sqrt_inv(s) * AmB_sqrt.cwiseProduct(es.vectors.col(s));
   }
 
+  return sol;
+}
+
+RPA::rpa_eigensolution RPA::Diagonalize_H2p_Projected(
+    const Eigen::VectorXd& frequencies, double tol) const {
+  if (Mmn_.HasAdditionalResponse()) {
+    throw std::runtime_error(
+        "RPA: the projected RPA needs eps(i nu) at arbitrary frequencies; an "
+        "additional response (inactive_screening with the plasmon-pole "
+        "model) is only available at the plasmon-pole fitting points.");
+  }
+  const Index lumo = homo_ + 1;
+  const Index n_occ = lumo - rpamin_;
+  const Index n_unocc = rpamax_ - lumo + 1;
+  const Index skip = std::min(Mmn_.ExcludedHoles(), n_occ);
+  const Index rpasize = (n_occ - skip) * n_unocc;
+  const Index npoles = Mmn_.AdditionalPoleCount();
+  const Index ntrans = rpasize + npoles;
+  const Index naux = Mmn_.auxsize();
+  const Index nfreq = frequencies.size();
+
+  // transition energies Delta (= A-B) and integrals M, rows as in
+  // Calculate_H2p_AmB: the (v, c) transitions, then the additional poles
+  const Eigen::VectorXd delta = Calculate_H2p_AmB();
+  Eigen::MatrixXd M(ntrans, naux);
+  vc2index vc = vc2index(skip, 0, n_unocc);
+#pragma omp parallel for schedule(dynamic)
+  for (Index v = skip; v < n_occ; v++) {
+    M.middleRows(vc.I(v, 0), n_unocc) = Mmn_[v].middleRows(n_occ, n_unocc);
+  }
+  if (npoles > 0) {
+    M.bottomRows(npoles) = Mmn_.AdditionalPoleVectors().transpose();
+  }
+  const Eigen::ArrayXd sqrt_delta = delta.array().sqrt();
+
+  // Orthonormal basis V of the span of the resolvent blocks
+  //   B_l = (Delta^2 + nu_l^2)^-1 Delta^1/2 M eps(i nu_l)^-1,
+  // block by block: each block (scaled to unit norm) is orthogonalised
+  // against V (twice), and the directions of its remainder with singular
+  // values above tol times the largest singular value of the first block
+  // are added. Only one block (ntrans x naux) and V (ntrans x r) are held;
+  // the eigenproblems are naux-sized.
+  const double t = std::max(tol, 1e-7);  // resolution of the Gram route
+  Eigen::MatrixXd V(ntrans, 0);
+  double sv_ref = -1.0;
+  for (Index l = 0; l < nfreq; ++l) {
+    const double nu = frequencies(l);
+    const Eigen::MatrixXd eps = calculate_epsilon_i(nu);
+    const CholeskyFactor chol(eps);
+    if (!chol.ok()) {
+      throw std::runtime_error(
+          "RPA: eps(i nu) is not positive definite in the projected RPA");
+    }
+    // M eps^-1 = (eps^-1 M^T)^T, eps symmetric
+    Eigen::MatrixXd block = chol.Solve(M.transpose()).transpose();
+    block.applyOnTheLeft((sqrt_delta / (delta.array().square() + nu * nu))
+                             .matrix()
+                             .asDiagonal());
+    block /= block.norm();
+    for (Index pass = 0; pass < 2 && V.cols() > 0; ++pass) {
+      block.noalias() -= V * (V.transpose() * block);
+    }
+    const SymmetricEigenSystem gs = SymmetricEigen(block.transpose() * block);
+    if (sv_ref < 0.0) {
+      sv_ref = std::sqrt(std::max(gs.values.maxCoeff(), 0.0));
+    }
+    Index first = 0;
+    while (first < gs.values.size() &&
+           gs.values(first) <= t * t * sv_ref * sv_ref) {
+      ++first;
+    }
+    const Index k = gs.values.size() - first;
+    if (k == 0) {
+      continue;
+    }
+    Eigen::MatrixXd add =
+        block * (gs.vectors.rightCols(k) *
+                 gs.values.tail(k).cwiseSqrt().cwiseInverse().asDiagonal());
+    // reorthogonalise the new directions against V and among themselves
+    if (V.cols() > 0) {
+      add.noalias() -= V * (V.transpose() * add);
+    }
+    const SymmetricEigenSystem g2 = SymmetricEigen(add.transpose() * add);
+    add =
+        add * (g2.vectors * g2.values.cwiseSqrt().cwiseInverse().asDiagonal() *
+               g2.vectors.transpose());
+    V.conservativeResize(Eigen::NoChange, V.cols() + k);
+    V.rightCols(k) = add;
+  }
+  const Index r = V.cols();
+
+  // C projected: T = Y^T Delta Y + 4 (M^T Y)^T (M^T Y), Y = Delta^1/2 V
+  const Eigen::MatrixXd Y = sqrt_delta.matrix().asDiagonal() * V;
+  const Eigen::MatrixXd MY = M.transpose() * Y;
+  Eigen::MatrixXd T = Y.transpose() * delta.asDiagonal() * Y;
+  T.noalias() += 4.0 * MY.transpose() * MY;
+  T = 0.5 * (T + T.transpose()).eval();
+  XTP_LOG(Log::error, log_) << TimeStamp() << " Projected RPA: subspace " << r
+                            << " of " << ntrans << " transitions (" << nfreq
+                            << " frequencies, tol " << tol << ")" << std::flush;
+  const SymmetricEigenSystem es = Diagonalize_H2p_C(T);
+
+  RPA::rpa_eigensolution sol;
+  sol.omega = es.values.cwiseSqrt();
+  sol.ERPA_correlation = std::numeric_limits<double>::quiet_NaN();
+  {
+    std::ostringstream oss;
+    oss << TimeStamp() << " RKS projected H2p poles (first 20, eV): ";
+    const Index nprint = std::min<Index>(20, sol.omega.size());
+    for (Index i = 0; i < nprint; ++i) {
+      oss << std::fixed << std::setprecision(6)
+          << tools::conv::hrt2ev * sol.omega(i);
+      if (i + 1 < nprint) {
+        oss << ", ";
+      }
+    }
+    XTP_LOG(Log::error, log_) << oss.str() << std::flush;
+  }
+  // (X+Y)_p = Delta^1/2 q_p / omega_p^1/2, q_p = V u_p
+  sol.XpY = sqrt_delta.matrix().asDiagonal() * (V * es.vectors);
+  sol.XpY *= sol.omega.cwiseSqrt().cwiseInverse().asDiagonal();
   return sol;
 }
 
