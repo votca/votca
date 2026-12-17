@@ -50,6 +50,11 @@ class GW_UKS {
     double shift = 0;
     double ScaHFX = 0.0;
     std::string sigma_integration;
+    // projected RPA (sigma_integrator prpa), see GW::options
+    Index prpa_poles = 3;
+    double prpa_nu = 1.0;
+    double prpa_ratio = 2.0;
+    double prpa_tol = 1e-3;
     Index reset_3c;
     std::string qp_solver;
     double qp_solver_alpha = 0.75;

@@ -1623,6 +1623,10 @@ GW_UKS::options ToUKS(const GW::options& opt) {
   u.shift = opt.shift;
   u.ScaHFX = opt.ScaHFX;
   u.sigma_integration = opt.sigma_integration;
+  u.prpa_poles = opt.prpa_poles;
+  u.prpa_nu = opt.prpa_nu;
+  u.prpa_ratio = opt.prpa_ratio;
+  u.prpa_tol = opt.prpa_tol;
   u.reset_3c = opt.reset_3c;
   u.qp_solver = opt.qp_solver;
   u.qp_solver_alpha = opt.qp_solver_alpha;
@@ -1724,6 +1728,65 @@ BOOST_AUTO_TEST_CASE(evgw_uks_closed_shell_equals_rks) {
     BOOST_TEST_MESSAGE("UKS " << integration << ": every " << every.iterations
                               << " iterations, adaptive " << adaptive.iterations
                               << " / " << adaptive.builds << " builds");
+  }
+  libint2::finalize();
+}
+
+// The projected RPA in GW_UKS (RPA_UKS::setProjection): on a closed shell
+// the projected alpha + beta problem is the closed-shell one (the blocks
+// live in the spin-symmetric sector), so UKS prpa equals RKS prpa; with
+// tol 0 and enough frequencies (here 6 poles for 60 transitions) both equal
+// the exact pole sum. G0W0 and evGW.
+BOOST_AUTO_TEST_CASE(prpa_uks_closed_shell_equals_rks) {
+  if (!libint2::initialized()) libint2::initialize();
+  for (const votca::Index iterations : {1, 100}) {
+    GW::options opt = MakeGWTestOptions();
+    opt.reset_3c = 0;
+    opt.gw_sc_max_iterations = iterations;
+    opt.gw_sc_limit = 1e-7;
+    opt.g_sc_limit = 1e-10;
+    opt.gw_mixing_order = 3;
+    opt.gw_mixing_alpha = 0.7;
+    opt.prpa_poles = 3;
+    opt.prpa_tol = 1e-3;
+
+    auto rks = [&](const std::string& integration, double tol) {
+      GW::options o = opt;
+      o.sigma_integration = integration;
+      o.prpa_tol = tol;
+      GWTestSystem system("mo_eigenvectors.mm", "vxc.mm");
+      return RunGWPerturbation(system, o);
+    };
+    auto uks = [&](const std::string& integration, double tol) {
+      GW::options o = opt;
+      o.sigma_integration = integration;
+      o.prpa_tol = tol;
+      return RunEvGW_UKS(o);
+    };
+
+    // truncated projection (default tol): UKS = RKS
+    const Eigen::VectorXd prpa_rks = rks("prpa", 1e-3);
+    const UKSRun prpa_uks = uks("prpa", 1e-3);
+    BOOST_CHECK_SMALL((prpa_uks.alpha - prpa_uks.beta).cwiseAbs().maxCoeff(),
+                      1e-10);
+    BOOST_CHECK_SMALL((prpa_uks.alpha - prpa_rks).cwiseAbs().maxCoeff(), 1e-6);
+
+    // full subspace: prpa = exact (UKS and RKS)
+    const Eigen::VectorXd exact_rks = rks("exact", 0.0);
+    const UKSRun full_uks = uks("prpa", 0.0);
+    const UKSRun exact_uks = uks("exact", 0.0);
+    BOOST_TEST_MESSAGE(
+        "prpa UKS ("
+        << iterations << " iterations): max |prpa " << "- RKS prpa| "
+        << (prpa_uks.alpha - prpa_rks).cwiseAbs().maxCoeff()
+        << ", max |prpa tol 0 - exact| "
+        << (full_uks.alpha - exact_uks.alpha).cwiseAbs().maxCoeff());
+    BOOST_CHECK_SMALL((full_uks.alpha - exact_uks.alpha).cwiseAbs().maxCoeff(),
+                      1e-6);
+    BOOST_CHECK_SMALL((full_uks.beta - exact_uks.beta).cwiseAbs().maxCoeff(),
+                      1e-6);
+    BOOST_CHECK_SMALL((exact_uks.alpha - exact_rks).cwiseAbs().maxCoeff(),
+                      1e-6);
   }
   libint2::finalize();
 }

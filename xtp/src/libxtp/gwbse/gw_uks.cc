@@ -24,6 +24,7 @@
 #include "votca/xtp/gw_uks.h"
 #include "votca/xtp/memorybudget.h"
 #include "votca/xtp/newton_rapson.h"
+#include "votca/xtp/projected_rpa.h"
 #include "votca/xtp/rpa_uks.h"
 #include "votca/xtp/screening_update.h"
 #include "votca/xtp/sigma_dump.h"
@@ -57,6 +58,15 @@ void GW_UKS::configure(const options& opt) {
   rpa_.configure(opt_.homo_alpha, opt_.homo_beta, opt_.rpamin, opt_.rpamax);
   rpa_.setOutOfWindowShift(opt_.out_of_window_shift);
   rpa_.setTimings(&timings_);
+  // the projected RPA lives in RPA_UKS: sigma_integrator prpa is the exact
+  // pole form (Sigma_Exact_UKS) with the projected RPA poles
+  if (opt_.sigma_integration == "prpa") {
+    rpa_.setProjection(
+        ProjectedRPAFrequencies(opt_.prpa_poles, opt_.prpa_nu, opt_.prpa_ratio),
+        opt_.prpa_tol);
+  } else {
+    rpa_.setProjection(Eigen::VectorXd(), opt_.prpa_tol);
+  }
 
   sigma_alpha_ = SigmaFactory_UKS().Create(opt_.sigma_integration, Mmn_, rpa_,
                                            TCMatrix::SpinChannel::Alpha);
@@ -66,7 +76,7 @@ void GW_UKS::configure(const options& opt) {
   if (!sigma_alpha_ || !sigma_beta_) {
     throw std::runtime_error(
         "GW_UKS currently supports only implemented unrestricted sigma "
-        "evaluators. At present this is 'ppm', 'cda', and 'exact'.");
+        "evaluators. At present this is 'ppm', 'cda', 'exact' and 'prpa'.");
   }
 
   ConfigureSigma(opt_.qpmax);

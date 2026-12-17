@@ -22,7 +22,7 @@
   <gw>
     <mode help="use single short (G0W0) or self-consistent GW (evGW)" default="evGW" choices="evGW,G0W0" />
     <scissor_shift help="preshift unoccupied MOs by a constant for GW calculation" default="0.0" unit="hartree" choices="float" />
-    <sigma_integrator help="self-energy correlation integration method: ppm (plasmon-pole model), ppmk (multi-pole plasmon-pole model: K poles per mode of the plasmon-pole frame plus the coupling between modes, from eps at 2K imaginary frequencies), exact (full RPA pole sum), prpa (projected RPA: the RPA problem projected onto the resolvents at a few imaginary frequencies, built from eps(i nu) only; close to exact at a fraction of its cost and memory, RKS only), cda (contour deformation)" default="ppm" choices="ppm, ppmk, exact, prpa, cda" />
+    <sigma_integrator help="self-energy correlation integration method: ppm (plasmon-pole model), ppmk (multi-pole plasmon-pole model: K poles per mode of the plasmon-pole frame plus the coupling between modes, from eps at 2K imaginary frequencies), exact (full RPA pole sum), prpa (projected RPA: the RPA problem projected onto the resolvents at a few imaginary frequencies, built from eps(i nu) only; close to exact at a fraction of its cost and memory; RKS and UKS), cda (contour deformation)" default="ppm" choices="ppm, ppmk, exact, prpa, cda" />
     <ppmk help="options of the multi-pole plasmon-pole model (sigma_integrator ppmk)">
       <poles help="K: poles per mode of the plasmon-pole frame, fitted to eps^-1(i nu) at 2K imaginary frequencies (0 and K-1 below, K above fit_nu)" default="3" choices="int+" />
       <fit_nu help="middle imaginary frequency" default="1.0" unit="Hartree" choices="float+" />

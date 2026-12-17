@@ -18,27 +18,18 @@
  */
 
 // Standard includes
-#include <cmath>
-#include <stdexcept>
 #include <string>
 
 // Local VOTCA includes
 #include "sigma_prpa.h"
+#include "votca/xtp/projected_rpa.h"
 #include "votca/xtp/threecenter.h"
 
 namespace votca {
 namespace xtp {
 
 Eigen::VectorXd Sigma_PRPA::Frequencies(Index poles, double nu, double ratio) {
-  if (poles < 1) {
-    throw std::runtime_error("Sigma_PRPA: gw.prpa.poles must be at least 1");
-  }
-  Eigen::VectorXd freq(2 * poles);
-  freq(0) = 0.0;
-  for (Index l = 1; l < 2 * poles; ++l) {
-    freq(l) = nu * std::pow(ratio, double(l - poles));
-  }
-  return freq;
+  return ProjectedRPAFrequencies(poles, nu, ratio);
 }
 
 RPA::rpa_eigensolution Sigma_PRPA::SolveRPA() {

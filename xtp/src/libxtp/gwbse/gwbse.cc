@@ -556,10 +556,6 @@ void GWBSE::Initialize(tools::Property& options) {
         << flush;
   }
   if (gwopt_.sigma_integration == "prpa") {
-    if (orbitals_.hasUnrestrictedOrbitals()) {
-      throw std::runtime_error(
-          "GWBSE: sigma_integrator prpa is implemented for RKS only");
-    }
     gwopt_.prpa_poles = options.get("gw.prpa.poles").as<Index>();
     gwopt_.prpa_nu = options.get("gw.prpa.fit_nu").as<double>();
     gwopt_.prpa_ratio = options.get("gw.prpa.fit_ratio").as<double>();
@@ -1509,6 +1505,10 @@ bool GWBSE::Evaluate() {
       gwopt_uks.shift = gwopt_.shift;
       gwopt_uks.ScaHFX = gwopt_.ScaHFX;
       gwopt_uks.sigma_integration = gwopt_.sigma_integration;
+      gwopt_uks.prpa_poles = gwopt_.prpa_poles;
+      gwopt_uks.prpa_nu = gwopt_.prpa_nu;
+      gwopt_uks.prpa_ratio = gwopt_.prpa_ratio;
+      gwopt_uks.prpa_tol = gwopt_.prpa_tol;
       gwopt_uks.reset_3c = gwopt_.reset_3c;
       gwopt_uks.qp_solver = gwopt_.qp_solver;
       gwopt_uks.qp_solver_alpha = gwopt_.qp_solver_alpha;
