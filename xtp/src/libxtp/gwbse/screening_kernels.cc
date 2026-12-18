@@ -20,6 +20,7 @@
 // Standard includes
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -192,6 +193,43 @@ Eigen::MatrixXd WeightedGram::Compute(Index nblocks, Index ncols,
   return S;
 }
 
+bool DsyevdWorkspaceFits(Index n) {
+#if defined(EIGEN_USE_MKL_ALL) || defined(EIGEN_USE_LAPACKE)
+  const double lwork = 1.0 + 6.0 * double(n) + 2.0 * double(n) * double(n);
+  return lwork <= double(std::numeric_limits<lapack_int>::max());
+#else
+  (void)n;
+  return true;
+#endif
+}
+
+SymmetricEigenSystem SymmetricEigenMRRR(const Eigen::MatrixXd& A) {
+  SymmetricEigenSystem result;
+  const Index n = A.rows();
+#if defined(EIGEN_USE_MKL_ALL) || defined(EIGEN_USE_LAPACKE)
+  if (n > 0) {
+    Eigen::MatrixXd work = A;  // overwritten by dsyevr
+    result.values.resize(n);
+    result.vectors.resize(n, n);
+    std::vector<lapack_int> isuppz(2 * std::size_t(n));
+    lapack_int found = 0;
+    const lapack_int info = LAPACKE_dsyevr(
+        LAPACK_COL_MAJOR, 'V', 'A', 'L', static_cast<lapack_int>(n),
+        work.data(), static_cast<lapack_int>(work.outerStride()), 0.0, 0.0, 0,
+        0, 0.0, &found, result.values.data(), result.vectors.data(),
+        static_cast<lapack_int>(result.vectors.outerStride()), isuppz.data());
+    if (info == 0 && found == static_cast<lapack_int>(n)) {
+      return result;
+    }
+  }
+#endif
+  Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(A,
+                                                    Eigen::ComputeEigenvectors);
+  result.values = es.eigenvalues();
+  result.vectors = es.eigenvectors();
+  return result;
+}
+
 SymmetricEigenSystem SymmetricEigen(const Eigen::MatrixXd& A, bool vectors) {
   SymmetricEigenSystem result;
   if (A.rows() == 0) {
@@ -222,6 +260,12 @@ SymmetricEigenSystem SymmetricEigen(const Eigen::MatrixXd& A, bool vectors) {
 #if defined(EIGEN_USE_MKL_ALL) || defined(EIGEN_USE_LAPACKE)
   const lapack_int n = static_cast<lapack_int>(A.rows());
   if (n > 0) {
+    if (vectors && !DsyevdWorkspaceFits(A.rows())) {
+      // dsyevd needs 1 + 6n + 2n^2 doubles of workspace, more than a 32-bit
+      // LAPACK integer can count from n ~ 32,700 (LP64 MKL: "Not enough
+      // memory to allocate work array"); the MRRR solver needs O(n)
+      return SymmetricEigenMRRR(A);
+    }
     Eigen::MatrixXd work = A;
     result.values.resize(A.rows());
     const lapack_int info = LAPACKE_dsyevd(
@@ -230,6 +274,10 @@ SymmetricEigenSystem SymmetricEigen(const Eigen::MatrixXd& A, bool vectors) {
     if (info == 0) {
       finish(work);
       return result;
+    }
+    if (vectors) {
+      // e.g. the workspace could not be allocated
+      return SymmetricEigenMRRR(A);
     }
   }
 #endif
