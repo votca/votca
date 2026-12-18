@@ -65,6 +65,13 @@ struct SymmetricEigenSystem {
   Eigen::VectorXd values;
   Eigen::MatrixXd vectors;
 };
+/// Eigenpairs with the MRRR solver (LAPACK dsyevr, O(n) workspace; Eigen
+/// without LAPACKE). SymmetricEigen uses it when the dsyevd workspace does
+/// not fit a LAPACK integer or cannot be allocated.
+SymmetricEigenSystem SymmetricEigenMRRR(const Eigen::MatrixXd& A);
+/// Whether dsyevd's eigenvector workspace (1 + 6n + 2n^2) fits lapack_int.
+bool DsyevdWorkspaceFits(Index n);
+
 /// With vectors = false only the eigenvalues are computed.
 SymmetricEigenSystem SymmetricEigen(const Eigen::MatrixXd& A,
                                     bool vectors = true);

@@ -176,4 +176,28 @@ BOOST_AUTO_TEST_CASE(eigenvalues_only_and_cholesky) {
   BOOST_CHECK(!CholeskyFactor(C).ok());
 }
 
+// MRRR (dsyevr), used by SymmetricEigen where the dsyevd workspace does
+// not fit a 32-bit LAPACK integer (n > ~32,700): same eigenpairs
+BOOST_AUTO_TEST_CASE(symmetric_eigen_mrrr) {
+  const Index n = 120;
+  Eigen::MatrixXd A = Eigen::MatrixXd::Random(n, n);
+  A = (A + A.transpose()).eval();
+  const SymmetricEigenSystem ref = SymmetricEigen(A);
+  const SymmetricEigenSystem mrrr = SymmetricEigenMRRR(A);
+  BOOST_CHECK_SMALL((mrrr.values - ref.values).cwiseAbs().maxCoeff(), 1e-10);
+  BOOST_CHECK_SMALL((A * mrrr.vectors - mrrr.vectors * mrrr.values.asDiagonal())
+                        .cwiseAbs()
+                        .maxCoeff(),
+                    1e-10);
+  BOOST_CHECK_SMALL((mrrr.vectors.transpose() * mrrr.vectors -
+                     Eigen::MatrixXd::Identity(n, n))
+                        .cwiseAbs()
+                        .maxCoeff(),
+                    1e-10);
+  BOOST_CHECK(DsyevdWorkspaceFits(32000));
+#if defined(EIGEN_USE_MKL_ALL) || defined(EIGEN_USE_LAPACKE)
+  BOOST_CHECK(!DsyevdWorkspaceFits(33000));
+#endif
+}
+
 BOOST_AUTO_TEST_SUITE_END()
