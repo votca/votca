@@ -1,36 +1,60 @@
 <pseudopotential name="corelevels">
-
-	<element name="C" lmax="0" ncore="2">
-	</element>
-
-        <element name="H" lmax="0" ncore="0">
-	</element>
-
-
-	<element name="N" lmax="0" ncore="2">
-	</element>
-
-	<element name="S" lmax="0" ncore="10">
-	</element>
-
-        <element name="O" lmax="0" ncore="2">
-       </element>
-
-        <element name="F" lmax="0" ncore="2">
-        </element>
-
-
-    <element name="Al" lmax="0" ncore="10">
-       </element>
-
-
-
-
-        <element name="Hg" lmax="0" ncore="60">
-       </element>
-
-<element name="Ag" lmax="0" ncore="28">
-</element>
-
-
+  <!-- ncore: electrons in the frozen core (noble-gas core; for Ga-Kr and Ag
+       including the filled 3d shell, for Hg [Xe]4f14) -->
+  <element name="H" lmax="0" ncore="0">
+  </element>
+  <element name="He" lmax="0" ncore="0">
+  </element>
+  <element name="Li" lmax="0" ncore="2">
+  </element>
+  <element name="Be" lmax="0" ncore="2">
+  </element>
+  <element name="B" lmax="0" ncore="2">
+  </element>
+  <element name="C" lmax="0" ncore="2">
+  </element>
+  <element name="N" lmax="0" ncore="2">
+  </element>
+  <element name="O" lmax="0" ncore="2">
+  </element>
+  <element name="F" lmax="0" ncore="2">
+  </element>
+  <element name="Ne" lmax="0" ncore="2">
+  </element>
+  <element name="Na" lmax="0" ncore="10">
+  </element>
+  <element name="Mg" lmax="0" ncore="10">
+  </element>
+  <element name="Al" lmax="0" ncore="10">
+  </element>
+  <element name="Si" lmax="0" ncore="10">
+  </element>
+  <element name="P" lmax="0" ncore="10">
+  </element>
+  <element name="S" lmax="0" ncore="10">
+  </element>
+  <element name="Cl" lmax="0" ncore="10">
+  </element>
+  <element name="Ar" lmax="0" ncore="10">
+  </element>
+  <element name="K" lmax="0" ncore="18">
+  </element>
+  <element name="Ca" lmax="0" ncore="18">
+  </element>
+  <element name="Ga" lmax="0" ncore="28">
+  </element>
+  <element name="Ge" lmax="0" ncore="28">
+  </element>
+  <element name="As" lmax="0" ncore="28">
+  </element>
+  <element name="Se" lmax="0" ncore="28">
+  </element>
+  <element name="Br" lmax="0" ncore="28">
+  </element>
+  <element name="Kr" lmax="0" ncore="28">
+  </element>
+  <element name="Ag" lmax="0" ncore="28">
+  </element>
+  <element name="Hg" lmax="0" ncore="60">
+  </element>
 </pseudopotential>
