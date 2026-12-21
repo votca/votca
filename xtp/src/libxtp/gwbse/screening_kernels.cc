@@ -205,8 +205,8 @@ bool DsyevdWorkspaceFits(Index n) {
 
 SymmetricEigenSystem SymmetricEigenMRRR(const Eigen::MatrixXd& A) {
   SymmetricEigenSystem result;
-  const Index n = A.rows();
 #if defined(EIGEN_USE_MKL_ALL) || defined(EIGEN_USE_LAPACKE)
+  const Index n = A.rows();
   if (n > 0) {
     Eigen::MatrixXd work = A;  // overwritten by dsyevr
     result.values.resize(n);
