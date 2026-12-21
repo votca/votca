@@ -53,6 +53,7 @@ Version 2026-dev
 -  faster heavy tests (#1282)
 -  fix stream test (#1283)
 -  Sigma models (exact, PRPA, PPMK), PRPA for UKS, symmetry labels and UKS stability analysis, NTOs (#1285)
+-  linear-response TDDFT (task tddft, RKS and UKS, full and TDA) with TDDFT states in the analysis tools, in QM/MM (excitations tddft) and relaxed TDDFT densities
    
 Version 2026 (released 09.03.26)
 ================================

@@ -250,7 +250,8 @@ field. Computing it needs no derivative integrals.
 * ``qmmm``: in the iterative scheme the polar regions are polarized by the
   relaxed density of the tracked state by default
   (``qmregion.relaxed_density auto``). This holds where it is available:
-  BSE singlets and triplets and perturbative QP levels, the xtp DFT
+  BSE singlets and triplets, perturbative QP levels and TDDFT states
+  (``excitations tddft``, see :doc:`tddft`), the xtp DFT
   package with an auxiliary basis, no ECP, no DFT-in-DFT, no QSGW, and
   ``bse.use_Hqp_offdiag false``. Otherwise the unrelaxed density is used,
   and the log says why. ``true`` requires the relaxed density (an error

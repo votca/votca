@@ -49,6 +49,7 @@ const std::vector<Optional>& GWBSEOptions() {
       {"Tirimbo:2020a", "GW-BSE"},
       {"vanSchilfgaarde:2006", "quasiparticle self-consistent GW (gw.do_qsgw)"},
       {"Marie:2023", "SRG regularization of QSGW"},
+      {"Casida:1995", "linear-response TDDFT (task tddft)"},
   };
   return options;
 }
@@ -266,6 +267,11 @@ const std::vector<Reference>& References() {
        "Marie and Loos, A similarity renormalization group approach to Green's "
        "function methods, J. Chem. Theory Comput. 19, 3943 (2023)",
        "10.1021/acs.jctc.3c00281"},
+      {"Casida:1995",
+       "Casida, Time-dependent density functional response theory for "
+       "molecules, in Recent Advances in Density Functional Methods, Part I, "
+       "edited by Chong, World Scientific, p. 155 (1995)",
+       "10.1142/9789812830586_0005"},
   };
   return references;
 }

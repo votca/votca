@@ -27,6 +27,8 @@ Bibliography
 
 .. [Breuer:2002] Breuer and Petruccione, The Theory of Open Quantum Systems, Oxford University Press (2002)
 
+.. [Casida:1995] Casida, in Recent Advances in Density Functional Methods, Part I, edited by Chong, World Scientific, p. 155 (1995)
+
 .. [Caylak:2021] Çaylak and Baumeier, J. Chem. Theory Comput. 17, 879 (2021)
 
 .. [Chen:2025a] Chen, van der Hoorn, and Baumeier, Multiscale Model. Simul. 23, 1439 (2025)

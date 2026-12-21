@@ -44,6 +44,7 @@
 #include "votca/xtp/basisset.h"
 #include "votca/xtp/bse.h"
 #include "votca/xtp/bse_uks.h"
+#include "votca/xtp/citations.h"
 #include "votca/xtp/mosymmetry.h"
 #include "votca/xtp/qmstate.h"
 #include "votca/xtp/tddft.h"
@@ -104,6 +105,7 @@ void TDDFT::Initialize(tools::Property& options) {
 }
 
 bool TDDFT::Evaluate() {
+  citations::Cite("Casida:1995");
   if (pLog_ == nullptr) {
     throw std::runtime_error("TDDFT: no logger set");
   }
