@@ -299,6 +299,15 @@ class DFTEngine {
     /// qp_relaxed_densities), no nuclear gradient: needs no derivative
     /// integrals
     bool density_only = false;
+    /// TDDFT excitation (X, Y of the task tddft) instead of a BSE one: the
+    /// energies are the KS energies (energies_bse), the direct term is the
+    /// unscreened Coulomb interaction scaled by the exact-exchange fraction
+    /// of the functional (no RPA: rpamin/rpamax are not used, energies_rpa
+    /// may be empty), and the xc kernel f_xc of the functional is added to
+    /// A and B. Its dependence on the ground-state density (third
+    /// functional derivative) is taken by central differences of f_xc along
+    /// the transition density. Relaxed density only (density_only).
+    bool tddft = false;
   };
   struct BSEGradientResult {
     /// X^T H X from the rebuilt BSE Hamiltonian (equals the BSE eigenvalue)
@@ -398,6 +407,10 @@ class DFTEngine {
     /// only the relaxed density (default); false also gives the nuclear
     /// gradient dOmega/dR (needs libint2 derivative integrals)
     bool density_only = true;
+    /// TDDFT excitation (as BSEGradientInput::tddft): KS energies, the
+    /// direct term a_x v, the spin-resolved xc kernel f_xc in A and B
+    /// (rpamin/rpamax and energies_rpa are not used); density only
+    bool tddft = false;
   };
   struct BSEGradientResultUKS {
     double omega = 0.0;  // rebuilt excitation energy (equals the BSE one)
@@ -456,6 +469,15 @@ class DFTEngine {
                                        const QMState& state,
                                        const tools::Property& gwbse,
                                        bool qp_response = true);
+
+  /// Relaxed density matrix (ground state + relaxed difference density, AO)
+  /// of TDDFT state `state` (s1, t1, ... closed shell; xu1, ... UKS) of the
+  /// task tddft stored in orb (Orbitals::TDDFT()), for the ground state of
+  /// this engine, which must use the functional, grid and auxiliary basis
+  /// of the TDDFT run (functional and grid are checked). Throws if the excitation energy rebuilt from orb
+  /// deviates from the stored one.
+  Eigen::MatrixXd RelaxedDensityMatrixTDDFT(const Orbitals& orb,
+                                            const QMState& state);
 
   /// Name of the integration grid of the SCF (xtpdft.integration_grid).
   const std::string& getGridName() const { return grid_name_; }

@@ -348,6 +348,28 @@ if(RUN_XTP_INTEGRATIONTESTS)
     message(STATUS "Skipping XML comparison test for integration_Run_xtp_parallel_qmmm_run (votca_compare_xml not found)")
   endif()
 
+  # xtp_parallel -e qmmm with TDDFT excitations (excitations tddft): S1 of
+  # the QM region in the iterative loop, the polar regions polarized by its
+  # unrelaxed density
+  set(RUNPATH ${CMAKE_CURRENT_BINARY_DIR}/Run_xtp_parallel_qmmm_tddft)
+  file(MAKE_DIRECTORY ${RUNPATH})
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/system.xml ${RUNPATH}/system.xml)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/state_einternal.hdf5 ${RUNPATH}/state.hdf5)
+  add_test(NAME integration_Setup_xtp_parallel_qmmm_tddft_jobs COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/qmmm_tddft.jobs ${RUNPATH}/qmmm_tddft.jobs)
+  set_tests_properties(integration_Setup_xtp_parallel_qmmm_tddft_jobs PROPERTIES FIXTURES_SETUP qmmm_tddft_jobs)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/qmmm_tddft.xml ${RUNPATH}/qmmm_tddft.xml)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MD_FILES ${RUNPATH}/MD_FILES)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/QC_FILES ${RUNPATH}/QC_FILES)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MP_FILES ${RUNPATH}/MP_FILES)
+  add_test(NAME integration_Run_xtp_parallel_qmmm_tddft COMMAND xtp_parallel -e qmmm -o qmmm_tddft.xml -f state.hdf5 -x 1 -t 1 -j run WORKING_DIRECTORY ${RUNPATH})
+  set_tests_properties(integration_Run_xtp_parallel_qmmm_tddft PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_REQUIRED qmmm_tddft_jobs TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
+  if(HAS_XML_COMPARE)
+    add_test(NAME integration_Compare_xtp_parallel_qmmm_tddft_output COMMAND ${Python_EXECUTABLE} $<TARGET_FILE:VOTCA::votca_compare_xml> ${REFPATH}/qmmm_tddft_run.jobs ${RUNPATH}/qmmm_tddft.jobs --ignore-tag Compute_Time --ignore-tag host --ignore-tag time --ignore-tag Iterations --atol 1e-5 --rtol 1e-6 --tag-tol E_total:1e-6:2e-3 --tag-tol E_tot:1e-6:2e-3 --tag-tol E_static:1e-6:1e-4 --tag-tol E_polar:1e-6:1e-4 WORKING_DIRECTORY ${RUNPATH})
+    set_tests_properties(integration_Compare_xtp_parallel_qmmm_tddft_output PROPERTIES DEPENDS integration_Run_xtp_parallel_qmmm_tddft)
+  else()
+    message(STATUS "Skipping XML comparison test for integration_Run_xtp_parallel_qmmm_tddft (votca_compare_xml not found)")
+  endif()
+
   # xtp_parallel -e qmmm, embedded GW-BSE: ground-state QM/MM loop, then one
   # GW-BSE run screened by an explicit Thole region and an alpha/epsilon
   # shell (environment_screening). The tolerance on E_total/E_tot covers
