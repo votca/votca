@@ -58,6 +58,7 @@ void GenCube::ParseOptions(const tools::Property& options) {
   dostateonly_ = options.get(".diff2gs").as<bool>();
 
   mode_ = options.get(".mode").as<std::string>();
+  tddft_ = options.ifExistsReturnElseReturnDefault<bool>(".tddft", false);
   if (mode_ == "subtract") {
     infile1_ = options.get(".infile1").as<std::string>();
     infile2_ = options.get(".infile2").as<std::string>();
@@ -71,6 +72,10 @@ void GenCube::calculateCube() {
 
   Orbitals orbitals;
   orbitals.ReadFromCpt(orbfile_);
+  if (tddft_) {
+    XTP_LOG(Log::error, log_) << "Using the TDDFT excitations" << std::flush;
+    orbitals = orbitals.TDDFTView();
+  }
 
   CubeFile_Writer writer(steps_, padding_, log_);
   XTP_LOG(Log::error, log_) << "Created cube grid" << std::flush;

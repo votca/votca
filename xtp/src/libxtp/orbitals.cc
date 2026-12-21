@@ -1112,6 +1112,29 @@ Eigen::MatrixXd AlphaBetaOverlap(const Orbitals& orb) {
 }
 }  // namespace
 
+Orbitals Orbitals::TDDFTView() const {
+  if (!hasTDDFT()) {
+    throw std::runtime_error(
+        "Orbitals: no TDDFT excitations stored (run the task tddft)");
+  }
+  Orbitals view = *this;
+  view.BSE_singlet_ = tddft_.singlets;
+  view.BSE_triplet_ = tddft_.triplets;
+  view.BSE_uks_ = tddft_.uks;
+  view.transition_dipoles_ = tddft_.transition_dipoles;
+  view.setBSEindices(tddft_.vmin, tddft_.cmax);
+  view.useTDA_ = tddft_.tda;
+  view.is_qsgw_ = false;  // TDDFT works on the DFT orbitals
+  view.BSE_singlet_energies_dynamic_.resize(0);
+  view.BSE_triplet_energies_dynamic_.resize(0);
+  view.BSE_singlet_dynamic_change_.resize(0);
+  view.BSE_triplet_dynamic_change_.resize(0);
+  view.BSE_singlet_dynamic_iterations_.resize(0);
+  view.BSE_triplet_dynamic_iterations_.resize(0);
+  view.BSE_uks_energies_dynamic_.resize(0);
+  return view;
+}
+
 double Orbitals::GroundStateSpinSquared() const {
   if (!hasUnrestrictedOrbitals()) {
     throw std::runtime_error(

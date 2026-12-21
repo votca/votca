@@ -46,6 +46,7 @@ class ExcitonDipoles final : public QMTool {
   std::string orbfile_;
   std::string outfile_;
   std::string spin_;
+  bool tddft_ = false;
   Index nstates_ = 0;
   Logger log_;
 };

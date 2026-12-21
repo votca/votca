@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <options>
-  <spectrum help="Convolutes singlet spectrum with gaussian or lorentzian function">
+  <spectrum help="Convolutes the singlet spectrum (or that of the excitations of an unrestricted reference) with gaussian or lorentzian functions">
     <input help="orbfile to read from, otherwise use job_name" default="OPTIONAL"/>
     <output help="ASCII output filename, if not given use job_name" default="OPTIONAL"/>
     <job_name help="Input file name without extension, also used for intermediate files" default="system"/>
@@ -12,5 +12,6 @@
     <minexc help="lowest exciton to include in spectrum" default="0" choices="int+"/>
     <maxexc help="highest exciton to include in spectrum" default="10000" choices="int+"/>
     <shift help="shift spectrum by amount of eV" unit="eV" default="0.0" choices="float+"/>
+    <tddft help="Use the TDDFT excitations of the orb file (task tddft) instead of the BSE ones" default="false" choices="bool"/>
   </spectrum>
 </options>

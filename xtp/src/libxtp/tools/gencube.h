@@ -57,6 +57,7 @@ class GenCube final : public QMTool {
   Eigen::Array<Index, 3, 1> steps_;
   QMState state_;
   std::string mode_;
+  bool tddft_ = false;
   Logger log_;
 };
 

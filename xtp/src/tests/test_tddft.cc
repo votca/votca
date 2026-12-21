@@ -35,6 +35,7 @@
 #include "votca/xtp/dftengine.h"
 #include "votca/xtp/logger.h"
 #include "votca/xtp/orbitals.h"
+#include "votca/xtp/qmstate.h"
 #include "votca/xtp/tddft.h"
 #include "xtp_libint2.h"
 
@@ -109,6 +110,34 @@ Orbitals RunTDDFT(Index charge, Index spin, bool tda) {
   BOOST_CHECK(orb.hasTDDFT());
   BOOST_CHECK_EQUAL(orb.TDDFT().tda, tda);
 
+  // the BSE view of the TDDFT states, as the analysis tools use it
+  {
+    const Orbitals view = orb.TDDFTView();
+    BOOST_CHECK_EQUAL(view.getBSEcmax(), orb.TDDFT().cmax);
+    BOOST_CHECK_EQUAL(view.getTDAApprox(), tda);
+    BOOST_CHECK_EQUAL(view.TransitionDipoles().size(),
+                      orb.TDDFT().transition_dipoles.size());
+    QMState state;
+    if (orb.hasUnrestrictedOrbitals()) {
+      BOOST_CHECK(
+          view.BSEUKS().eigenvalues().isApprox(orb.TDDFT().uks.eigenvalues()));
+      BOOST_CHECK_EQUAL(view.ExcitonUKSSpinSquared().size(), 4);
+      BOOST_CHECK_EQUAL(
+          view.Oscillatorstrengths(QMStateType(QMStateType::ExcitonUKS)).size(),
+          4);
+      state.FromString("xu1");
+    } else {
+      BOOST_CHECK(view.BSESinglets().eigenvalues().isApprox(
+          orb.TDDFT().singlets.eigenvalues()));
+      BOOST_CHECK_EQUAL(view.Oscillatorstrengths().size(), 4);
+      state.FromString("s1");
+    }
+    // the difference density of the first state: symmetric, finite
+    const Eigen::MatrixXd dP = view.DensityMatrixWithoutGS(state);
+    BOOST_CHECK(dP.allFinite());
+    BOOST_CHECK_SMALL((dP - dP.transpose()).cwiseAbs().maxCoeff(), 1e-10);
+    BOOST_CHECK(dP.cwiseAbs().maxCoeff() > 1e-3);
+  }
   // the TDDFT group survives the orb file
   const std::string cpt = "tddft_test.orb";
   orb.WriteToCpt(cpt);
@@ -132,6 +161,7 @@ Orbitals RunTDDFT(Index charge, Index spin, bool tda) {
   Orbitals read_none;
   read_none.ReadFromCpt(cpt);
   BOOST_CHECK(!read_none.hasTDDFT());
+  BOOST_CHECK_THROW(read_none.TDDFTView(), std::runtime_error);
   return orb;
 }
 

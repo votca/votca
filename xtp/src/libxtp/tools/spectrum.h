@@ -68,6 +68,7 @@ class Spectrum final : public QMTool {
   double shiftby_ = 0.0;
 
   std::string spectrum_type_ = "energy";
+  bool tddft_ = false;
   // lineshape functions
   double Gaussian(double x, double center, double fwhm);
   double Lorentzian(double x, double center, double fwhm);

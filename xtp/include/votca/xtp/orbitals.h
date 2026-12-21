@@ -340,6 +340,12 @@ class Orbitals {
   const TDDFTData &TDDFT() const { return tddft_; }
   TDDFTData &TDDFT() { return tddft_; }
   void clearTDDFT() { tddft_ = TDDFTData(); }
+  /// A copy whose BSE slots hold the TDDFT excitations (window, TDA flag,
+  /// transition dipoles, the DFT orbitals as BSE orbitals, no dynamical
+  /// screening), so that analysis code written for BSE states (spectra,
+  /// densities, NTOs, exciton dipoles) works on the TDDFT states. Throws if
+  /// there are none.
+  Orbitals TDDFTView() const;
 
   /// Return the stored nuclear forces (Natoms x 3, Hartree/Bohr).
   const Eigen::MatrixXd &getForces() const { return forces_; }
