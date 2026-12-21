@@ -127,7 +127,8 @@ bool TDDFT::Evaluate() {
   const Index homo_b = uks ? orbitals_.getHomoBeta() : homo_a;
   // frozen core: the core levels (as GW-BSE's ignore_corelevels counts them)
   // leave the excitation space and the three-center integrals
-  const Index ncore = ignore_corelevels_ ? GWBSE::CountCoreLevels(orbitals_) : 0;
+  const Index ncore =
+      ignore_corelevels_ ? GWBSE::CountCoreLevels(orbitals_) : 0;
   const Index vmin = std::max(vmin_, ncore);
   if (vmin < 0 || vmin > std::min(homo_a, homo_b) ||
       cmax <= std::max(homo_a, homo_b) || cmax >= nmo) {

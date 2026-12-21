@@ -2082,8 +2082,8 @@ Eigen::MatrixXd DFTEngine::RelaxedDensityMatrixTDDFT(const Orbitals& orb,
   }
   if (pLog_ != nullptr) {
     XTP_LOG(Log::error, *pLog_)
-        << TimeStamp() << " Relaxed density of TDDFT state "
-        << state.ToString() << std::flush;
+        << TimeStamp() << " Relaxed density of TDDFT state " << state.ToString()
+        << std::flush;
   }
   const double omega = es->eigenvalues()(index);
   double rebuilt = 0.0;

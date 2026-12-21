@@ -336,8 +336,9 @@ std::string QMRegion::RelaxedDensityUnavailable() const {
   if (do_tddft_) {
     // DFTEngine::RelaxedDensityMatrixTDDFT: the TDDFT run must use the
     // functional, grid and auxiliary basis of the ground state
-    const std::string grid = tddftoptions_.ifExistsReturnElseReturnDefault<
-        std::string>("integration_grid", "");
+    const std::string grid =
+        tddftoptions_.ifExistsReturnElseReturnDefault<std::string>(
+            "integration_grid", "");
     const std::string aux =
         tddftoptions_.ifExistsReturnElseReturnDefault<std::string>(
             "auxbasisset", "");
@@ -354,8 +355,7 @@ std::string QMRegion::RelaxedDensityUnavailable() const {
              "tddft.auxbasisset)";
     }
   } else if (type != QMStateType::Singlet && type != QMStateType::Triplet &&
-             type != QMStateType::PQPstate &&
-             type != QMStateType::ExcitonUKS &&
+             type != QMStateType::PQPstate && type != QMStateType::ExcitonUKS &&
              type != QMStateType::PQPstateAlpha &&
              type != QMStateType::PQPstateBeta) {
     return "only for BSE excitons (singlets, triplets, UKS excitons) and "

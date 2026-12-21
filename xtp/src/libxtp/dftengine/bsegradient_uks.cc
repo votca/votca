@@ -481,8 +481,7 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
     std::array<Eigen::MatrixXd, 2> T;
     for (std::size_t s = 0; s < 2; ++s) {
       const Spin& q = sp[s];
-      const Eigen::MatrixXd half = q.C.middleCols(in.vmin, q.vt) *
-                                   (q.X + q.Y) *
+      const Eigen::MatrixXd half = q.C.middleCols(in.vmin, q.vt) * (q.X + q.Y) *
                                    q.C.middleCols(q.homo + 1, q.ct).transpose();
       T[s] = 0.5 * (half + half.transpose());
     }

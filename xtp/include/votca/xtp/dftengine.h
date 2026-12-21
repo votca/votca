@@ -474,8 +474,8 @@ class DFTEngine {
   /// of TDDFT state `state` (s1, t1, ... closed shell; xu1, ... UKS) of the
   /// task tddft stored in orb (Orbitals::TDDFT()), for the ground state of
   /// this engine, which must use the functional, grid and auxiliary basis
-  /// of the TDDFT run (functional and grid are checked). Throws if the excitation energy rebuilt from orb
-  /// deviates from the stored one.
+  /// of the TDDFT run (functional and grid are checked). Throws if the
+  /// excitation energy rebuilt from orb deviates from the stored one.
   Eigen::MatrixXd RelaxedDensityMatrixTDDFT(const Orbitals& orb,
                                             const QMState& state);
 
