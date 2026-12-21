@@ -84,6 +84,28 @@ class RPA {
 
   rpa_eigensolution Diagonalize_H2p() const;
 
+  /**
+   * \brief RPA pole solution in a projected (rational Krylov) subspace.
+   *
+   * With C = (A-B)^1/2 (A+B) (A-B)^1/2 the two-particle problem of
+   * Diagonalize_H2p and P = (A-B)^1/2 M, W_c(i nu) = -4 P^T (C + nu^2)^-1 P.
+   * The subspace is spanned by the blocks (C + nu_l^2)^-1 P at the given
+   * imaginary frequencies, which by the Woodbury identity are
+   *   B_l = (Delta^2 + nu_l^2)^-1 Delta^1/2 M eps(i nu_l)^-1,
+   * so only the auxiliary-sized eps(i nu_l) are inverted and C is never
+   * built. Each block is scaled to unit norm; the span is truncated where
+   * the singular values fall below tol times the largest (from the Gram
+   * matrix, with one reorthogonalisation pass). C projected onto it gives
+   * Ritz values omega_p^2 > 0 and vectors q_p; XpY = Delta^1/2 q omega^-1/2
+   * has the meaning of Diagonalize_H2p's (X+Y), with r columns instead of
+   * one per transition. W_c and dW_c/dnu are exact at the frequencies; with
+   * tol -> 0 and enough frequencies the result tends to Diagonalize_H2p.
+   * ERPA_correlation is not available (NaN). Not with an additional
+   * response (inactive_screening with ppm).
+   */
+  rpa_eigensolution Diagonalize_H2p_Projected(
+      const Eigen::VectorXd& frequencies, double tol) const;
+
  private:
   Index homo_;  // HOMO index with respect to dft energies
   Index rpamin_;

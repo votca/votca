@@ -31,6 +31,9 @@ namespace xtp {
 void SigmaFactory_UKS::RegisterAll() {
   this->Register<Sigma_CDA_UKS>("cda");
   this->Register<Sigma_Exact_UKS>("exact");
+  // projected RPA: the exact pole form with the poles of the projected
+  // problem (RPA_UKS::setProjection, set by GW_UKS::configure)
+  this->Register<Sigma_Exact_UKS>("prpa");
   this->Register<Sigma_PPM_UKS>("ppm");
 }
 

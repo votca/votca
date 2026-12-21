@@ -95,6 +95,16 @@ class GW {
     std::string quadrature_scheme;  // Kind of Gaussian-quadrature scheme to use
     Index order;   // only needed for complex integration sigma CDA
     double alpha;  // smooth tail in complex integration sigma CDA
+    // projected RPA (sigma_integrator prpa), see Sigma_base::options
+    Index prpa_poles = 3;
+    double prpa_nu = 1.0;
+    double prpa_ratio = 2.0;
+    double prpa_tol = 1e-3;
+    // multi-pole plasmon-pole model (sigma_integrator ppmk)
+    Index ppmk_poles = 3;
+    double ppmk_nu = 1.0;
+    double ppmk_ratio = 2.0;
+    bool ppmk_offdiagonal = true;
     bool qp_restrict_search = true;
     // evGW: after the first iteration keep each level on the root branch of
     // the previous iteration (closest accepted root) instead of re-choosing
@@ -288,16 +298,24 @@ class GW {
   };
   /**
    * \brief Write the self-energy and screening data of the finished GW
-   * (G0W0 or evGW, ppm or exact) to a separate HDF5 file.
+   * (G0W0, evGW or QSGW; ppm, exact or prpa) to a separate HDF5 file.
    *
-   * Call after CalculateHQP. Per QP level: the static parts, Sigma_c, its
-   * first two derivatives and Z at the QP solution, Sigma_c at the DFT
-   * energy, competing roots; for levels up to levels_emax_ev also the
-   * binned pole spectrum and Sigma_c on the imaginary axis mu + i nu. The
-   * screening: mode frequencies and strengths, and W_c in the plasmon-pole
-   * frame (static weights, moments, eps^-1(i nu) diagonal). The evaluator
-   * must have kept its screening data (Sigma_base::setKeepScreeningData,
-   * set by setKeepScreeningData here before CalculateGWPerturbation).
+   * Call after CalculateHQP (G0W0, evGW) or CalculateQSGW. Per QP level:
+   * the static parts, Sigma_c, its first two derivatives and Z at the QP
+   * solution, Sigma_c at the reference energy, competing roots; for levels
+   * up to levels_emax_ev above the reference LUMO also the binned pole
+   * spectrum and Sigma_c on the imaginary axis mu + i nu. The screening:
+   * mode frequencies and strengths, and W_c in the plasmon-pole frame
+   * (static weights, moments, eps^-1(i nu) diagonal). The evaluator must
+   * have kept its screening data (Sigma_base::setKeepScreeningData, set by
+   * setKeepScreeningData here before CalculateGWPerturbation).
+   *
+   * The reference energies are the DFT ones for G0W0 and evGW. For QSGW
+   * they are the QSGW energies, and the levels are the QSGW orbitals: G
+   * and W of the converged QSGW state, and the QP solution is that of the
+   * dynamic QP equation E = e_static + Sigma_c(E) on top of it, with
+   * e_static = e_QSGW - tilde_Sigma_c,nn (QSGW with the static
+   * tilde_Sigma_c replaced by the dynamic Sigma_c).
    */
   void DumpSigma(const sigma_dump_options& dopt, const std::string& gw_mode,
                  const std::string& version);
@@ -325,10 +343,35 @@ class GW {
   /// e_dft + (k - (steps-1)/2) spacing; uses the current RPA energies.
   Eigen::MatrixXd SigmaCurves(const std::vector<Index>& levels, Index steps,
                               double spacing) const;
+  /// as SigmaCurves above, around the given energies (QP-window indices)
+  Eigen::MatrixXd SigmaCurves(const std::vector<Index>& levels, Index steps,
+                              double spacing,
+                              const Eigen::VectorXd& centers) const;
   bool keep_screening_data_ = false;
   // QP solution of the last solve and the energies in G it used (DumpSigma)
   Eigen::VectorXd qp_solution_;
   Eigen::VectorXd rpa_energies_solved_;
+  // QSGW state for DumpSigma (keep_screening_data_), all in the QSGW
+  // orbitals of the full QP window; e_ref empty unless CalculateQSGW ran
+  struct QSGWDumpState {
+    Eigen::VectorXd e_ref;            // QSGW energies (seed outside window)
+    Eigen::VectorXd e_static;         // e_ref - tilde_Sigma_c,nn
+    Eigen::MatrixXd sigma_c_static;   // tilde_Sigma_c at e_ref
+    Eigen::VectorXd sigma_c_qp;       // Sigma_c,nn at the dynamic solution
+    Eigen::MatrixXd sigma_x;          // exchange (with the frozen core)
+    Eigen::VectorXd sigma_reac;       // static environment part, diagonal
+    Eigen::VectorXd intercept_check;  // e_static from H0, J, Sigma_x
+    Eigen::Matrix<Index, Eigen::Dynamic, 1> self_consistent;
+  };
+  QSGWDumpState qsgw_dump_;
+  Index qsgw_iterations_ = 0;
+  bool qsgw_converged_ = false;
+  // the dynamic QP solve on top of converged QSGW, see DumpSigma
+  void PrepareQSGWDump(const std::vector<Eigen::MatrixXd>& Mmn_orig,
+                       const Eigen::MatrixXd& aux_frame_orig,
+                       Index qsgw_qptotal,
+                       const Eigen::VectorXd& rpa_energies_loop);
+  Sigma_base::options SigmaOptions(Index qpmax) const;
   // reaction_shift_in_g: the RPA energies W was built with (the energies in
   // G are these plus the Sigma_reac shifts); empty otherwise
   Eigen::VectorXd screening_energies_;
@@ -476,6 +519,9 @@ class GW {
   void PrintGWA_Energies() const;
 
   Eigen::VectorXd SolveQP(const Eigen::VectorXd& frequencies) const;
+  /// E_n = intercepts_n + Sigma_c,nn(E_n), starting from frequencies
+  Eigen::VectorXd SolveQP(const Eigen::VectorXd& frequencies,
+                          const Eigen::VectorXd& intercepts) const;
   // HOMO-LUMO midpoint of the current QP guesses, set by SolveQP before
   // its parallel loop and only read inside it (SolveQP_Grid).
   mutable double qp_midgap_ = 0.0;

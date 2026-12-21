@@ -1,5 +1,6 @@
 #include <sstream>
 
+#include "votca/xtp/aomatrix.h"
 #include "votca/xtp/basisset.h"
 #include "votca/xtp/molden.h"
 #include <boost/algorithm/string.hpp>
@@ -17,24 +18,48 @@ void Molden::writeAtoms(const Orbitals& orbitals,
   }
 }
 
-void Molden::writeMOs(const Orbitals& orbitals, std::ofstream& outFile) const {
-  Eigen::VectorXd energies = orbitals.MOs().eigenvalues();
+void Molden::writeMOBlock(const Orbitals& orbitals, const Eigen::MatrixXd& C,
+                          const Eigen::VectorXd& energies,
+                          const Eigen::VectorXd& occupations,
+                          const std::string& spin,
+                          const std::vector<std::string>& sym,
+                          std::ofstream& outFile) const {
   bool fromVotcaToExternal = true;
-  OrbReorder reorder(reorderList_, multipliers_, fromVotcaToExternal);
-  Eigen::MatrixXd moCoefficients = orbitals.MOs().eigenvectors();
+  OrbReorder reorder(reorderList_, Multipliers(convention_),
+                     fromVotcaToExternal);
+  Eigen::MatrixXd moCoefficients = C;
   reorder.reorderOrbitals(moCoefficients, orbitals.getDftBasis());
-
-  for (Index i = 0; i < orbitals.getBasisSetSize(); i++) {  // over columns
-    outFile << "Sym= \n";
+  for (Index i = 0; i < moCoefficients.cols(); i++) {  // over columns
+    outFile << "Sym= " << (i < Index(sym.size()) ? sym[std::size_t(i)] : "")
+            << "\n";
     outFile << boost::format("Ene= %-20.12e\n") % energies[i];
-    outFile << "Spin= Alpha\n";
-    outFile << boost::format("Occup= %-5.2f\n") %
-                   (2 * (i < orbitals.getLumo()));
-    for (Index j = 0; j < orbitals.getBasisSetSize(); j++) {
+    outFile << "Spin= " << spin << "\n";
+    outFile << boost::format("Occup= %-5.2f\n") % occupations[i];
+    for (Index j = 0; j < moCoefficients.rows(); j++) {
       outFile << boost::format("%5d %22.12e\n") % (j + 1) %
                      moCoefficients(j, i);
     }
   }
+}
+
+void Molden::writeMOs(const Orbitals& orbitals, std::ofstream& outFile) const {
+  const Index n = orbitals.getBasisSetSize();
+  if (!orbitals.hasUnrestrictedOrbitals()) {
+    Eigen::VectorXd occ = Eigen::VectorXd::Zero(n);
+    occ.head(orbitals.getLumo()).setConstant(2.0);
+    writeMOBlock(orbitals, orbitals.MOs().eigenvectors(),
+                 orbitals.MOs().eigenvalues(), occ, "Alpha", {}, outFile);
+    return;
+  }
+  // unrestricted: alpha and beta blocks, singly occupied
+  Eigen::VectorXd occ_a = Eigen::VectorXd::Zero(n);
+  occ_a.head(orbitals.getNumberOfAlphaElectrons()).setConstant(1.0);
+  Eigen::VectorXd occ_b = Eigen::VectorXd::Zero(n);
+  occ_b.head(orbitals.getNumberOfBetaElectrons()).setConstant(1.0);
+  writeMOBlock(orbitals, orbitals.MOs().eigenvectors(),
+               orbitals.MOs().eigenvalues(), occ_a, "Alpha", {}, outFile);
+  writeMOBlock(orbitals, orbitals.MOs_beta().eigenvectors(),
+               orbitals.MOs_beta().eigenvalues(), occ_b, "Beta", {}, outFile);
 }
 
 void Molden::writeBasisSet(const Orbitals& orbitals,
@@ -61,6 +86,21 @@ void Molden::writeBasisSet(const Orbitals& orbitals,
   }
 }
 
+void Molden::writeHeader(const Orbitals& orbitals,
+                         std::ofstream& outFile) const {
+  outFile << "[Molden Format]\n";
+  outFile << "[Title]\n";
+  outFile << "Molden file created by VOTCA-XTP (sign convention: "
+          << ToString(convention_) << ")\n";
+  outFile << " \n";
+  outFile << "[Atoms] AU\n";
+  writeAtoms(orbitals, outFile);
+  outFile << "[GTO] \n";
+  writeBasisSet(orbitals, outFile);
+  // indicate spherical D F and G functions
+  outFile << "[5D] \n[7F] \n[9G] \n";
+}
+
 void Molden::WriteFile(const std::string& filename,
                        const Orbitals& orbitals) const {
   if (!orbitals.hasDFTbasisName()) {
@@ -71,26 +111,55 @@ void Molden::WriteFile(const std::string& filename,
   if (outFile.is_open()) {
 
     XTP_LOG(Log::error, log_) << "Writing data to " << filename << std::flush;
-
-    // print Header
-    outFile << "[Molden Format]\n";
-    outFile << "[Title]\n";
-    outFile << "Molden file created by VOTCA-XTP\n";
-    outFile << " \n";
-
-    outFile << "[Atoms] AU\n";
-    writeAtoms(orbitals, outFile);
-
-    outFile << "[GTO] \n";
-    writeBasisSet(orbitals, outFile);
-
-    // indicate spherical D F and G functions
-    outFile << "[5D] \n[7F] \n[9G] \n";
-
+    writeHeader(orbitals, outFile);
     outFile << "[MO]\n";
     writeMOs(orbitals, outFile);
     XTP_LOG(Log::error, log_)
         << "Finished writing to molden file." << std::flush;
+  }
+}
+
+void Molden::WriteNTOFile(const std::string& filename, const Orbitals& orbitals,
+                          const std::vector<NTOChannel>& ntos,
+                          double min_weight) const {
+  if (!orbitals.hasDFTbasisName()) {
+    throw std::runtime_error(".orb file does not contain a basisset name");
+  }
+  double total = 0.0;
+  for (const NTOChannel& ch : ntos) {
+    total += ch.weights.sum();
+  }
+  std::ofstream outFile(filename);
+  if (!outFile.is_open()) {
+    throw std::runtime_error("Could not open " + filename);
+  }
+  XTP_LOG(Log::error, log_) << "Writing NTOs to " << filename << std::flush;
+  writeHeader(orbitals, outFile);
+  outFile << "[MO]\n";
+  // per channel: the NTO pairs with weight >= min_weight; holes occupied,
+  // particles empty; Ene = weight; Sym = hole_k / particle_k
+  for (const NTOChannel& ch : ntos) {
+    Index n = 0;
+    while (n < ch.weights.size() && ch.weights(n) / total >= min_weight) {
+      ++n;
+    }
+    if (n == 0) {
+      continue;
+    }
+    const std::string spin = (ch.spin == "beta") ? "Beta" : "Alpha";
+    const Eigen::VectorXd w = ch.weights.head(n) / total;
+    std::vector<std::string> sym_h, sym_p;
+    for (Index k = 0; k < n; ++k) {
+      sym_h.push_back("hole_" + std::to_string(k + 1));
+      sym_p.push_back("particle_" + std::to_string(k + 1));
+    }
+    writeMOBlock(orbitals, ch.hole.leftCols(n), w, Eigen::VectorXd::Ones(n),
+                 spin, sym_h, outFile);
+    writeMOBlock(orbitals, ch.particle.leftCols(n), w, Eigen::VectorXd::Zero(n),
+                 spin, sym_p, outFile);
+    XTP_LOG(Log::error, log_)
+        << "  " << (ch.spin.empty() ? std::string("") : ch.spin + ": ") << n
+        << " NTO pair(s), weights " << w.transpose() << std::flush;
   }
 }
 
@@ -222,17 +291,52 @@ std::string Molden::readMOs(Orbitals& orbitals,
     }
   }
 
-  OrbReorder reorder(reorderList_, multipliers_);
-  reorder.reorderOrbitals(orbitals.MOs().eigenvectors(),
-                          orbitals.getDftBasis());
-
-  if (orbitals.isOpenShell()) {
-    reorder.reorderOrbitals(orbitals.MOs_beta().eigenvectors(),
-                            orbitals.getDftBasis());
-  }
-
   getline(input_file, line);
   return line;
+}
+
+MoldenConvention Molden::ConventionFromString(const std::string& name) {
+  std::string n = name;
+  boost::trim(n);
+  boost::to_lower(n);
+  if (n == "standard") {
+    return MoldenConvention::standard;
+  }
+  if (n == "orca") {
+    return MoldenConvention::orca;
+  }
+  throw std::runtime_error("Molden: unknown sign convention '" + name +
+                           "' (standard or orca)");
+}
+
+std::string Molden::ToString(MoldenConvention c) {
+  return c == MoldenConvention::orca ? "orca" : "standard";
+}
+
+std::array<Index, 49> Molden::Multipliers(MoldenConvention c) const {
+  if (c == MoldenConvention::orca) {
+    return multipliers_;
+  }
+  std::array<Index, 49> ones;
+  ones.fill(1);
+  return ones;
+}
+
+double Molden::OrthonormalityError(const Orbitals& orbitals) const {
+  AOOverlap ov;
+  ov.Fill(orbitals.getDftBasis());
+  const Eigen::MatrixXd& S = ov.Matrix();
+  auto err = [&](const Eigen::MatrixXd& C) {
+    const Eigen::MatrixXd M = C.transpose() * S * C;
+    return (M - Eigen::MatrixXd::Identity(M.rows(), M.cols()))
+        .cwiseAbs()
+        .maxCoeff();
+  };
+  double e = err(orbitals.MOs().eigenvectors());
+  if (orbitals.isOpenShell() && orbitals.MOs_beta().eigenvectors().size()) {
+    e = std::max(e, err(orbitals.MOs_beta().eigenvectors()));
+  }
+  return e;
 }
 
 void Molden::addBasissetInfo(Orbitals& orbitals) const {
@@ -256,6 +360,10 @@ void Molden::parseMoldenFile(const std::string& filename,
     throw std::runtime_error("Could not open molden file with name: " +
                              filename);
   }
+
+  MoldenConvention file_convention = convention_;
+  bool has_file_convention = false;
+  bool has_mos = false;
 
   std::string line;
   std::getline(input_file, line);
@@ -299,6 +407,21 @@ void Molden::parseMoldenFile(const std::string& filename,
         XTP_LOG(Log::error, log_)
             << "Reading molecular orbital coefficients" << std::flush;
         line = readMOs(orbitals, input_file);
+        has_mos = true;
+      }
+    } else if (sectionType == "Title") {
+      // VOTCA-written files name their sign convention in the title
+      std::getline(input_file, line);
+      const std::size_t pos = line.find("sign convention:");
+      if (pos != std::string::npos) {
+        std::string name = line.substr(pos + 16);
+        const std::size_t paren = name.find(')');
+        if (paren != std::string::npos) {
+          name.resize(paren);
+        }
+        boost::trim(name);
+        file_convention = ConventionFromString(name);
+        has_file_convention = true;
       }
     } else if (sectionType == "STO") {
       throw std::runtime_error(
@@ -306,6 +429,62 @@ void Molden::parseMoldenFile(const std::string& filename,
     } else {
       std::getline(input_file, line);
     }
+  }
+
+  if (has_mos) {
+    // coefficients from the file order into VOTCA's, in the convention of
+    // the file (if stated) or the configured one; then the orthonormality
+    // check, which decides if the other convention fits instead
+    const Eigen::MatrixXd raw_a = orbitals.MOs().eigenvectors();
+    const Eigen::MatrixXd raw_b = orbitals.isOpenShell()
+                                      ? orbitals.MOs_beta().eigenvectors()
+                                      : Eigen::MatrixXd();
+    auto apply = [&](MoldenConvention c) {
+      OrbReorder reorder(reorderList_, Multipliers(c));
+      orbitals.MOs().eigenvectors() = raw_a;
+      reorder.reorderOrbitals(orbitals.MOs().eigenvectors(),
+                              orbitals.getDftBasis());
+      if (orbitals.isOpenShell()) {
+        orbitals.MOs_beta().eigenvectors() = raw_b;
+        reorder.reorderOrbitals(orbitals.MOs_beta().eigenvectors(),
+                                orbitals.getDftBasis());
+      }
+      return OrthonormalityError(orbitals);
+    };
+    const MoldenConvention first = file_convention;
+    const MoldenConvention other = (first == MoldenConvention::standard)
+                                       ? MoldenConvention::orca
+                                       : MoldenConvention::standard;
+    const double err_first = apply(first);
+    MoldenConvention used = first;
+    double err = err_first;
+    if (err_first > kOrthonormalityOK) {
+      const double err_other = apply(other);
+      if (err_other < err_first) {
+        used = other;
+        err = err_other;
+        XTP_LOG(Log::error, log_)
+            << "WARNING: the MOs are orthonormal in the " << ToString(other)
+            << " sign convention (error " << err_other << "), not in the "
+            << ToString(first) << " one (error " << err_first << ")"
+            << (has_file_convention ? ", which the file states" : "")
+            << "; using " << ToString(other) << std::flush;
+      } else {
+        apply(first);
+      }
+    }
+    if (err > kOrthonormalityFail) {
+      throw std::runtime_error(
+          "Molden: the MOs read are not orthonormal with the overlap matrix "
+          "of basis set " +
+          basisset_name_ + " (max |C^T S C - 1| = " + std::to_string(err) +
+          " in the " + ToString(used) +
+          " sign convention). Wrong basis set, or a molden file with another "
+          "function order.");
+    }
+    XTP_LOG(Log::error, log_)
+        << "MOs read in the " << ToString(used)
+        << " sign convention, orthonormality error " << err << std::flush;
   }
 
   XTP_LOG(Log::error, log_) << "Done parsing molden file" << std::flush;

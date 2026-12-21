@@ -252,28 +252,45 @@ Eigen::MatrixXd Sigma_base::SRGFromPoleForms(
       }
     }
   }
+  // One pass over the poles per pair, without temporaries: P is the number
+  // of poles (levels x RPA modes, ~10^7 for the larger ions), and arrays of
+  // that size allocated per pair inside the parallel loop are served by
+  // mmap/munmap, whose serialisation on the address-space lock left most
+  // threads waiting in the kernel. The per-level arrays d1 = w1 - z and
+  // c r1 are per-thread buffers.
   Eigen::MatrixXd result(qptotal, qptotal);
-#pragma omp parallel for schedule(dynamic)
-  for (Index n1 = 0; n1 < qptotal; ++n1) {
-    const Eigen::Map<const Eigen::ArrayXd> r1(forms[std::size_t(n1)].residues,
-                                              P);
-    const Eigen::ArrayXd d1 = frequencies(n1) - z;
-    const Eigen::ArrayXd cr1 = c * r1;
-    for (Index n2 = 0; n2 <= n1; ++n2) {
-      const Eigen::Map<const Eigen::ArrayXd> r2(forms[std::size_t(n2)].residues,
-                                                P);
-      const Eigen::ArrayXd d2 = frequencies(n2) - z;
-      const Eigen::ArrayXd D = d1.square() + d2.square();
-      // (1 - exp(-s D)) / D, with its limit s at D -> 0
-      const Eigen::ArrayXd damp = (s * D < 1e-12)
-                                      .select(Eigen::ArrayXd::Constant(P, s),
-                                              -(-s * D).unaryExpr([](double x) {
-                                                return std::expm1(x);
-                                              }) / D.max(1e-300));
-      const double value =
-          first.prefactor * (cr1 * r2 * (d1 + d2) * damp).sum();
-      result(n1, n2) = value;
-      result(n2, n1) = value;
+  const double* zp = z.data();
+  const double* cp = c.data();
+  const double prefactor = first.prefactor;
+#pragma omp parallel
+  {
+    Eigen::ArrayXd d1(P);
+    Eigen::ArrayXd cr1(P);
+#pragma omp for schedule(dynamic)
+    for (Index n1 = 0; n1 < qptotal; ++n1) {
+      const double* r1 = forms[std::size_t(n1)].residues;
+      const double w1 = frequencies(n1);
+      for (Index p = 0; p < P; ++p) {
+        d1(p) = w1 - zp[p];
+        cr1(p) = cp[p] * r1[p];
+      }
+      for (Index n2 = 0; n2 <= n1; ++n2) {
+        const double* r2 = forms[std::size_t(n2)].residues;
+        const double w2 = frequencies(n2);
+        double sum = 0.0;
+        for (Index p = 0; p < P; ++p) {
+          const double a = d1(p);
+          const double b = w2 - zp[p];
+          const double D = a * a + b * b;
+          // (1 - exp(-s D)) / D, with its limit s at D -> 0
+          const double damp =
+              (s * D < 1e-12) ? s : -std::expm1(-s * D) / std::max(D, 1e-300);
+          sum += cr1(p) * r2[p] * (a + b) * damp;
+        }
+        const double value = prefactor * sum;
+        result(n1, n2) = value;
+        result(n2, n1) = value;
+      }
     }
   }
   return result;

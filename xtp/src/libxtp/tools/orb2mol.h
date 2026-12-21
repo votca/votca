@@ -52,6 +52,9 @@ class Orb2Mol final : public QMTool {
   std::string  xyzfile_;
   std::string  basisset_name_;
   std::string  aux_basisset_name_;
+  std::string  convention_;
+  std::string  nto_state_;  // e.g. xu1, s1, t1: NTOs instead of MOs
+  double  nto_min_weight_ = 0.01;
   Logger  log_;
 };
 

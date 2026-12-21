@@ -18,11 +18,13 @@
  */
 
 #include "votca/xtp/rpa_uks.h"
+#include "votca/xtp/projected_rpa.h"
 #include "votca/xtp/screening_kernels.h"
 
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -290,6 +292,11 @@ const RPA_UKS::rpa_eigensolution& RPA_UKS::Diagonalize_H2p() const {
   }
   // AmB contains the bare particle-hole energy differences and is diagonal in
   // the particle-hole basis.
+  if (isProjected()) {
+    h2p_solution_cache_ = Diagonalize_H2p_Projected();
+    h2p_cached_ = true;
+    return h2p_solution_cache_;
+  }
   Eigen::VectorXd AmB = Calculate_H2p_AmB();
 
   // ApB adds the Coulomb coupling between particle-hole states, including
@@ -338,6 +345,48 @@ const RPA_UKS::rpa_eigensolution& RPA_UKS::Diagonalize_H2p() const {
   h2p_solution_cache_ = std::move(sol);
   h2p_cached_ = true;
   return h2p_solution_cache_;
+}
+
+Eigen::MatrixXd RPA_UKS::StackedTransitionIntegrals() const {
+  const Index n_occ_alpha = homo_alpha_ + 1 - rpamin_;
+  const Index n_occ_beta = homo_beta_ + 1 - rpamin_;
+  const Index n_unocc_alpha = rpamax_ - homo_alpha_;
+  const Index n_unocc_beta = rpamax_ - homo_beta_;
+  const Index size_alpha = n_occ_alpha * n_unocc_alpha;
+  const Index size_beta = n_occ_beta * n_unocc_beta;
+  Eigen::MatrixXd M(size_alpha + size_beta, Mmn_.alpha.auxsize());
+  vc2index vc_alpha(0, 0, n_unocc_alpha);
+  vc2index vc_beta(0, 0, n_unocc_beta);
+#pragma omp parallel for schedule(dynamic)
+  for (Index v = 0; v < n_occ_alpha; v++) {
+    M.middleRows(vc_alpha.I(v, 0), n_unocc_alpha) =
+        Mmn_.alpha[v].middleRows(n_occ_alpha, n_unocc_alpha);
+  }
+#pragma omp parallel for schedule(dynamic)
+  for (Index v = 0; v < n_occ_beta; v++) {
+    M.middleRows(size_alpha + vc_beta.I(v, 0), n_unocc_beta) =
+        Mmn_.beta[v].middleRows(n_occ_beta, n_unocc_beta);
+  }
+  return M;
+}
+
+RPA_UKS::rpa_eigensolution RPA_UKS::Diagonalize_H2p_Projected() const {
+  if (Mmn_.alpha.HasAdditionalResponse() || Mmn_.beta.HasAdditionalResponse()) {
+    throw std::runtime_error(
+        "RPA_UKS: the projected RPA needs eps(i nu) at arbitrary frequencies; "
+        "an additional response (stream_rpa) is not supported with it.");
+  }
+  // C = Delta^1/2 (Delta + 2 M M^T) Delta^1/2 as in Diagonalize_H2p
+  // (kUKSApBPrefactor; alpha and beta transitions explicit)
+  ProjectedRPASolution proj = SolveProjectedRPA(
+      Calculate_H2p_AmB(), StackedTransitionIntegrals(), kUKSApBPrefactor,
+      [this](double nu) { return calculate_epsilon<true>(nu); },
+      proj_frequencies_, proj_tol_, log_, "UKS");
+  rpa_eigensolution sol;
+  sol.omega = std::move(proj.omega);
+  sol.XpY = std::move(proj.XpY);
+  sol.ERPA_correlation = std::numeric_limits<double>::quiet_NaN();
+  return sol;
 }
 
 Eigen::VectorXd RPA_UKS::Calculate_H2p_AmB() const {

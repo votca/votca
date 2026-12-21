@@ -265,6 +265,22 @@ class RPA_UKS {
    */
   const rpa_eigensolution& Diagonalize_H2p() const;
 
+  /**
+   * \brief Use the projected RPA (sigma_integrator prpa) in Diagonalize_H2p.
+   *
+   * The two-particle problem is projected onto the span of the resolvents at
+   * the given imaginary frequencies (SolveProjectedRPA, coupling prefactor 2
+   * for explicit alpha and beta transitions): XpY then has r columns instead
+   * of one per transition, the full problem is never built. An empty
+   * frequency vector switches back to the full diagonalisation.
+   */
+  void setProjection(const Eigen::VectorXd& frequencies, double tol) {
+    proj_frequencies_ = frequencies;
+    proj_tol_ = tol;
+    InvalidateH2pCache();
+  }
+  bool isProjected() const { return proj_frequencies_.size() > 0; }
+
   Index getHomoAlpha() const { return homo_alpha_; }
   Index getHomoBeta() const { return homo_beta_; }
 
@@ -361,6 +377,13 @@ class RPA_UKS {
   using SpinWeightsFn = std::function<void(bool, Index, Eigen::VectorXd&)>;
   // sum over both spins and hole slices v of M_v^T diag(w_v) M_v
   Eigen::MatrixXd ResponseSum(const SpinWeightsFn& weights) const;
+
+  // projected RPA (setProjection): imaginary frequencies and truncation
+  Eigen::VectorXd proj_frequencies_;
+  double proj_tol_ = 1e-3;
+  rpa_eigensolution Diagonalize_H2p_Projected() const;
+  /// M of all alpha, then all beta transitions (rows as Calculate_H2p_AmB)
+  Eigen::MatrixXd StackedTransitionIntegrals() const;
 
   mutable bool h2p_cached_ = false;
   mutable rpa_eigensolution h2p_solution_cache_;

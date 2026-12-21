@@ -1,6 +1,6 @@
 <gwbse help="options excited state calculations via GWBSE">
   <tasks help="tasks to do: all (GW + BSE), gw, and the BSE on the QP data of an earlier GW run (from the .orb if gw is not given): singlets, triplets (closed shell) or exciton_uks / excitons (open shell)" default="all" choices="[gw,singlets,triplets,excitons,exciton_uks,all]" />
-  <ranges help="default: all levels in RPA, 1:2*HOMO in QP and all in BSE; other options: factor,explicit" default="default" choices="default,factor,explicit,full" />
+  <ranges help="default: all levels in RPA, levels 0 to 3*HOMO+1 (0-based) in GW and in BSE; full: all levels in RPA, GW and BSE; factor, explicit: see rpamax, qpmin, qpmax, bsemin, bsemax" default="default" choices="default,factor,explicit,full" />
   <rpamax help="only needed, if ranges is factor or explicit, number of levels in rpa" default="" />
   <qpmin help="only needed, if ranges is factor or explicit, lowest MO to be used in GW" default="" />
   <qpmax help="only needed, if ranges is factor or explicit, highest MO to be used in GW" default="" />
@@ -22,7 +22,19 @@
   <gw>
     <mode help="use single short (G0W0) or self-consistent GW (evGW)" default="evGW" choices="evGW,G0W0" />
     <scissor_shift help="preshift unoccupied MOs by a constant for GW calculation" default="0.0" unit="hartree" choices="float" />
-    <sigma_integrator help="self-energy correlation integration method" default="ppm" choices="ppm, exact, cda" />
+    <sigma_integrator help="self-energy correlation integration method: ppm (plasmon-pole model), ppmk (multi-pole plasmon-pole model: K poles per mode of the plasmon-pole frame plus the coupling between modes, from eps at 2K imaginary frequencies), exact (full RPA pole sum), prpa (projected RPA: the RPA problem projected onto the resolvents at a few imaginary frequencies, built from eps(i nu) only; close to exact at a fraction of its cost and memory; RKS and UKS), cda (contour deformation)" default="ppm" choices="ppm, ppmk, exact, prpa, cda" />
+    <ppmk help="options of the multi-pole plasmon-pole model (sigma_integrator ppmk)">
+      <poles help="K: poles per mode of the plasmon-pole frame, fitted to eps^-1(i nu) at 2K imaginary frequencies (0 and K-1 below, K above fit_nu)" default="3" choices="int+" />
+      <fit_nu help="middle imaginary frequency" default="1.0" unit="Hartree" choices="float+" />
+      <fit_ratio help="ratio of neighbouring frequencies: nu_l = fit_nu * fit_ratio^(l - K), l = 1..2K-1" default="2.0" choices="float+" />
+      <coupling help="include the coupling between the modes (off-diagonal eps^-1 in the frame, 2K shared poles); without it and with K = 1, fit_nu = 0.5 this is the plasmon-pole model" default="true" choices="bool" />
+    </ppmk>
+    <prpa help="options of the projected RPA (sigma_integrator prpa)">
+      <poles help="K: the projection uses 2K imaginary frequencies (0 and K-1 below, K above fit_nu); W is exact at them. 3 is sub-0.1 meV at the frontier and within a few meV over +-10 eV (acenes); 2 is about 1.5x cheaper with 0.1-0.3 meV frontier errors" default="3" choices="int+" />
+      <fit_nu help="middle imaginary frequency" default="1.0" unit="Hartree" choices="float+" />
+      <fit_ratio help="ratio of neighbouring frequencies: nu_l = fit_nu * fit_ratio^(l - K), l = 1..2K-1" default="2.0" choices="float+" />
+      <tol help="truncation of the projection subspace: singular values below tol times the largest are dropped (at least 1e-7, the resolution of the Gram matrix)" default="1e-3" choices="float+" />
+    </prpa>
     <eta help="small parameter eta of the Green's function" default="1e-3" unit="Hartree" choices="float+" />
     <alpha help="parameter to smooth residue and integral calculation for the contour deformation technique" default="1e-3" choices="float" />
     <quadrature_scheme help="If CDA is used for sigma integration this set the quadrature scheme to use" default="legendre" choices="hermite,laguerre,legendre" />
@@ -72,9 +84,9 @@
       <spacing help="spacing of points units" default="1e-2" unit="Hartree" choices="float+" />
       <filename help="File with the sigma plot data" default="QPenergies_sigma.dat" />
     </sigma_plot>
-    <sigma_dump help="Write self-energy and screening data (static parts, Sigma_c and derivatives and Z at the QP solution, pole spectrum and imaginary-axis Sigma_c per level, W_c in modes and in the plasmon-pole frame) to a separate HDF5 file; ppm and exact, G0W0 and evGW. UKS writes /sigma_alpha and /sigma_beta in place of /sigma (no /sigma_reac) and both spin channels' modes in /screening" default="OPTIONAL">
+    <sigma_dump help="Write self-energy and screening data (static parts, Sigma_c and derivatives and Z at the QP solution, pole spectrum and imaginary-axis Sigma_c per level, W_c in modes and in the plasmon-pole frame) to a separate HDF5 file; ppm, exact and prpa; G0W0, evGW and QSGW (closed shells: in the QSGW orbitals, with the dynamic QP equation solved once on top of QSGW). UKS writes /sigma_alpha and /sigma_beta in place of /sigma (no /sigma_reac) and both spin channels' modes in /screening" default="OPTIONAL">
       <filename help="HDF5 output file" default="sigma_dump.h5" />
-      <levels_emax help="pole spectra and imaginary-axis Sigma_c only for levels up to this energy above the DFT LUMO; 0 = all QP levels" unit="eV" default="20" choices="float+" />
+      <levels_emax help="pole spectra and imaginary-axis Sigma_c only for levels up to this energy above the LUMO (DFT, or QSGW for QSGW); 0 = all QP levels" unit="eV" default="20" choices="float+" />
       <imag_points help="number of Gauss-Legendre points on the imaginary axis" default="24" choices="int+" />
       <imag_scale help="scale s of the imaginary grid nu = s(1+x)/(1-x)" default="0.5" unit="hartree" choices="float+" />
       <spectral_min help="lower edge of the pole histogram (absolute energy)" default="-3.0" unit="hartree" choices="float" />

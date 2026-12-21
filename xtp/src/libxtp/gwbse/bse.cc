@@ -37,6 +37,8 @@
 #include "votca/xtp/davidsonsolver.h"
 #include "votca/xtp/environmentscreening.h"
 #include "votca/xtp/memorybudget.h"
+#include "votca/xtp/mosymmetry.h"
+#include "votca/xtp/nto.h"
 #include "votca/xtp/populationanalysis.h"
 #include "votca/xtp/qmfragment.h"
 #include "votca/xtp/rpa.h"
@@ -629,6 +631,11 @@ void BSE::Analyze_singlets(std::vector<QMFragment<BSE_Population>> fragments,
   const Eigen::VectorXd& energies = bse.eigenvalues();
 
   double hrt2ev = tools::conv::hrt2ev;
+  std::string sym_group;
+  const std::vector<std::string> sym =
+      ExcitonSymmetryLabels(orb, type, sym_group);
+  XTP_LOG(Log::error, log_) << "  Symmetry labels: " << sym_group
+                            << " (axes of the input frame)" << flush;
   XTP_LOG(Log::error, log_) << StateEnergiesHeader(type) << flush;
   for (Index i = 0; i < opt_.nmax; ++i) {
     Eigen::VectorXd weights = bse.eigenvectors().col(i).cwiseAbs2();
@@ -645,12 +652,13 @@ void BSE::Analyze_singlets(std::vector<QMFragment<BSE_Population>> fragments,
     XTP_LOG(Log::error, log_)
         << boost::format(
                "  %1$2s = %2$4d Omega = %3$+1.12f eV  lamdba = %4$+3.2f nm "
-               "<FT> = %5$+1.4f %8$s = %6$+1.4f <K_d> = %7$+1.4f") %
+               "<FT> = %5$+1.4f %8$s = %6$+1.4f <K_d> = %7$+1.4f  sym = %9$s") %
                StateShortLabel(type) % (i + 1) % (hrt2ev * energies(i)) %
                (1240.0 / (hrt2ev * energies(i))) %
                (hrt2ev * act.qp_contrib(i)) %
                (hrt2ev * act.exchange_contrib(i)) %
-               (hrt2ev * act.direct_contrib(i)) % kx_label
+               (hrt2ev * act.direct_contrib(i)) % kx_label %
+               (i < Index(sym.size()) ? sym[i] : std::string("?"))
         << flush;
 
     const Eigen::Vector3d& trdip = orb.TransitionDipoles()[i];
@@ -662,6 +670,11 @@ void BSE::Analyze_singlets(std::vector<QMFragment<BSE_Population>> fragments,
         << flush;
 
     PrintWeights(weights);
+    XTP_LOG(Log::error, log_)
+        << "           NTO weights: "
+        << NTOSummary({ChannelNTOWeights(bse.eigenvectors().col(i), bse_vtotal_,
+                                         bse_ctotal_)})
+        << flush;
     if (fragments.size() > 0) {
       printFragInfo(fragments, i);
     }
@@ -685,6 +698,11 @@ void BSE::Analyze_triplets(std::vector<QMFragment<BSE_Population>> fragments,
   const tools::EigenSystem& bse = GetBSEEigenSystem(type, orb);
   const Eigen::VectorXd& energies = bse.eigenvalues();
 
+  std::string sym_group;
+  const std::vector<std::string> sym =
+      ExcitonSymmetryLabels(orb, type, sym_group);
+  XTP_LOG(Log::error, log_) << "  Symmetry labels: " << sym_group
+                            << " (axes of the input frame)" << flush;
   XTP_LOG(Log::error, log_) << StateEnergiesHeader(type) << flush;
   for (Index i = 0; i < opt_.nmax; ++i) {
     Eigen::VectorXd weights = bse.eigenvectors().col(i).cwiseAbs2();
@@ -695,15 +713,21 @@ void BSE::Analyze_triplets(std::vector<QMFragment<BSE_Population>> fragments,
     XTP_LOG(Log::error, log_)
         << boost::format(
                "  %1$2s = %2$4d Omega = %3$+1.12f eV  lamdba = %4$+3.2f nm "
-               "<FT> = %5$+1.4f <K_d> = %6$+1.4f") %
+               "<FT> = %5$+1.4f <K_d> = %6$+1.4f  sym = %7$s") %
                StateShortLabel(type) % (i + 1) %
                (tools::conv::hrt2ev * energies(i)) %
                (1240.0 / (tools::conv::hrt2ev * energies(i))) %
                (tools::conv::hrt2ev * act.qp_contrib(i)) %
-               (tools::conv::hrt2ev * act.direct_contrib(i))
+               (tools::conv::hrt2ev * act.direct_contrib(i)) %
+               (i < Index(sym.size()) ? sym[i] : std::string("?"))
         << flush;
 
     PrintWeights(weights);
+    XTP_LOG(Log::error, log_)
+        << "           NTO weights: "
+        << NTOSummary({ChannelNTOWeights(bse.eigenvectors().col(i), bse_vtotal_,
+                                         bse_ctotal_)})
+        << flush;
     if (fragments.size() > 0) {
       printFragInfo(fragments, i);
     }

@@ -87,6 +87,8 @@ Bibliography
 
 .. [Marie:2023] Marie and Loos, J. Chem. Theory Comput. 19, 3943 (2023)
 
+.. [Martin:2003] Martin, J. Chem. Phys. 118, 4775 (2003)
+
 .. [May:2011] May and Kühn, Charge and Energy Transfer Dynamics in Molecular Systems, 3rd ed., Wiley-VCH (2011)
 
 .. [Morita:1997] Morita and Kato, J. Am. Chem. Soc. 119, 4021 (1997)

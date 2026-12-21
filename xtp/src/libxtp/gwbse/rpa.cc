@@ -20,11 +20,13 @@
 // Local VOTCA includes
 #include "votca/xtp/rpa.h"
 #include "votca/xtp/aomatrix.h"
+#include "votca/xtp/projected_rpa.h"
 #include "votca/xtp/screening_kernels.h"
 #include "votca/xtp/threecenter.h"
 #include "votca/xtp/vc2index.h"
 #include <algorithm>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -203,6 +205,45 @@ RPA::rpa_eigensolution RPA::Diagonalize_H2p() const {
         Omega_sqrt_inv(s) * AmB_sqrt.cwiseProduct(es.vectors.col(s));
   }
 
+  return sol;
+}
+
+RPA::rpa_eigensolution RPA::Diagonalize_H2p_Projected(
+    const Eigen::VectorXd& frequencies, double tol) const {
+  if (Mmn_.HasAdditionalResponse()) {
+    throw std::runtime_error(
+        "RPA: the projected RPA needs eps(i nu) at arbitrary frequencies; an "
+        "additional response (inactive_screening with the plasmon-pole "
+        "model) is only available at the plasmon-pole fitting points.");
+  }
+  const Index lumo = homo_ + 1;
+  const Index n_occ = lumo - rpamin_;
+  const Index n_unocc = rpamax_ - lumo + 1;
+  const Index skip = std::min(Mmn_.ExcludedHoles(), n_occ);
+  const Index rpasize = (n_occ - skip) * n_unocc;
+  const Index npoles = Mmn_.AdditionalPoleCount();
+  const Index ntrans = rpasize + npoles;
+  const Index naux = Mmn_.auxsize();
+
+  // transition energies Delta (= A-B) and integrals M, rows as in
+  // Calculate_H2p_AmB: the (v, c) transitions, then the additional poles
+  const Eigen::VectorXd delta = Calculate_H2p_AmB();
+  Eigen::MatrixXd M(ntrans, naux);
+  vc2index vc = vc2index(skip, 0, n_unocc);
+#pragma omp parallel for schedule(dynamic)
+  for (Index v = skip; v < n_occ; v++) {
+    M.middleRows(vc.I(v, 0), n_unocc) = Mmn_[v].middleRows(n_occ, n_unocc);
+  }
+  if (npoles > 0) {
+    M.bottomRows(npoles) = Mmn_.AdditionalPoleVectors().transpose();
+  }
+  ProjectedRPASolution proj = SolveProjectedRPA(
+      delta, M, 4.0, [this](double nu) { return calculate_epsilon_i(nu); },
+      frequencies, tol, log_, "RKS");
+  RPA::rpa_eigensolution sol;
+  sol.omega = std::move(proj.omega);
+  sol.XpY = std::move(proj.XpY);
+  sol.ERPA_correlation = std::numeric_limits<double>::quiet_NaN();
   return sol;
 }
 

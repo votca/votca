@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<options>
+  <sigmamodels help="Diagonal correlation self-energy of a finished RKS G0W0/evGW run (orb + gw.sigma_dump) in several models of W: exact, diag (W diagonal in the plasmon-pole frame), ppm, gaussK (K poles per frame mode, Gauss rule of the spectral measure), fitK (K poles per frame mode interpolating eps^-1_ii on the imaginary axis)">
+    <job_name help="Input file name without extension, also used for intermediate files" default="system"/>
+    <orbfile help="orb file of the run (default: job_name.orb)" default="OPTIONAL"/>
+    <sigma_dump help="gw.sigma_dump file of the run" default="sigma_dump.h5"/>
+    <auxbasisset help="auxiliary basis (default: the one stored in the orb file)" default="OPTIONAL"/>
+    <output help="HDF5 output (default: job_name_sigmamodels.h5)" default="OPTIONAL"/>
+    <models help="comma-separated list: exact, diag, ppm, gaussK, fitK (K = number of poles per mode, e.g. gauss2, fit3); BASE+off adds the off-diagonal W_c in the frame, interpolated at the fitK frequencies with 2K shared poles (fitK+off, or diag+offK)" default="exact,diag,ppm,fit2,fit3,diag+off3,fit2+off,fit3+off"/>
+    <occ_levels help="occupied levels from the HOMO down (-1: all in the QP window)" default="5" choices="int"/>
+    <virt_levels help="virtual levels from the LUMO up (-1: all in the QP window)" default="5" choices="int"/>
+    <virt_emax help="in addition: no virtual level more than this far above the DFT LUMO (eV); 0: off" default="0" choices="float+"/>
+    <qp_window help="QP root search: +- this around the reference QP energy (Hartree)" default="0.5" choices="float+"/>
+    <qp_step help="grid step of the root search (Hartree)" default="0.001" choices="float+"/>
+    <write_modes help="write the RPA modes in the frame, c_is = phi_i^T Z_s (aux x modes), to /frame/modes_in_frame (float32), with g_energies and n_occ_rpa, and the frame integrals of the evaluated levels Mt_n = M_n phi to /level_integrals/level_N (float32), so that any frame model can be evaluated offline: W_c,ij(i nu) = -sum_s 4 c_is c_js Omega_s/(nu^2+Omega_s^2), Sigma_nn(w) = 1/2 sum_m,p (Mt_n,m A_p Mt_n,m^T) f(w - e_m -+ Omega_p)" default="false" choices="bool"/>
+    <curves help="evaluate Sigma_c on the grid of the dump's sigma_c_curves" default="true" choices="bool"/>
+    <fit_nu help="fitK: middle imaginary fit frequency (Hartree); fit1 uses it alone, as the PPM" default="0.5" choices="float+"/>
+    <fit_ratio help="fitK: ratio of neighbouring fit frequencies nu_l = fit_nu * fit_ratio^(l-K), l = 1..2K-1" default="2.0" choices="float+"/>
+  </sigmamodels>
+</options>

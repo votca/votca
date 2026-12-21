@@ -47,6 +47,7 @@ class Mol2Orb final : public QMTool {
   std::string orbfile_;
   std::string basisset_name_;
   std::string aux_basisset_name_;
+  std::string convention_;
   Logger log_;
 };
 

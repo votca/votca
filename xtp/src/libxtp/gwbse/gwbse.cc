@@ -42,6 +42,7 @@
 #include "votca/xtp/gwbse.h"
 #include "votca/xtp/logger.h"
 #include "votca/xtp/memorybudget.h"
+#include "votca/xtp/mosymmetry.h"
 #include "votca/xtp/orbitals.h"
 #include "votca/xtp/ppm.h"
 #include "votca/xtp/rpa_uks.h"
@@ -548,10 +549,38 @@ void GWBSE::Initialize(tools::Property& options) {
       << " Sigma integration: " << gwopt_.sigma_integration << flush;
   gwopt_.eta = options.get("gw.eta").as<double>();
   XTP_LOG(Log::error, *pLog_) << " eta: " << gwopt_.eta << flush;
-  if (gwopt_.sigma_integration == "exact") {
+  if (gwopt_.sigma_integration == "exact" ||
+      gwopt_.sigma_integration == "prpa") {
     XTP_LOG(Log::error, *pLog_)
         << " RPA Hamiltonian size: " << (homo + 1 - rpamin) * (rpamax - homo)
         << flush;
+  }
+  if (gwopt_.sigma_integration == "prpa") {
+    gwopt_.prpa_poles = options.get("gw.prpa.poles").as<Index>();
+    gwopt_.prpa_nu = options.get("gw.prpa.fit_nu").as<double>();
+    gwopt_.prpa_ratio = options.get("gw.prpa.fit_ratio").as<double>();
+    gwopt_.prpa_tol = options.get("gw.prpa.tol").as<double>();
+    XTP_LOG(Log::error, *pLog_)
+        << " Projected RPA: " << 2 * gwopt_.prpa_poles
+        << " imaginary frequencies (0 and " << gwopt_.prpa_nu << " x "
+        << gwopt_.prpa_ratio << "^(l-" << gwopt_.prpa_poles
+        << ") Ha), truncation " << gwopt_.prpa_tol << flush;
+  }
+  if (gwopt_.sigma_integration == "ppmk") {
+    if (orbitals_.hasUnrestrictedOrbitals()) {
+      throw std::runtime_error(
+          "GWBSE: sigma_integrator ppmk is implemented for RKS only");
+    }
+    gwopt_.ppmk_poles = options.get("gw.ppmk.poles").as<Index>();
+    gwopt_.ppmk_nu = options.get("gw.ppmk.fit_nu").as<double>();
+    gwopt_.ppmk_ratio = options.get("gw.ppmk.fit_ratio").as<double>();
+    gwopt_.ppmk_offdiagonal = options.get("gw.ppmk.coupling").as<bool>();
+    XTP_LOG(Log::error, *pLog_)
+        << " Multi-pole PPM: " << gwopt_.ppmk_poles << " poles per mode at "
+        << 2 * gwopt_.ppmk_poles << " imaginary frequencies (0 and "
+        << gwopt_.ppmk_nu << " x " << gwopt_.ppmk_ratio << "^(l-"
+        << gwopt_.ppmk_poles << ") Ha), mode coupling "
+        << (gwopt_.ppmk_offdiagonal ? "on" : "off") << flush;
   }
   if (gwopt_.sigma_integration == "cda") {
     gwopt_.order = options.get("gw.quadrature_order").as<Index>();
@@ -782,12 +811,14 @@ void GWBSE::Initialize(tools::Property& options) {
 
   if (options.exists("gw.sigma_dump")) {
     if (gwopt_.sigma_integration != "ppm" &&
-        gwopt_.sigma_integration != "exact") {
+        gwopt_.sigma_integration != "exact" &&
+        gwopt_.sigma_integration != "prpa") {
       throw std::runtime_error(
-          "gw.sigma_dump needs sigma_integrator ppm or exact");
+          "gw.sigma_dump needs sigma_integrator ppm, exact or prpa");
     }
-    if (gwopt_.do_qsgw) {
-      throw std::runtime_error("gw.sigma_dump is not implemented for QSGW");
+    if (gwopt_.do_qsgw && is_uks) {
+      throw std::runtime_error(
+          "gw.sigma_dump is not implemented for QSGW with open shells");
     }
     do_sigma_dump_ = true;
     sigma_dump_opt_.filename =
@@ -824,6 +855,19 @@ void GWBSE::addoutput(tools::Property& summary) {
         (boost::format("%1$+1.6f ") % (orbitals_.getDFTTotalEnergy() * hrt2ev))
             .str());
 
+    // symmetry labels of the DFT orbitals (abelian subgroup, input axes)
+    std::string sym_group;
+    const std::vector<std::string> sym_a =
+        MOSymmetryLabels(orbitals_, false, sym_group);
+    const std::vector<std::string> sym_b =
+        orbitals_.hasUnrestrictedOrbitals()
+            ? MOSymmetryLabels(orbitals_, true, sym_group)
+            : std::vector<std::string>();
+    gwbse_summary.setAttribute("point_group", sym_group);
+    auto sym_of = [](const std::vector<std::string>& v, Index i) {
+      return i < Index(v.size()) ? v[i] : std::string("?");
+    };
+
     if (orbitals_.hasUnrestrictedOrbitals()) {
       gwbse_summary.add("dft_alpha", "");
       gwbse_summary.add("dft_beta", "");
@@ -838,6 +882,7 @@ void GWBSE::addoutput(tools::Property& summary) {
       for (Index state = 0; state < gwopt_.qpmax + 1 - gwopt_.qpmin; state++) {
         tools::Property& level_alpha = alpha_summary.add("level", "");
         level_alpha.setAttribute("number", state + gwopt_.qpmin);
+        level_alpha.setAttribute("sym", sym_of(sym_a, state + gwopt_.qpmin));
         level_alpha.add(
             "dft_energy",
             (boost::format("%1$+1.6f ") %
@@ -855,6 +900,7 @@ void GWBSE::addoutput(tools::Property& summary) {
 
         tools::Property& level_beta = beta_summary.add("level", "");
         level_beta.setAttribute("number", state + gwopt_.qpmin);
+        level_beta.setAttribute("sym", sym_of(sym_b, state + gwopt_.qpmin));
         level_beta.add(
             "dft_energy",
             (boost::format("%1$+1.6f ") %
@@ -878,6 +924,7 @@ void GWBSE::addoutput(tools::Property& summary) {
       for (Index state = 0; state < gwopt_.qpmax + 1 - gwopt_.qpmin; state++) {
         tools::Property& level_summary = dft_summary.add("level", "");
         level_summary.setAttribute("number", state + gwopt_.qpmin);
+        level_summary.setAttribute("sym", sym_of(sym_a, state + gwopt_.qpmin));
         level_summary.add(
             "dft_energy",
             (boost::format("%1$+1.6f ") %
@@ -896,9 +943,15 @@ void GWBSE::addoutput(tools::Property& summary) {
   }
   if (do_bse_singlets_) {
     tools::Property& singlet_summary = gwbse_summary.add("singlets", "");
+    std::string sym_group;
+    const std::vector<std::string> sym = ExcitonSymmetryLabels(
+        orbitals_, QMStateType(QMStateType::Singlet), sym_group);
+    singlet_summary.setAttribute("point_group", sym_group);
     for (Index state = 0; state < bseopt_.nmax; ++state) {
       tools::Property& level_summary = singlet_summary.add("level", "");
       level_summary.setAttribute("number", state + 1);
+      level_summary.setAttribute(
+          "sym", state < Index(sym.size()) ? sym[state] : std::string("?"));
       level_summary.add(
           "omega", (boost::format("%1$+1.6f ") %
                     (orbitals_.BSESinglets().eigenvalues()(state) * hrt2ev))
@@ -921,9 +974,15 @@ void GWBSE::addoutput(tools::Property& summary) {
   }
   if (do_bse_triplets_) {
     tools::Property& triplet_summary = gwbse_summary.add("triplets", "");
+    std::string sym_group;
+    const std::vector<std::string> sym = ExcitonSymmetryLabels(
+        orbitals_, QMStateType(QMStateType::Triplet), sym_group);
+    triplet_summary.setAttribute("point_group", sym_group);
     for (Index state = 0; state < bseopt_.nmax; ++state) {
       tools::Property& level_summary = triplet_summary.add("level", "");
       level_summary.setAttribute("number", state + 1);
+      level_summary.setAttribute(
+          "sym", state < Index(sym.size()) ? sym[state] : std::string("?"));
       level_summary.add(
           "omega", (boost::format("%1$+1.6f ") %
                     (orbitals_.BSETriplets().eigenvalues()(state) * hrt2ev))
@@ -958,6 +1017,10 @@ void GWBSE::addoutput(tools::Property& summary) {
     }
     // spin contamination of the excitons
     const Eigen::VectorXd s2 = orbitals_.ExcitonUKSSpinSquared();
+    std::string sym_group;
+    const std::vector<std::string> sym = ExcitonSymmetryLabels(
+        orbitals_, QMStateType(QMStateType::ExcitonUKS), sym_group);
+    exciton_uks_summary.setAttribute("point_group", sym_group);
     exciton_uks_summary.setAttribute(
         "reference_S2",
         (boost::format("%1$.6f") % orbitals_.GroundStateSpinSquared()).str());
@@ -973,6 +1036,8 @@ void GWBSE::addoutput(tools::Property& summary) {
                          (orbitals_.BSEUKS().eigenvalues()(state) * hrt2ev))
                             .str());
       level_summary.add("S2", (boost::format("%1$.6f") % s2(state)).str());
+      level_summary.add(
+          "sym", state < Index(sym.size()) ? sym[state] : std::string("?"));
       const Index ndip =
           static_cast<Index>(orbitals_.TransitionDipoles().size());
       const Index nosc = static_cast<Index>(oscs.size());
@@ -1440,6 +1505,10 @@ bool GWBSE::Evaluate() {
       gwopt_uks.shift = gwopt_.shift;
       gwopt_uks.ScaHFX = gwopt_.ScaHFX;
       gwopt_uks.sigma_integration = gwopt_.sigma_integration;
+      gwopt_uks.prpa_poles = gwopt_.prpa_poles;
+      gwopt_uks.prpa_nu = gwopt_.prpa_nu;
+      gwopt_uks.prpa_ratio = gwopt_.prpa_ratio;
+      gwopt_uks.prpa_tol = gwopt_.prpa_tol;
       gwopt_uks.reset_3c = gwopt_.reset_3c;
       gwopt_uks.qp_solver = gwopt_.qp_solver;
       gwopt_uks.qp_solver_alpha = gwopt_.qp_solver_alpha;
@@ -1628,6 +1697,12 @@ bool GWBSE::Evaluate() {
         gw.PrintQSGW_Energies(seed_label, gw.getQSGWSeedEnergies(),
                               qsgw_energies);
         gw.PrintQSGW_Composition();
+
+        // in the QSGW orbitals, before the integrals are refilled below
+        if (do_sigma_dump_) {
+          gw.DumpSigma(sigma_dump_opt_, "QSGW",
+                       votca::tools::ToolsVersionStr());
+        }
 
         // The QSGW orbitals and energies: QPdiag holds U (DFT MOs -> QSGW
         // orbitals, columns) and the energies, so that BSE-only runs from the
