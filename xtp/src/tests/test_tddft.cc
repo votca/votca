@@ -175,7 +175,12 @@ Orbitals RunTDDFT(Index charge, Index spin, bool tda) {
   BOOST_CHECK(r.singlets.eigenvalues().isApprox(a.singlets.eigenvalues()));
   BOOST_CHECK(r.triplets.eigenvalues().isApprox(a.triplets.eigenvalues()));
   BOOST_CHECK(r.uks.eigenvalues().isApprox(a.uks.eigenvalues()));
-  BOOST_CHECK(r.uks.eigenvectors().isApprox(a.uks.eigenvectors()));
+  // (an empty matrix reads back as 0 x 1, compare only stored vectors)
+  if (a.uks.eigenvectors().size() > 0) {
+    BOOST_CHECK(r.uks.eigenvectors().isApprox(a.uks.eigenvectors()));
+  } else {
+    BOOST_CHECK_EQUAL(r.uks.eigenvectors().size(), 0);
+  }
   BOOST_CHECK_EQUAL(r.transition_dipoles.size(), a.transition_dipoles.size());
   BOOST_CHECK_EQUAL(r.functional, a.functional);
   BOOST_CHECK_EQUAL(r.tda, a.tda);
