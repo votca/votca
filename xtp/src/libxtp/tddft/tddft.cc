@@ -45,6 +45,7 @@
 #include "votca/xtp/bse.h"
 #include "votca/xtp/bse_uks.h"
 #include "votca/xtp/citations.h"
+#include "votca/xtp/gwbse.h"
 #include "votca/xtp/mosymmetry.h"
 #include "votca/xtp/qmstate.h"
 #include "votca/xtp/tddft.h"
@@ -69,6 +70,7 @@ void TDDFT::Initialize(tools::Property& options) {
         "tddft.spin must be singlets, triplets or both, not '" + spin + "'");
   }
   vmin_ = get(".vmin", Index(0));
+  ignore_corelevels_ = get(".ignore_corelevels", false);
   cmax_ = get(".cmax", Index(-1));
   print_weight_ = get(".print_weight", 0.1);
   davidson_correction_ = get(".davidson.correction", std::string("DPR"));
@@ -123,7 +125,11 @@ bool TDDFT::Evaluate() {
   const Index cmax = (cmax_ < 0) ? nmo - 1 : cmax_;
   const Index homo_a = orbitals_.getHomoAlpha();
   const Index homo_b = uks ? orbitals_.getHomoBeta() : homo_a;
-  if (vmin_ < 0 || vmin_ > std::min(homo_a, homo_b) ||
+  // frozen core: the core levels (as GW-BSE's ignore_corelevels counts them)
+  // leave the excitation space and the three-center integrals
+  const Index ncore = ignore_corelevels_ ? GWBSE::CountCoreLevels(orbitals_) : 0;
+  const Index vmin = std::max(vmin_, ncore);
+  if (vmin < 0 || vmin > std::min(homo_a, homo_b) ||
       cmax <= std::max(homo_a, homo_b) || cmax >= nmo) {
     throw std::runtime_error("tddft: vmin/cmax outside the orbitals");
   }
@@ -134,8 +140,13 @@ bool TDDFT::Evaluate() {
                            << functional << ", exact exchange a_x = " << ax
                            << ", " << (tda_ ? "TDA" : "full response") << ", "
                            << (uks ? "unrestricted" : "restricted")
-                           << ") on DFT orbitals " << vmin_ << " to " << cmax
+                           << ") on DFT orbitals " << vmin << " to " << cmax
                            << std::flush;
+  if (ignore_corelevels_) {
+    XTP_LOG(Log::error, log)
+        << TimeStamp() << " Ignoring " << ncore
+        << " core levels (frozen core in the excitation space)" << std::flush;
+  }
   XTP_LOG(Log::error, log)
       << TimeStamp() << " Auxiliary basis " << auxbasis_name_
       << ", xc kernel on grid " << grid_
@@ -152,21 +163,23 @@ bool TDDFT::Evaluate() {
   Orbitals work = orbitals_;
   work.setQSGW(false);
   work.SetupAuxBasis(auxbasis_name_);
-  work.setBSEindices(vmin_, cmax);
+  work.setBSEindices(vmin, cmax);
   work.setTDAApprox(tda_);
   const AOBasis& dftbasis = work.getDftBasis();
   const AOBasis& auxbasis = work.getAuxBasis();
 
+  // the three-center integrals, energies and "QP"/"RPA" windows of the BSE
+  // machinery span vmin..cmax only (no RPA, no GW)
   auto window = [&](const Eigen::VectorXd& e) {
-    return Eigen::VectorXd(e.head(cmax + 1));
+    return Eigen::VectorXd(e.segment(vmin, cmax - vmin + 1));
   };
   auto fill_options = [&](auto& o) {
     o.useTDA = tda_;
-    o.rpamin = 0;
+    o.rpamin = vmin;
     o.rpamax = cmax;
-    o.qpmin = 0;
+    o.qpmin = vmin;
     o.qpmax = cmax;
-    o.vmin = vmin_;
+    o.vmin = vmin;
     o.cmax = cmax;
     o.nmax = nroots_;
     o.davidson_correction = davidson_correction_;
@@ -185,10 +198,10 @@ bool TDDFT::Evaluate() {
   const TDDFTKernel kernel(
       work.QMAtoms(), dftbasis, functional, grid_, work.MOs().eigenvectors(),
       uks ? work.MOs_beta().eigenvectors() : work.MOs().eigenvectors(), homo_a,
-      homo_b, vmin_, cmax);
+      homo_b, vmin, cmax);
 
   Orbitals::TDDFTData data;
-  data.vmin = vmin_;
+  data.vmin = vmin;
   data.cmax = cmax;
   data.tda = tda_;
   data.functional = functional;
@@ -226,8 +239,8 @@ bool TDDFT::Evaluate() {
 
   if (uks) {
     TCMatrix_gwbse_spin Mmn;
-    Mmn.alpha.Initialize(auxbasis.AOBasisSize(), 0, cmax, 0, cmax);
-    Mmn.beta.Initialize(auxbasis.AOBasisSize(), 0, cmax, 0, cmax);
+    Mmn.alpha.Initialize(auxbasis.AOBasisSize(), vmin, cmax, vmin, cmax);
+    Mmn.beta.Initialize(auxbasis.AOBasisSize(), vmin, cmax, vmin, cmax);
     XTP_LOG(Log::error, log)
         << TimeStamp() << " TDDFT: alpha and beta Mmn (RI)" << std::flush;
     Mmn.alpha.Fill(auxbasis, dftbasis, work.MOs().eigenvectors());
@@ -254,7 +267,7 @@ bool TDDFT::Evaluate() {
             true);
   } else {
     TCMatrix_gwbse Mmn;
-    Mmn.Initialize(auxbasis.AOBasisSize(), 0, cmax, 0, cmax);
+    Mmn.Initialize(auxbasis.AOBasisSize(), vmin, cmax, vmin, cmax);
     XTP_LOG(Log::error, log) << TimeStamp() << " TDDFT: Mmn (RI)" << std::flush;
     Mmn.Fill(auxbasis, dftbasis, work.MOs().eigenvectors());
     const Index naux = Mmn.auxsize();

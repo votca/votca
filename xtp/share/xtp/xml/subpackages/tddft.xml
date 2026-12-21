@@ -3,6 +3,7 @@
   <tda help="Tamm-Dancoff approximation instead of full linear response" default="false" choices="bool"/>
   <spin help="Closed shells: singlets, triplets or both (ignored for unrestricted references)" default="singlets" choices="singlets,triplets,both"/>
   <vmin help="Lowest occupied orbital (0-based) in the excitation space" default="0" choices="int+"/>
+  <ignore_corelevels help="Frozen core: leave the core levels (counted as for gwbse.ignore_corelevels, from corelevels.xml; none with ECPs) out of the excitation space and the three-center integrals, which saves memory; vmin is raised to the number of core levels" default="false" choices="bool"/>
   <cmax help="Highest virtual orbital (0-based) in the excitation space; -1: all" default="-1" choices="int"/>
   <auxbasisset help="Auxiliary basis for the RI integrals; empty: that of the DFT run (or aux-basisset)" default=""/>
   <integration_grid help="Grid for the xc kernel; empty: that of the DFT run (or medium)" default=""/>

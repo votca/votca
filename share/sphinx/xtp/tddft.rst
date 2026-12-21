@@ -104,6 +104,12 @@ run.
    * - ``vmin``, ``cmax``
      - ``0``, ``-1``
      - Excitation window (0-based MO indices; ``-1``: all virtuals).
+   * - ``ignore_corelevels``
+     - ``false``
+     - Frozen core: the core levels (counted as for
+       ``gwbse.ignore_corelevels``) leave the excitation space, and
+       ``vmin`` is raised to their number. Shifts valence excitations by
+       about a meV.
    * - ``auxbasisset``
      - (DFT run)
      - Auxiliary basis of the RI integrals.
@@ -124,6 +130,12 @@ basis and grid. The GW-BSE data are not changed. The summary XML gets a
 ``tddft_triplets`` or ``tddft_uks``, each with its energy, oscillator
 strength and, if available, :math:`\langle S^2 \rangle` and the symmetry
 label.
+
+The memory is dominated by the RI three-center integrals of the window
+``vmin`` to ``cmax``, :math:`n^2 N_\mathrm{aux}` doubles with
+:math:`n = \mathtt{cmax} - \mathtt{vmin} + 1`, twice for unrestricted
+references (about 5 GB for the anthracene cation in def2-TZVP, 18 GB for
+the pentacene cation). ``ignore_corelevels`` reduces it.
 
 Most of the cost is the evaluation of :math:`f_\mathrm{xc}` on the grid.
 For the naphthalene cation (def2-TZVP, UKS PBE0, 30 roots) a full solve

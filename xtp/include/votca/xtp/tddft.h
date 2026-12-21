@@ -55,7 +55,7 @@ class TDDFT {
   void setLogger(Logger* log) { pLog_ = log; }
   void Initialize(tools::Property& options);
   bool Evaluate();
-  /// summary of the excitations (<TDDFT> with tddft_singlets,
+  /// summary of the excitations (a TDDFT element with tddft_singlets,
   /// tddft_triplets or tddft_uks levels, as the BSE levels)
   void addoutput(tools::Property& summary) const;
 
@@ -82,6 +82,7 @@ class TDDFT {
   bool singlets_ = true;
   bool triplets_ = false;
   Index vmin_ = 0;
+  bool ignore_corelevels_ = false;
   Index cmax_ = -1;
   std::string auxbasis_name_;
   std::string grid_;

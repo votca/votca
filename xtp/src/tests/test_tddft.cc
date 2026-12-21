@@ -89,15 +89,18 @@ votca::tools::Property DFTOptions(
   return prop.get("dftpackage");
 }
 
-// TDDFT options: nroots, TDA, singlets and triplets
+// TDDFT options: nroots, TDA, singlets and triplets, optionally frozen core
 votca::tools::Property TDDFTOptions(Index nroots, bool tda,
-                                    const std::string& tolerance = "strict") {
+                                    const std::string& tolerance = "strict",
+                                    bool frozen_core = false) {
   const std::string tfile = "tddft_test_options.xml";
   {
     std::ofstream xml(tfile);
     xml << "<tddft>\n<nroots>" << nroots << "</nroots>\n"
         << "<tda>" << (tda ? "true" : "false") << "</tda>\n"
         << "<spin>both</spin>\n"
+        << "<ignore_corelevels>" << (frozen_core ? "true" : "false")
+        << "</ignore_corelevels>\n"
         << "<davidson><tolerance>" << tolerance << "</tolerance></davidson>\n"
         << "</tddft>\n";
   }
@@ -187,13 +190,14 @@ Orbitals RunTDDFT(Index charge, Index spin, bool tda) {
   return orb;
 }
 
-void Compare(const Eigen::VectorXd& omega, const Eigen::VectorXd& ref_ev) {
+void Compare(const Eigen::VectorXd& omega, const Eigen::VectorXd& ref_ev,
+             double tol = 2e-3) {
   BOOST_REQUIRE(omega.size() >= ref_ev.size());
   for (Index i = 0; i < ref_ev.size(); ++i) {
     const double ev = omega(i) * votca::tools::conv::hrt2ev;
     BOOST_TEST_MESSAGE("root " << i << ": " << ev << " eV, PySCF "
                                << ref_ev(i));
-    BOOST_CHECK_SMALL(ev - ref_ev(i), 2e-3);
+    BOOST_CHECK_SMALL(ev - ref_ev(i), tol);
   }
 }
 }  // namespace
@@ -234,11 +238,46 @@ BOOST_AUTO_TEST_CASE(unrestricted_cation) {
   libint2::finalize();
 }
 
+// ignore_corelevels: the O 1s leaves the excitation space (vmin 1); the
+// valence excitations move by up to 2 meV against the all-electron
+// references (3-21G)
+BOOST_AUTO_TEST_CASE(frozen_core) {
+  libint2::initialize();
+  Logger log;
+  for (Index charge : {Index(0), Index(1)}) {
+    DFTEngine dft;
+    dft.setLogger(&log);
+    votca::tools::Property opt = DFTOptions(charge, charge + 1);
+    dft.Initialize(opt);
+    Orbitals orb;
+    orb.QMAtoms().LoadFromFile(std::string(XTP_TEST_DATA_FOLDER) +
+                               "/chargeresponse/water.xyz");
+    orb.setChargeAndSpin(charge, charge + 1);
+    BOOST_REQUIRE(dft.Evaluate(orb));
+    TDDFT tddft(orb);
+    tddft.setLogger(&log);
+    votca::tools::Property topt = TDDFTOptions(4, false, "strict", true);
+    tddft.Initialize(topt);
+    BOOST_REQUIRE(tddft.Evaluate());
+    BOOST_CHECK_EQUAL(orb.TDDFT().vmin, 1);
+    Eigen::VectorXd ref(4);
+    if (charge == 0) {
+      ref << 8.33022, 10.47373, 10.59478, 13.10194;
+      Compare(orb.TDDFT().singlets.eigenvalues(), ref, 4e-3);
+    } else {
+      ref << 2.16889, 6.93645, 13.02761, 14.46315;
+      Compare(orb.TDDFT().uks.eigenvalues(), ref, 4e-3);
+    }
+  }
+  libint2::finalize();
+}
+
 namespace {
 // SCF of water (charge, spin) in a field and TDDFT on it
 Orbitals FieldTDDFT(DFTEngine& dft, Logger& log, Index charge, Index spin,
                     const std::string& functional,
-                    const Eigen::Vector3d& field, bool tda) {
+                    const Eigen::Vector3d& field, bool tda,
+                    bool frozen_core = false) {
   dft.setLogger(&log);
   votca::tools::Property opt = DFTOptions(charge, spin, functional, field);
   dft.Initialize(opt);
@@ -249,7 +288,7 @@ Orbitals FieldTDDFT(DFTEngine& dft, Logger& log, Index charge, Index spin,
   BOOST_REQUIRE(dft.Evaluate(orb));
   TDDFT tddft(orb);
   tddft.setLogger(&log);
-  votca::tools::Property topt = TDDFTOptions(3, tda, "lapack");
+  votca::tools::Property topt = TDDFTOptions(3, tda, "lapack", frozen_core);
   tddft.Initialize(topt);
   BOOST_REQUIRE(tddft.Evaluate());
   return orb;
@@ -268,11 +307,12 @@ double StateEnergy(const Orbitals& orb, const QMState& state) {
 // H0 -= F . r, dOmega/dF_z = -Tr(z P), against finite fields along the
 // dipole axis z (the other components vanish by symmetry)
 void CheckRelaxedTDDFT(Index charge, Index spin, const std::string& functional,
-                       const std::string& statename, bool tda) {
+                       const std::string& statename, bool tda,
+                       bool frozen_core = false) {
   Logger log;
   DFTEngine dft;
   const Orbitals orb = FieldTDDFT(dft, log, charge, spin, functional,
-                                  Eigen::Vector3d::Zero(), tda);
+                                  Eigen::Vector3d::Zero(), tda, frozen_core);
   QMState state;
   state.FromString(statename);
   const Eigen::MatrixXd P =
@@ -292,9 +332,9 @@ void CheckRelaxedTDDFT(Index charge, Index spin, const std::string& functional,
     field(k) = f;
     DFTEngine dp, dm;
     const Orbitals op =
-        FieldTDDFT(dp, log, charge, spin, functional, field, tda);
+        FieldTDDFT(dp, log, charge, spin, functional, field, tda, frozen_core);
     const Orbitals om =
-        FieldTDDFT(dm, log, charge, spin, functional, -field, tda);
+        FieldTDDFT(dm, log, charge, spin, functional, -field, tda, frozen_core);
     const double fd =
         (StateEnergy(op, state) - StateEnergy(om, state)) / (2.0 * f);
     const double analytic = -(dipole.Matrix()[k].cwiseProduct(P)).sum();
@@ -318,6 +358,7 @@ BOOST_AUTO_TEST_CASE(relaxed_density_closed_shell) {
     CheckRelaxedTDDFT(0, 1, pbe0, "t1", tda);
   }
   CheckRelaxedTDDFT(0, 1, "XC_GGA_X_PBE XC_GGA_C_PBE", "s1", false);
+  CheckRelaxedTDDFT(0, 1, pbe0, "s1", false, true);  // frozen core
   libint2::finalize();
 }
 
@@ -327,6 +368,7 @@ BOOST_AUTO_TEST_CASE(relaxed_density_uks) {
   CheckRelaxedTDDFT(1, 2, pbe0, "xu1", false);
   CheckRelaxedTDDFT(1, 2, pbe0, "xu2", true);
   CheckRelaxedTDDFT(1, 2, "XC_GGA_X_PBE XC_GGA_C_PBE", "xu2", false);
+  CheckRelaxedTDDFT(1, 2, pbe0, "xu1", true, true);  // frozen core
   libint2::finalize();
 }
 

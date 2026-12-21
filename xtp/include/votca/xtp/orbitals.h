@@ -845,7 +845,7 @@ class Orbitals {
   }
 
   /// Return the number of electrons assigned to the active region.
-  Index getNumOfActiveElectrons() { return active_electrons_; }
+  Index getNumOfActiveElectrons() const { return active_electrons_; }
   /// Store the number of electrons assigned to the active region.
   void setNumofActiveElectrons(const Index active_electrons) {
     active_electrons_ = active_electrons;
