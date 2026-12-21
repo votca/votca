@@ -70,7 +70,8 @@ votca::tools::Property DFTOptions(
         << "<auxbasisset>" << XTP_TEST_DATA_FOLDER
         << "/diabatization/aux-def2-svp.xml</auxbasisset>\n"
         << "<initial_guess>independent</initial_guess>\n"
-        << "<xtpdft>\n<screening_eps>1e-12</screening_eps>\n"
+        << "<xtpdft>\n<stability>none</stability>\n"
+        << "<screening_eps>1e-12</screening_eps>\n"
         << "<fock_matrix_reset>5</fock_matrix_reset>\n<convergence>\n"
         << "<energy>1e-13</energy>\n<method>DIIS</method>\n"
         << "<DIIS_start>0.002</DIIS_start>\n<ADIIS_start>0.8</ADIIS_start>\n"
@@ -275,9 +276,8 @@ BOOST_AUTO_TEST_CASE(frozen_core) {
 namespace {
 // SCF of water (charge, spin) in a field and TDDFT on it
 Orbitals FieldTDDFT(DFTEngine& dft, Logger& log, Index charge, Index spin,
-                    const std::string& functional,
-                    const Eigen::Vector3d& field, bool tda,
-                    bool frozen_core = false) {
+                    const std::string& functional, const Eigen::Vector3d& field,
+                    bool tda, bool frozen_core = false) {
   dft.setLogger(&log);
   votca::tools::Property opt = DFTOptions(charge, spin, functional, field);
   dft.Initialize(opt);
@@ -315,8 +315,8 @@ void CheckRelaxedTDDFT(Index charge, Index spin, const std::string& functional,
                                   Eigen::Vector3d::Zero(), tda, frozen_core);
   QMState state;
   state.FromString(statename);
-  const Eigen::MatrixXd P =
-      dft.RelaxedDensityMatrixTDDFT(orb, state) - orb.DensityMatrixGroundState();
+  const Eigen::MatrixXd P = dft.RelaxedDensityMatrixTDDFT(orb, state) -
+                            orb.DensityMatrixGroundState();
 
   AOBasis basis = orb.getDftBasis();
   AODipole dipole;
@@ -339,13 +339,22 @@ void CheckRelaxedTDDFT(Index charge, Index spin, const std::string& functional,
         (StateEnergy(op, state) - StateEnergy(om, state)) / (2.0 * f);
     const double analytic = -(dipole.Matrix()[k].cwiseProduct(P)).sum();
     BOOST_TEST_MESSAGE(functional << " " << statename
-                                  << (tda ? " TDA" : " full") << " field "
-                                  << k << ": analytic " << analytic
+                                  << (tda ? " TDA" : " full") << " field " << k
+                                  << ": analytic " << analytic
                                   << ", finite field " << fd);
     BOOST_CHECK_SMALL(analytic - fd, 5e-5);
   }
 }
 }  // namespace
+
+// Debug builds (about 50 times slower) check one case per path: PBE0 S1
+// full response (closed shell) and the UKS cation in the TDA with frozen
+// core
+#ifdef NDEBUG
+const bool kAllCases = true;
+#else
+const bool kAllCases = false;
+#endif
 
 // without the xc-kernel terms of the gradient (orbital part and the
 // third derivative through the ground-state density) the deviations are
@@ -353,22 +362,26 @@ void CheckRelaxedTDDFT(Index charge, Index spin, const std::string& functional,
 BOOST_AUTO_TEST_CASE(relaxed_density_closed_shell) {
   libint2::initialize();
   const std::string pbe0 = "XC_HYB_GGA_XC_PBEH";
-  for (bool tda : {false, true}) {
-    CheckRelaxedTDDFT(0, 1, pbe0, "s1", tda);
-    CheckRelaxedTDDFT(0, 1, pbe0, "t1", tda);
+  CheckRelaxedTDDFT(0, 1, pbe0, "s1", false);
+  if (kAllCases) {
+    CheckRelaxedTDDFT(0, 1, pbe0, "t1", true);
+    CheckRelaxedTDDFT(0, 1, pbe0, "s1", true);
+    CheckRelaxedTDDFT(0, 1, pbe0, "t1", false);
+    CheckRelaxedTDDFT(0, 1, "XC_GGA_X_PBE XC_GGA_C_PBE", "s1", false);
+    CheckRelaxedTDDFT(0, 1, pbe0, "s1", false, true);  // frozen core
   }
-  CheckRelaxedTDDFT(0, 1, "XC_GGA_X_PBE XC_GGA_C_PBE", "s1", false);
-  CheckRelaxedTDDFT(0, 1, pbe0, "s1", false, true);  // frozen core
   libint2::finalize();
 }
 
 BOOST_AUTO_TEST_CASE(relaxed_density_uks) {
   libint2::initialize();
   const std::string pbe0 = "XC_HYB_GGA_XC_PBEH";
-  CheckRelaxedTDDFT(1, 2, pbe0, "xu1", false);
-  CheckRelaxedTDDFT(1, 2, pbe0, "xu2", true);
-  CheckRelaxedTDDFT(1, 2, "XC_GGA_X_PBE XC_GGA_C_PBE", "xu2", false);
   CheckRelaxedTDDFT(1, 2, pbe0, "xu1", true, true);  // frozen core
+  if (kAllCases) {
+    CheckRelaxedTDDFT(1, 2, pbe0, "xu1", false);
+    CheckRelaxedTDDFT(1, 2, pbe0, "xu2", true);
+    CheckRelaxedTDDFT(1, 2, "XC_GGA_X_PBE XC_GGA_C_PBE", "xu2", false);
+  }
   libint2::finalize();
 }
 

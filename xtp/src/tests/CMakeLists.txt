@@ -56,6 +56,7 @@ list(APPEND test_cases test_dftengine_forces)
 list(APPEND test_cases test_dftgradient)
 # slow: 19 SCF + BSE runs per case
 list(APPEND test_cases test_bsegradient)
+list(APPEND test_cases test_bsegradient_uks)
 list(APPEND test_cases test_diabatization)
 list(APPEND test_cases test_diis)
 list(APPEND test_cases test_dipoledipoleinteraction)
@@ -207,10 +208,16 @@ set_tests_properties(unit_test_podcoupling PROPERTIES TIMEOUT ${VOTCA_LONG_TEST_
 # the longer limit is headroom for loaded runners.
 set_tests_properties(unit_test_chargeresponsefit PROPERTIES TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
 
-# unit_test_bsegradient compares analytic BSE gradients with finite
-# differences (three SCF + BSE runs per case). Debug builds run a reduced
-# set of cases (kAllCases in the test); the margin is for slow CI runners.
-set_tests_properties(unit_test_bsegradient PROPERTIES TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
+# unit_test_bsegradient(_uks) compare analytic BSE gradients with finite
+# differences (three SCF + BSE runs per case), closed shell and UKS in two
+# executables so that each stays within the limit in Debug builds. Debug
+# builds run a reduced set of cases (kAllCases in bsegradient_test_common.h);
+# the margin is for slow CI runners.
+set_tests_properties(unit_test_bsegradient unit_test_bsegradient_uks PROPERTIES TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
+
+# unit_test_tddft checks relaxed TDDFT densities against finite fields
+# (five SCF + TDDFT runs per case; Debug builds run two cases)
+set_tests_properties(unit_test_tddft PROPERTIES TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
 
 # External-bond/H-saturation fields written by QMAtom::WriteToCpt and
 # Atom::WriteToCpt that older reference .orb/.hdf5 files lack. --ignore-field
@@ -1193,6 +1200,8 @@ set(XTP_HEAVY_TESTS
   unit_test_diabatization
   unit_test_vxc_potential
   unit_test_bsegradient
+  unit_test_bsegradient_uks
+  unit_test_tddft
   integration_Run_xtp_parallel_qmmm_screened
   integration_Compare_xtp_parallel_qmmm_screened_output
   integration_Run_xtp_parallel_qmmm_screened_xu
