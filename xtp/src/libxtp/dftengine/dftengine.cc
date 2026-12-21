@@ -3634,7 +3634,9 @@ Eigen::MatrixXd DFTEngine::SitesGradient(
         }
         ga += gk;
 #pragma omp critical(external_sites_gradient)
-        { site_gradient.row(k) -= gk.transpose(); }
+        {
+          site_gradient.row(k) -= gk.transpose();
+        }
       }
       grad.row(a) += ga.transpose();
     }

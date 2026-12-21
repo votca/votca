@@ -17,9 +17,6 @@
 #include "xtp_libint2.h"
 #define BOOST_TEST_MAIN
 
-#define BOOST_TEST_MODULE sigma_test
-#define BOOST_TEST_MAIN
-
 #define BOOST_TEST_MODULE sigma_prpa_test
 
 // Standard includes

@@ -415,7 +415,10 @@ void Molden::parseMoldenFile(const std::string& filename,
       const std::size_t pos = line.find("sign convention:");
       if (pos != std::string::npos) {
         std::string name = line.substr(pos + 16);
-        name = name.substr(0, name.find(")"));
+        const std::size_t paren = name.find(')');
+        if (paren != std::string::npos) {
+          name.resize(paren);
+        }
         boost::trim(name);
         file_convention = ConventionFromString(name);
         has_file_convention = true;

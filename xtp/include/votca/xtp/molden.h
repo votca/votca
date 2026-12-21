@@ -39,7 +39,7 @@ enum class MoldenConvention { standard, orca };
 
 class Molden {
  public:
-  Molden(Logger& log) : log_(log){};
+  Molden(Logger& log) : log_(log) {};
 
   ~Molden() = default;
 
