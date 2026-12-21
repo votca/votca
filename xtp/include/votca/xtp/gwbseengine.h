@@ -68,6 +68,7 @@ class GWBSEEngine {
   bool do_dft_run_ = false;
   bool do_dft_parse_ = false;
   bool do_gwbse_ = false;
+  bool do_tddft_ = false;
   bool do_localize_ = false;
   bool do_dft_in_dft_ = false;
 
@@ -82,6 +83,7 @@ class GWBSEEngine {
 
   // Options for GWBSE module
   tools::Property gwbse_options_;
+  tools::Property tddft_options_;
   tools::Property localize_options_;
   tools::Property dft_in_dft_options_;
   tools::Property summary_;

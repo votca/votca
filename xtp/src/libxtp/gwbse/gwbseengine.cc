@@ -30,6 +30,7 @@
 #include "votca/xtp/logger.h"
 #include "votca/xtp/pmlocalization.h"
 #include "votca/xtp/qmpackage.h"
+#include "votca/xtp/tddft.h"
 
 using boost::format;
 using std::flush;
@@ -56,6 +57,7 @@ void GWBSEEngine::Initialize(tools::Property& options,
   do_dft_run_ = std::find(tasks.begin(), tasks.end(), "dft") != tasks.end();
   do_dft_parse_ = std::find(tasks.begin(), tasks.end(), "parse") != tasks.end();
   do_gwbse_ = std::find(tasks.begin(), tasks.end(), "gwbse") != tasks.end();
+  do_tddft_ = std::find(tasks.begin(), tasks.end(), "tddft") != tasks.end();
   do_localize_ =
       std::find(tasks.begin(), tasks.end(), "localize") != tasks.end();
   do_dft_in_dft_ =
@@ -64,6 +66,9 @@ void GWBSEEngine::Initialize(tools::Property& options,
   // XML option file for GWBSE
   if (do_gwbse_) {
     gwbse_options_ = options.get(".gwbse");
+  }
+  if (do_tddft_) {
+    tddft_options_ = options.get(".tddft");
   }
   if (do_localize_) {
     localize_options_ = options.get(".localize");
@@ -158,7 +163,7 @@ void GWBSEEngine::ExcitationEnergies(Orbitals& orbitals) {
     pml.computePML(orbitals);
   }
 
-  if (!do_dft_parse_ && (do_dft_in_dft_ || do_gwbse_)) {
+  if (!do_dft_parse_ && (do_dft_in_dft_ || do_gwbse_ || do_tddft_)) {
     if (!do_localize_) {
       XTP_LOG(Log::error, *logger)
           << "Loading serialized data from " << archive_file_ << flush;
@@ -197,6 +202,17 @@ void GWBSEEngine::ExcitationEnergies(Orbitals& orbitals) {
   // if no parsing of DFT data is requested, reload serialized orbitals object
 
   tools::Property& output_summary = summary_.add("output", "");
+
+  if (do_tddft_) {
+    if (do_dft_in_dft_ || orbitals.getEmbeddedMOs().eigenvectors().size() > 0) {
+      throw std::runtime_error("tddft: not for embedded (DFT-in-DFT) runs");
+    }
+    TDDFT tddft(orbitals);
+    tddft.setLogger(logger);
+    tddft.Initialize(tddft_options_);
+    tddft.Evaluate();
+    tddft.addoutput(output_summary);
+  }
 
   if (do_gwbse_) {
     const InactiveScreeningInput::Mode inactive_mode =

@@ -1468,6 +1468,19 @@ void Orbitals::WriteToCpt(CheckpointWriter& w) const {
   if (hasPolarizability()) {
     w(polarizability_, "polarizability");
   }
+  if (hasTDDFT()) {
+    CheckpointWriter t = w.openChild("TDDFT");
+    t(tddft_.singlets, "singlets");
+    t(tddft_.triplets, "triplets");
+    t(tddft_.uks, "uks");
+    t(tddft_.transition_dipoles, "transition_dipoles");
+    t(tddft_.vmin, "vmin");
+    t(tddft_.cmax, "cmax");
+    t(tddft_.tda, "tda");
+    t(tddft_.functional, "functional");
+    t(tddft_.auxbasis, "auxbasis");
+    t(tddft_.grid, "grid");
+  }
   w(qm_package_, "qm_package");
 
   w(rpamin_, "rpamin");
@@ -1576,6 +1589,23 @@ void Orbitals::ReadFromCpt(CheckpointReader& r) {
   r(qm_package_, "qm_package");
   // optional: only written if computed; older files have none
   r_optional(polarizability_, "polarizability");
+  // optional: TDDFT excitations (task tddft), in their own group
+  tddft_ = TDDFTData();
+  try {
+    CheckpointReader t = r.openChild("TDDFT");
+    t(tddft_.singlets, "singlets");
+    t(tddft_.triplets, "triplets");
+    t(tddft_.uks, "uks");
+    t(tddft_.transition_dipoles, "transition_dipoles");
+    t(tddft_.vmin, "vmin");
+    t(tddft_.cmax, "cmax");
+    t(tddft_.tda, "tda");
+    t(tddft_.functional, "functional");
+    t(tddft_.auxbasis, "auxbasis");
+    t(tddft_.grid, "grid");
+  } catch (std::runtime_error&) {
+    tddft_ = TDDFTData();  // no TDDFT group
+  }
   // optional: only written if computed
   r_optional(excited_forces_, "excited_state_forces");
   r_optional(excited_forces_state_, "excited_state_forces_state");

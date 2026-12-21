@@ -29,6 +29,7 @@
 #include "orbitals.h"
 #include "qmstate.h"
 #include "screening_kernels.h"
+#include "tddft_kernel.h"
 #include "threecenter.h"
 
 namespace votca {
@@ -97,6 +98,13 @@ class BSE {
    */
   void setReactionField(const Eigen::MatrixXd& R, bool include_kreac);
 
+  /// Linear-response TDDFT instead of the BSE: with the Kohn-Sham energies
+  /// as Hqp and the unscreened interaction scaled by a_x as the screening,
+  /// the BSE operators hold the Coulomb and exact-exchange parts of the
+  /// TDDFT matrices; the kernel adds f_xc to A and B. Not owned; null (the
+  /// default) is the BSE.
+  void setTDDFTKernel(const TDDFTKernel* kernel) { xc_kernel_ = kernel; }
+
   // <K_reac> of each singlet in es to first order, 2 (X+Y)^T K_reac (X+Y):
   // its linear-response environment shift, whether or not K_reac is in the
   // kernel. Needs a reaction field.
@@ -130,6 +138,7 @@ class BSE {
   static double StateMatrixMemory() { return state_matrix_bytes_; }
 
  private:
+  const TDDFTKernel* xc_kernel_ = nullptr;
   options opt_;
 
   struct Interaction {
