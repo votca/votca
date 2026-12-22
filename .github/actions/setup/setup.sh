@@ -28,6 +28,12 @@ cmake_args+=( -DINJECT_MARCH_NATIVE=OFF )
 if [[ ${INPUT_CMAKE_BUILD_TYPE} ]]; then
   cmake_args+=( -DCMAKE_BUILD_TYPE=${INPUT_CMAKE_BUILD_TYPE} )
 fi
+if [[ ${INPUT_CMAKE_BUILD_TYPE} = Debug ]]; then
+  # Light optimisation: at -O0 Eigen is not inlined and the xtp tests take
+  # more than ten times as long (timeouts, 6 h job limit). Assertions and
+  # debug information stay. The inner quotes are for the shell that runs cmake.
+  cmake_args+=( '-DCMAKE_CXX_FLAGS_DEBUG="-g -Og"' )
+fi
 if [[ ${INPUT_TOOLCHAIN} = "gnu" ]]; then
   cmake_args+=( -DCMAKE_CXX_COMPILER=g++ -GNinja )
 elif [[ ${INPUT_TOOLCHAIN} = "clang" ]]; then
