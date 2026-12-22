@@ -586,7 +586,10 @@ if(RUN_XTP_INTEGRATIONTESTS)
   add_test(NAME integration_Setup_xtp_parallel_qmmm_ewald_jobs COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/qmmm_ewald.jobs ${RUNPATH}/qmmm_ewald.jobs)
   set_tests_properties(integration_Setup_xtp_parallel_qmmm_ewald_jobs PROPERTIES FIXTURES_SETUP qmmm_ewald_jobs)
   add_test(NAME integration_Run_xtp_run_ewaldbackground COMMAND xtp_run -e ewaldbackground -o ewaldbackground.xml -f state.hdf5 -t 0 WORKING_DIRECTORY ${RUNPATH})
-  set_tests_properties(integration_Run_xtp_run_ewaldbackground PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_SETUP qmmm_ewald_background TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
+  # Single-threaded in a Debug build (CI) this takes ~1.5 h (permanent field
+  # ~15 min, 16 PCG iterations of ~4 min), hence three times the long timeout.
+  math(EXPR VOTCA_EWALD_BACKGROUND_TIMEOUT "3 * ${VOTCA_LONG_TEST_TIMEOUT}")
+  set_tests_properties(integration_Run_xtp_run_ewaldbackground PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_SETUP qmmm_ewald_background TIMEOUT ${VOTCA_EWALD_BACKGROUND_TIMEOUT})
   add_test(NAME integration_Run_xtp_parallel_qmmm_ewald COMMAND xtp_parallel -e qmmm -o qmmm_ewald.xml -f state.hdf5 -x 1 -t 1 -j run WORKING_DIRECTORY ${RUNPATH})
   set_tests_properties(integration_Run_xtp_parallel_qmmm_ewald PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_REQUIRED "qmmm_ewald_jobs;qmmm_ewald_background" TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
   if(HAS_XML_COMPARE)
