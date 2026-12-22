@@ -129,7 +129,7 @@ jobs:
         # Tests labelled "heavy" in CMake (xtp/src/tests/CMakeLists.txt). Release
         # builds run them one after another with all cores (threaded code paths).
         # Debug and coverage builds run them like the light ones,
-        # single-threaded and side by side: at -O0 most of the time is serial,
+        # single-threaded and side by side: most of the time is serial there,
         # so one test gains little from more threads, and one after another the
         # Debug jobs (heavy tests about 5 h) hit the 6 h job limit, as the
         # coverage job did before (there all threads also update the same
