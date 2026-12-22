@@ -13,7 +13,8 @@ not start calculations.
   $ xtp_gui --text molecule.orb               # tables in the terminal
 
 It is installed with ``pyxtp`` (see :doc:`pyxtp`) and needs some more Python
-modules, except with ``--text``::
+modules, except with ``--text``. CMake reports whether they are there but does
+not install them::
 
   $ python -m pip install PySide6-Essentials pyvista pyvistaqt matplotlib scipy
 

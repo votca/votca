@@ -86,6 +86,15 @@ if(BUILD_TESTING AND PYpytest_FOUND)
   endforeach()
   add_test(NAME integration_test_xtp_binds_results COMMAND ${Python_EXECUTABLE} -m pytest ${RUNPATH}/test_results.py ${RUNPATH}/test_inputs.py -v WORKING_DIRECTORY ${RUNPATH}  )
   set_property(TEST integration_test_xtp_binds_results PROPERTY ENVIRONMENT "PYTHONPATH=${XTP_PYPATH}:$ENV{PYTHONPATH};VOTCASHARE=${CMAKE_CURRENT_SOURCE_DIR}/../../share")
+  # the script xtp_gui without its window: tables of an orb file (first
+  # QSGW-BSE and TDDFT state with energy, f, <S^2> and symmetry), and an
+  # error for a file that is none
+  set(XTP_GUI_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/xtp_gui)
+  add_test(NAME integration_Run_xtp_gui_text COMMAND ${Python_EXECUTABLE} ${XTP_GUI_SCRIPT} --text water_cation.orb WORKING_DIRECTORY ${RUNPATH})
+  set_tests_properties(integration_Run_xtp_gui_text PROPERTIES PASS_REGULAR_EXPRESSION "QSGW-BSE.* 2[.]2697 +0[.]0013 +0[.]765 +A1 .*TDDFT.* 2[.]4175 +0[.]0015 +0[.]754 +A1 ")
+  add_test(NAME integration_Run_xtp_gui_text_no_orb COMMAND ${Python_EXECUTABLE} ${XTP_GUI_SCRIPT} --text water_cation_summary.xml WORKING_DIRECTORY ${RUNPATH})
+  set_tests_properties(integration_Run_xtp_gui_text_no_orb PROPERTIES PASS_REGULAR_EXPRESSION "water_cation_summary.xml: .*file signature not found")
+  set_tests_properties(integration_Run_xtp_gui_text integration_Run_xtp_gui_text_no_orb PROPERTIES ENVIRONMENT "PYTHONPATH=${XTP_PYPATH}:$ENV{PYTHONPATH}")
   execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink  ${CMAKE_CURRENT_SOURCE_DIR}/test/test_xtp_calc.py ${RUNPATH}/test_xtp_calc.py)
   add_test(NAME integration_test_xtp_binds_calc COMMAND ${Python_EXECUTABLE} -m pytest ${RUNPATH}/test_xtp_calc.py -v WORKING_DIRECTORY ${RUNPATH}  )
   set_property(TEST integration_test_xtp_binds_calc PROPERTY ENVIRONMENT "PYTHONPATH=${XTP_PYPATH}:$ENV{PYTHONPATH};VOTCASHARE=${CMAKE_CURRENT_SOURCE_DIR}/../../share")

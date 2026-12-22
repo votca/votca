@@ -29,6 +29,25 @@ find_package(pybind11 QUIET)
 if(pybind11_FOUND AND Python_Development_FOUND AND PYase_FOUND AND PYxmltodict_FOUND
    AND PYh5py_FOUND AND PYlxml_FOUND AND PYrdkit_FOUND)
   list(APPEND XTP_SCRIPTS xtp_excited_dipoles xtp_vibronic xtp_qmmm_optimize xtp_gui)
+  # Only the window of xtp_gui needs these modules (not xtp_gui --text), so
+  # the script is installed in any case. find_spec: they are looked up, not
+  # imported (Qt and VTK are slow to load and may want a display).
+  set(XTP_GUI_MISSING)
+  foreach(_pkg PySide6 pyvista pyvistaqt matplotlib scipy)
+    execute_process(COMMAND ${Python_EXECUTABLE} -c "import sys, importlib.util; sys.exit(importlib.util.find_spec('${_pkg}') is None)"
+      RESULT_VARIABLE _missing OUTPUT_QUIET ERROR_QUIET)
+    if(NOT _missing EQUAL 0)
+      list(APPEND XTP_GUI_MISSING ${_pkg})
+    endif()
+  endforeach()
+  if(XTP_GUI_MISSING)
+    string(REPLACE ";" " " XTP_GUI_MISSING "${XTP_GUI_MISSING}")
+    string(REPLACE "PySide6" "PySide6-Essentials" _pip_names "${XTP_GUI_MISSING}")
+    message(STATUS "The window of xtp_gui needs more python modules (xtp_gui --text works without): ${XTP_GUI_MISSING}. "
+                   "Install them with: pip install ${_pip_names}")
+  else()
+    message(STATUS "Found the python modules for the window of xtp_gui")
+  endif()
 else()
   message(STATUS "Skipping xtp_excited_dipoles, xtp_vibronic, xtp_qmmm_optimize and xtp_gui (needs pyxtp: pybind11, the Python "
                  "development files and the python modules ase, xmltodict, h5py, lxml, rdkit)")
