@@ -1186,8 +1186,9 @@ endif()
 # Debug build, plus the short tests that read their output (DEPENDS only
 # orders tests, so those must run in the same ctest call). CI runs all other
 # tests in parallel with one OpenMP thread each (ctest -LE heavy), then the
-# heavy ones one after another with all cores (ctest -L heavy), so the threaded
-# code is also tested in Debug. Locally nothing changes unless -L/-LE is used.
+# heavy ones (ctest -L heavy): in Release one after another with all cores, so
+# the threaded code is tested; in Debug and coverage builds side by side with
+# one thread each (6 h job limit). Locally nothing changes unless -L/-LE is used.
 set(XTP_HEAVY_TESTS
   unit_test_podcoupling
   unit_test_dftengine_private
