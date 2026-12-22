@@ -11,6 +11,10 @@ authors = [
 
 dependencies = ["ase", "xmltodict", "h5py", "lxml", "rdkit"]
 
+[project.optional-dependencies]
+# the window of xtp_gui
+gui = ["PySide6-Essentials", "pyvista", "pyvistaqt", "matplotlib", "scipy"]
+
 [tool.pytest.ini_options]
 addopts = [
     "--import-mode=importlib",

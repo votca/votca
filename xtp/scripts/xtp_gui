@@ -1,0 +1,88 @@
+#! /usr/bin/env python3
+#
+# Copyright 2009-2026 The VOTCA Development Team (http://www.votca.org)
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+import argparse
+import sys
+
+VERSION = '@PROJECT_VERSION@ #VOTCA_GIT_ID#'
+# the interpreter VOTCA installed pyxtp for (set at configure time)
+PYXTP_PYTHON = '@Python_EXECUTABLE@'
+PROGTITLE = 'THE VOTCA::XTP window'
+PROGDESCR = ('Window to write dftgwbse input files and to look at the results '
+             'in orb files: levels, excitations, spectra, orbitals and '
+             'densities in 3D, comparison of several calculations. '
+             'Needs pyxtp and, except for --text, the python modules PySide6, '
+             'pyvista, pyvistaqt and matplotlib.')
+VOTCAHEADER = f"""
+==================================================
+========   VOTCA (http://www.votca.org)   ========
+==================================================
+
+{PROGTITLE}
+
+please read and cite: @PROJECT_CITATION@
+and submit bugs to @PROJECT_CONTACT@
+xtp_gui, version {VERSION}
+
+"""
+
+
+def build_parser():
+    p = argparse.ArgumentParser(
+        description=PROGDESCR,
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    p.add_argument('files', nargs='*',
+                   help='orb files to look at; a structure (xyz, pdb, ...) or '
+                        'an options file (xml) opens the input form')
+    p.add_argument('--text', action='store_true', default=False,
+                   help='print the results of the orb files instead of '
+                        'opening the window (e.g. on a remote computer)')
+    return p
+
+
+def main():
+    args = build_parser().parse_args()
+    print(VOTCAHEADER)
+    try:
+        import pyxtp  # noqa: F401
+    except ImportError as err:
+        sys.exit(f"xtp_gui needs pyxtp, which could not be imported with "
+                 f"{sys.executable}: {err}\n"
+                 f"VOTCA installs pyxtp for {PYXTP_PYTHON} (into its user "
+                 "site-packages, or CMAKE_INSTALL_PYTHON_LIBDIR if set). Run "
+                 "the script with that interpreter, or add the install "
+                 "directory to PYTHONPATH.")
+    if args.text:
+        from pyxtp.results import OrbFile, describe
+        for name in args.files:
+            try:
+                print(describe(OrbFile(name)) + "\n")
+            except (OSError, ValueError) as err:
+                sys.exit(f"{name}: {err}")
+        return
+    try:
+        from pyxtp.gui.app import main as window
+    except ImportError as err:
+        sys.exit(f"The window needs more python modules: {err}\n"
+                 f"  {sys.executable} -m pip install PySide6-Essentials "
+                 "pyvista pyvistaqt matplotlib scipy\n"
+                 "Without them xtp_gui --text prints the results.")
+    sys.exit(window(args.files))
+
+
+if __name__ == "__main__":
+    main()
