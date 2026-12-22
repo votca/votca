@@ -26,6 +26,7 @@
 #include "qmfragment.h"
 #include "screening_kernels.h"
 #include "symmetric_tiles.h"
+#include "tddft_kernel.h"
 #include "threecenter.h"
 
 namespace votca {
@@ -76,6 +77,13 @@ class BSE_UKS {
    * eps. Call before MatchDressingToRoute / ScreenedInteraction.
    */
   void setReactionField(const Eigen::MatrixXd& R, bool include_kreac);
+
+  /// Linear-response TDDFT instead of the BSE: with the Kohn-Sham energies
+  /// as Hqp and the unscreened interaction scaled by a_x as the screening,
+  /// the BSE operators hold the Coulomb and exact-exchange parts of the
+  /// TDDFT matrices; the kernel adds f_xc to A and B. Not owned; null (the
+  /// default) is the BSE.
+  void setTDDFTKernel(const TDDFTKernel* kernel) { xc_kernel_ = kernel; }
   /// Dress or undress both spin integrals as the route needs (GW leaves
   /// them dressed); a no-op without an environment.
   void MatchDressingToRoute();
@@ -98,6 +106,7 @@ class BSE_UKS {
   void Perturbative_DynamicalScreening(Orbitals& orb);
 
  private:
+  const TDDFTKernel* xc_kernel_ = nullptr;
   struct ExpectationValues {
     Eigen::VectorXd direct_term;
     Eigen::VectorXd cross_term;

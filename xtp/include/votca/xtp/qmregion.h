@@ -170,6 +170,16 @@ class QMRegion : public Region {
   double DeltaDmax_ = 1e-3;
 
   bool do_gwbse_ = false;
+  // excitations tddft: the excited states of the loop come from TDDFT (task
+  // tddft) instead of GW-BSE; state tracking, energies and densities use the
+  // BSE view of the TDDFT states (Orbitals::TDDFTView)
+  bool do_tddft_ = false;
+  tools::Property tddftoptions_;
+  Orbitals tddft_view_;
+  // the orbitals that hold the excited states the loop tracks
+  const Orbitals& ExcitedStateOrbitals() const {
+    return do_tddft_ ? tddft_view_ : orb_;
+  }
 
   // compute_forces: forces (Hartree/Bohr) of the tracked state, written to
   // the job output

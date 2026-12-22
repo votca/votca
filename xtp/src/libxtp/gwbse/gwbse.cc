@@ -55,20 +55,19 @@ using std::flush;
 namespace votca {
 namespace xtp {
 
-Index GWBSE::CountCoreLevels() {
+Index GWBSE::CountCoreLevels(const Orbitals& orb) {
   Index ignored_corelevels = 0;
   // projection-based embedding: the active space holds only the cores of
   // the active atoms, counted when the active region was set up
-  if (orbitals_.getActiveCoreLevels() >= 0 &&
-      2 * orbitals_.getNumberOfAlphaElectrons() ==
-          orbitals_.getNumOfActiveElectrons()) {
-    return orbitals_.getActiveCoreLevels();
+  if (orb.getActiveCoreLevels() >= 0 &&
+      2 * orb.getNumberOfAlphaElectrons() == orb.getNumOfActiveElectrons()) {
+    return orb.getActiveCoreLevels();
   }
-  if (!orbitals_.hasECPName()) {
+  if (!orb.hasECPName()) {
     ECPBasisSet basis;
     basis.Load("corelevels");
     Index coreElectrons = 0;
-    for (const auto& atom : orbitals_.QMAtoms()) {
+    for (const auto& atom : orb.QMAtoms()) {
       coreElectrons += basis.getElement(atom.getElement()).getNcore();
     }
     ignored_corelevels = coreElectrons / 2;
@@ -169,7 +168,7 @@ void GWBSE::Initialize(tools::Property& options) {
 
   if (ignore_corelevels == "RPA" || ignore_corelevels == "GW" ||
       ignore_corelevels == "BSE") {
-    Index ignored_corelevels = CountCoreLevels();
+    Index ignored_corelevels = CountCoreLevels(orbitals_);
     if (ignore_corelevels == "RPA") {
       rpamin = ignored_corelevels;
     }

@@ -6,5 +6,6 @@
     <output help="XML output file, otherwise job_name_excitondipoles.xml" default="OPTIONAL"/>
     <spin help="BSE spin type(s) for closed shells (ignored for UKS excitons)" default="singlet" choices="singlet,triplet,all"/>
     <nstates help="Number of lowest states to include, 0 takes all stored states" default="0" choices="int+"/>
+    <tddft help="Dipoles of the TDDFT excitations of the orb file (task tddft) instead of the BSE ones" default="false" choices="bool"/>
   </excitondipoles>
 </options>

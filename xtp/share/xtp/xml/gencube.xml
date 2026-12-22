@@ -13,5 +13,6 @@
     <mode help="new: generate new cube file, substract: substract to cube files specified below" choices="new,substract" default="new"/>
     <infile1 help="In mode substract mode cube file to substract from" default="OPTIONAL"/>
     <infile2 help="In mode substract mode cube file to substract" default="OPTIONAL"/>
+    <tddft help="Excited states, transition densities and NTOs from the TDDFT excitations of the orb file (task tddft) instead of the BSE ones" default="false" choices="bool"/>
   </gencube>
 </options>

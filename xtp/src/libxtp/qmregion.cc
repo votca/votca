@@ -38,6 +38,7 @@
 #include "votca/xtp/qmregion.h"
 #include "votca/xtp/qmstate.h"
 #include "votca/xtp/staticregion.h"
+#include "votca/xtp/tddft.h"
 #include "votca/xtp/vxc_grid.h"
 #include <votca/tools/constants.h>
 
@@ -64,7 +65,34 @@ void QMRegion::Initialize(const tools::Property& prop) {
     throw std::runtime_error(
         "Charged QM Regions are not implemented currently");
   }*/
-  if (initstate_.Type().isExciton() || initstate_.Type().isGWState()) {
+  const std::string excitations = boost::algorithm::to_lower_copy(
+      prop.ifExistsReturnElseReturnDefault<std::string>("excitations",
+                                                        "gwbse"));
+  if (excitations != "gwbse" && excitations != "tddft") {
+    throw std::runtime_error("excitations: gwbse or tddft, not '" +
+                             excitations + "'");
+  }
+  if (excitations == "tddft" && initstate_.Type().isExciton()) {
+    // TDDFT excitations instead of GW-BSE: same state tracking, energies
+    // and densities, on the BSE view of the TDDFT states
+    do_tddft_ = true;
+    tddftoptions_ =
+        prop.exists("tddft") ? prop.get("tddft") : tools::Property();
+    if (prop.exists("statetracker")) {
+      tools::Property filter = prop.get("statetracker");
+      statetracker_.setLogger(&log_);
+      statetracker_.Initialize(filter);
+      statetracker_.setInitialState(initstate_);
+      statetracker_.PrintInfo();
+    } else {
+      throw std::runtime_error(
+          "No statetracker options for excited states found");
+    }
+  } else if (excitations == "tddft" && initstate_.Type().isGWState()) {
+    throw std::runtime_error("excitations tddft: state " +
+                             initstate_.ToString() +
+                             " is a quasiparticle level, which needs GW");
+  } else if (initstate_.Type().isExciton() || initstate_.Type().isGWState()) {
 
     do_gwbse_ = true;
     gwbseoptions_ = prop.get("gwbse");
@@ -225,8 +253,8 @@ void QMRegion::Initialize(const tools::Property& prop) {
   }
   // relaxed_density: true requires it, auto (the default) uses it where
   // it is available and the unrelaxed density otherwise, false never.
-  if (relaxed_density_mode_ != "false" && do_gwbse_ && !screening_ &&
-      !polarize_ground_) {
+  if (relaxed_density_mode_ != "false" && (do_gwbse_ || do_tddft_) &&
+      !screening_ && !polarize_ground_) {
     const std::string why = RelaxedDensityUnavailable();
     if (why.empty()) {
       relaxed_density_ = true;
@@ -287,6 +315,11 @@ void QMRegion::Initialize(const tools::Property& prop) {
           << std::flush;
     }
   }
+  if (compute_forces_ && do_tddft_) {
+    throw std::runtime_error(
+        "compute_forces: not implemented for TDDFT states (" +
+        initstate_.ToString() + ")");
+  }
   if (compute_forces_ && open_shell_state) {
     throw std::runtime_error(
         "compute_forces: not implemented for states of an open-shell "
@@ -300,9 +333,31 @@ void QMRegion::Initialize(const tools::Property& prop) {
 // (e.g. a non-positive RPA eigenvalue) still throw there.
 std::string QMRegion::RelaxedDensityUnavailable() const {
   const QMStateType type = initstate_.Type();
-  if (type != QMStateType::Singlet && type != QMStateType::Triplet &&
-      type != QMStateType::PQPstate && type != QMStateType::ExcitonUKS &&
-      type != QMStateType::PQPstateAlpha && type != QMStateType::PQPstateBeta) {
+  if (do_tddft_) {
+    // DFTEngine::RelaxedDensityMatrixTDDFT: the TDDFT run must use the
+    // functional, grid and auxiliary basis of the ground state
+    const std::string grid =
+        tddftoptions_.ifExistsReturnElseReturnDefault<std::string>(
+            "integration_grid", "");
+    const std::string aux =
+        tddftoptions_.ifExistsReturnElseReturnDefault<std::string>(
+            "auxbasisset", "");
+    if (!grid.empty() &&
+        grid != dftoptions_.ifExistsReturnElseReturnDefault<std::string>(
+                    "xtpdft.integration_grid", "")) {
+      return "needs the integration grid of the ground state (no "
+             "tddft.integration_grid)";
+    }
+    if (!aux.empty() &&
+        aux != dftoptions_.ifExistsReturnElseReturnDefault<std::string>(
+                   "auxbasisset", "")) {
+      return "needs the auxiliary basis of the ground state (no "
+             "tddft.auxbasisset)";
+    }
+  } else if (type != QMStateType::Singlet && type != QMStateType::Triplet &&
+             type != QMStateType::PQPstate && type != QMStateType::ExcitonUKS &&
+             type != QMStateType::PQPstateAlpha &&
+             type != QMStateType::PQPstateBeta) {
     return "only for BSE excitons (singlets, triplets, UKS excitons) and "
            "perturbative QP levels (pqpN, pqpaN, pqpbN), not " +
            type.ToLongString();
@@ -321,6 +376,9 @@ std::string QMRegion::RelaxedDensityUnavailable() const {
   if (!dftoptions_.ifExistsReturnElseReturnDefault<std::string>("ecp", "")
            .empty()) {
     return "ECPs are not supported";
+  }
+  if (do_tddft_) {
+    return "";
   }
   if (gwbseoptions_.ifExistsReturnElseReturnDefault<bool>("bse.use_Hqp_offdiag",
                                                           false)) {
@@ -903,6 +961,20 @@ void QMRegion::Evaluate(std::vector<std::unique_ptr<Region>>& regions) {
     state = statetracker_.CalcStateAndUpdate(orb_);
     energy += StateEnergy(state);
   }
+  if (do_tddft_) {
+    if (do_dft_in_dft_) {
+      throw std::runtime_error(
+          "excitations tddft: not for DFT-in-DFT embedding");
+    }
+    TDDFT tddft(orb_);
+    tddft.setLogger(&log_);
+    tddft.Initialize(tddftoptions_);
+    tddft.Evaluate();
+    tddft_view_ = orb_.TDDFTView();
+    relaxed_dmat_valid_ = false;
+    state = statetracker_.CalcStateAndUpdate(tddft_view_);
+    energy += tddft_view_.getExcitedStateEnergy(state);
+  }
   // If truncation was enabled then rewrite full basis/aux-basis, MOs in full
   // basis and full QMAtoms
   if (orb_.getCalculationType() == "Truncated") {
@@ -938,17 +1010,20 @@ Eigen::MatrixXd QMRegion::StateDensity(const QMState& state) const {
     return orb_.DensityMatrixGroundState();
   }
   if (!relaxed_density_ || !relaxable) {
-    return orb_.DensityMatrixFull(state);
+    return ExcitedStateOrbitals().DensityMatrixFull(state);
   }
   if (!relaxed_dmat_valid_ || !(relaxed_dmat_state_ == state)) {
     DFTEngine dft;
     dft.setLogger(&log_);
     tools::Property dftoptions = dftoptions_;  // Initialize takes non-const
     dft.Initialize(dftoptions);
-    relaxed_dmat_ = dft.RelaxedDensityMatrix(orb_, state, gwbseoptions_);
+    relaxed_dmat_ = do_tddft_
+                        ? dft.RelaxedDensityMatrixTDDFT(orb_, state)
+                        : dft.RelaxedDensityMatrix(orb_, state, gwbseoptions_);
     relaxed_dmat_state_ = state;
     relaxed_dmat_valid_ = true;
-    const Eigen::MatrixXd unrelaxed = orb_.DensityMatrixFull(state);
+    const Eigen::MatrixXd unrelaxed =
+        ExcitedStateOrbitals().DensityMatrixFull(state);
     AOOverlap overlap;
     overlap.Fill(orb_.getDftBasis());
     AODipole dipole;
@@ -1040,9 +1115,13 @@ double QMRegion::charge() const {
 
 void QMRegion::AppendResult(tools::Property& prop) const {
   prop.add("E_total", std::to_string(E_hist_.back() * tools::conv::hrt2ev));
-  if (do_gwbse_) {
+  if (do_gwbse_ || do_tddft_) {
     prop.add("Initial_State", statetracker_.InitialState().ToString());
-    prop.add("Final_State", statetracker_.CalcState(orb_).ToString());
+    prop.add("Final_State",
+             statetracker_.CalcState(ExcitedStateOrbitals()).ToString());
+    if (do_tddft_) {
+      prop.add("excitations", "TDDFT");
+    }
   }
   if (forces_.rows() > 0) {
     tools::Property& forces = prop.add("forces", "");
@@ -1362,6 +1441,8 @@ void QMRegion::ApplyQMFieldToPolarSegments(
   QMState state = QMState("groundstate");
   if ((do_gwbse_ && !screening_) || initstate_.Type().isKSState()) {
     state = statetracker_.CalcState(orb_);
+  } else if (do_tddft_) {
+    state = statetracker_.CalcState(tddft_view_);
   }
   // the density of the last QM evaluation, mixed with the previous ones
   // (polarization_mixing); the same as StateDensity(state) without mixing
@@ -1441,6 +1522,7 @@ void QMRegion::WriteToCpt(CheckpointWriter& w) const {
   w(identify(), "type");
   w(size_, "size");
   w(do_gwbse_, "GWBSE");
+  w(do_tddft_, "TDDFT");
   w(initstate_.ToString(), "initial_state");
   w(grid_accuracy_for_ext_interaction_, "ext_grid");
   CheckpointWriter v = w.openChild("QMdata");
@@ -1452,7 +1534,7 @@ void QMRegion::WriteToCpt(CheckpointWriter& w) const {
 
   CheckpointWriter v3 = w.openChild("D-hist");
   Dmat_hist_.WriteToCpt(v3);
-  if (do_gwbse_) {
+  if (do_gwbse_ || do_tddft_) {
     CheckpointWriter v4 = w.openChild("statefilter");
     statetracker_.WriteToCpt(v4);
   }
@@ -1462,6 +1544,11 @@ void QMRegion::ReadFromCpt(CheckpointReader& r) {
   r(id_, "id");
   r(size_, "size");
   r(do_gwbse_, "GWBSE");
+  try {
+    r(do_tddft_, "TDDFT");
+  } catch (std::runtime_error&) {
+    do_tddft_ = false;  // older checkpoints
+  }
   std::string state;
   r(state, "initial_state");
   initstate_.FromString(state);
@@ -1475,9 +1562,12 @@ void QMRegion::ReadFromCpt(CheckpointReader& r) {
 
   CheckpointReader rr3 = r.openChild("D-hist");
   Dmat_hist_.ReadFromCpt(rr3);
-  if (do_gwbse_) {
+  if (do_gwbse_ || do_tddft_) {
     CheckpointReader rr4 = r.openChild("statefilter");
     statetracker_.ReadFromCpt(rr4);
+  }
+  if (do_tddft_ && orb_.hasTDDFT()) {
+    tddft_view_ = orb_.TDDFTView();
   }
 }
 

@@ -337,10 +337,20 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
     return H;
   };
 
+  // TDDFT: no RPA screening; the RPA window is the excitation window
+  const bool tddft = in.tddft;
+  if (tddft && (!in.density_only || !in.qp_levels.empty() || in.qp_response ||
+                !screening_env_.empty() || !env_segments_.empty())) {
+    throw std::runtime_error(
+        "BSEExcitationGradient: tddft only for the relaxed density "
+        "(density_only) of an excitation, without QP response or "
+        "environment");
+  }
+  const Index rpamin = tddft ? in.vmin : in.rpamin;
+  const Index rpamax = tddft ? in.cmax : in.rpamax;
   // windows
   if (in.vmin < 0 || in.vmin > homo || in.cmax <= homo || in.cmax >= nmo ||
-      in.rpamin < 0 || in.rpamin > homo || in.rpamax <= homo ||
-      in.rpamax >= nmo) {
+      rpamin < 0 || rpamin > homo || rpamax <= homo || rpamax >= nmo) {
     throw std::runtime_error("BSEExcitationGradient: invalid windows");
   }
   const Index vt = homo - in.vmin + 1;
@@ -350,7 +360,7 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
   if ((has_bse && in.X.size() != vt * ct) ||
       (has_bse && in.Y.size() != 0 && in.Y.size() != vt * ct) ||
       in.energies_bse.size() != in.cmax - in.vmin + 1 ||
-      in.energies_rpa.size() != in.rpamax - in.rpamin + 1) {
+      (!tddft && in.energies_rpa.size() != in.rpamax - in.rpamin + 1)) {
     throw std::runtime_error("BSEExcitationGradient: input sizes");
   }
   if (in.qp_response &&
@@ -365,22 +375,23 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
           "BSEExcitationGradient: QP level outside the window");
     }
   }
-  const Index lo = std::min(in.vmin, in.rpamin);
-  const Index hi = std::max(in.cmax, in.rpamax);
+  const Index lo = std::min(in.vmin, rpamin);
+  const Index hi = std::max(in.cmax, rpamax);
   const Index nw = hi - lo + 1;
   const Eigen::MatrixXd Cw = C.middleCols(lo, nw);
   const Index v0 = in.vmin - lo;   // window offsets
   const Index c0 = homo + 1 - lo;  // first virtual
-  const Index k0 = in.rpamin - lo;
-  const Index nk = homo - in.rpamin + 1;
-  const Index nd = in.rpamax - homo;
+  const Index k0 = rpamin - lo;
+  const Index nk = homo - rpamin + 1;
+  const Index nd = rpamax - homo;
   const double kappa = in.singlet ? 1.0 : 0.0;
 
   // energies used in the Hamiltonian, by window position
   Eigen::VectorXd eA = Eigen::VectorXd::Zero(nw);
   eA.segment(v0, in.cmax - in.vmin + 1) = in.energies_bse;
   Eigen::VectorXd eP = Eigen::VectorXd::Zero(nw);
-  eP.segment(k0, in.rpamax - in.rpamin + 1) = in.energies_rpa;
+  eP.segment(k0, rpamax - rpamin + 1) =
+      tddft ? in.energies_bse : in.energies_rpa;
 
   // ---- B^P_pq over the window, L = V^-1/2
   AOCoulomb aocoulomb;
@@ -509,12 +520,12 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
     }
   }
 
-  // static RPA screening
-  Eigen::MatrixXd Bkd(nk * nd, naux);
+  // static RPA screening (TDDFT: none, M = a_x)
+  Eigen::MatrixXd Bkd(tddft ? 0 : nk * nd, naux);
   Eigen::VectorXd f(nk * nd);
   Eigen::VectorXd fprime(nk * nd);
   const double eta2 = in.eta * in.eta;
-  for (Index d = 0; d < nd; ++d) {
+  for (Index d = 0; d < (tddft ? 0 : nd); ++d) {
     for (Index k = 0; k < nk; ++k) {
       const double Delta = eP(c0 + d) - eP(k0 + k);
       const double den = Delta * Delta + eta2;
@@ -522,16 +533,19 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
       fprime(k + nk * d) = 4.0 * (eta2 - Delta * Delta) / (den * den);
     }
   }
-  for (Index P = 0; P < naux; ++P) {
+  for (Index P = 0; P < (tddft ? 0 : naux); ++P) {
     const auto b = B(P);
     for (Index d = 0; d < nd; ++d) {
       Bkd.col(P).segment(nk * d, nk) = b.block(k0, c0 + d, nk, 1);
     }
   }
-  Eigen::MatrixXd epsilon = Bkd.transpose() * f.asDiagonal() * Bkd;
-  epsilon.diagonal().array() += 1.0;
   Eigen::MatrixXd M;
-  {
+  Eigen::MatrixXd epsilon;  // the QP response (ppm) reuses it
+  if (tddft) {
+    M = ScaHFX_ * Eigen::MatrixXd::Identity(naux, naux);
+  } else {
+    epsilon = Bkd.transpose() * f.asDiagonal() * Bkd;
+    epsilon.diagonal().array() += 1.0;
     SymmetricEigenSystem es = SymmetricEigen(epsilon);
     for (Index i = 0; i < es.values.size(); ++i) {
       es.values(i) = (es.values(i) > 1e-8) ? 1.0 / es.values(i) : 0.0;
@@ -597,7 +611,7 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
     omega_d = -(M.cwiseProduct(GammaW)).sum();
     GammaW = 0.5 * (GammaW + GammaW.transpose()).eval();
     // screening response: dOmega = Tr(Gbar d eps), Gbar = M GammaW M
-    {
+    if (!tddft) {
       const Eigen::MatrixXd Gbar = M * GammaW * M;
       const Eigen::MatrixXd GB = Bkd * Gbar;  // (kd x P)
       for (Index P = 0; P < naux; ++P) {
@@ -618,6 +632,46 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
     }
   }
 
+  // TDDFT: the xc kernel in A and B, Omega_xc = (X+Y)^T F (X+Y) with
+  // F = (vc| f_aa + s f_ab |v'c') at the spin densities D0/2 (s = +1
+  // singlets, -1 triplets), evaluated as <T, G_a> with the transition
+  // density T = sym(C_v (X+Y) C_c^T) and G_s the kernel applied to (T, sT).
+  // Its derivative has an orbital part, 2 <G_a, dT> (Qxc, added to Q), and
+  // a part through D0 in the kernel, 1/4 Tr((K_a + K_b) dD0) with
+  // K_s = d/dt G_s at the spin densities D0/2 + t (T, sT) (third functional
+  // derivative, by central differences), which enters the Z-vector source
+  // like the response of the v_xc expectation values (Kxc, MO).
+  double omega_xc = 0.0;
+  Eigen::MatrixXd Qxc;
+  Eigen::MatrixXd Kxc;
+  if (tddft && has_bse) {
+    const Eigen::MatrixXd Cv = C.middleCols(in.vmin, vt);
+    const Eigen::MatrixXd Cc = C.middleCols(homo + 1, ct);
+    const Eigen::MatrixXd XpYvc = Xvc + Yvc;
+    const Eigen::MatrixXd half = Cv * XpYvc * Cc.transpose();
+    const Eigen::MatrixXd T = 0.5 * (half + half.transpose());
+    const double sgn = in.singlet ? 1.0 : -1.0;
+    const Eigen::MatrixXd Ph = 0.5 * D0;
+    auto kernel_on_T = [&](double t) {
+      const Vxc_Potential<Vxc_Grid>::FXCKernelSpin k =
+          vxc.PrepareFXCSpin(Ph + t * T, Ph + (sgn * t) * T);
+      return vxc.ApplyFXCSpin(k, {{T, Eigen::MatrixXd(sgn * T)}})[0];
+    };
+    const std::array<Eigen::MatrixXd, 2> G = kernel_on_T(0.0);
+    omega_xc = T.cwiseProduct(G[0]).sum();
+    Qxc = Eigen::MatrixXd::Zero(nmo, nmo);
+    const Eigen::MatrixXd CG = C.transpose() * G[0];
+    Qxc.middleCols(in.vmin, vt) = 2.0 * CG * Cc * XpYvc.transpose();
+    Qxc.middleCols(homo + 1, ct) = 2.0 * CG * Cv * XpYvc;
+    const double h = 1e-4;
+    const std::array<Eigen::MatrixXd, 2> Gp = kernel_on_T(h);
+    const std::array<Eigen::MatrixXd, 2> Gm = kernel_on_T(-h);
+    const Eigen::MatrixXd Ksum = (Gp[0] + Gp[1] - Gm[0] - Gm[1]) / (2.0 * h);
+    Kxc = C.transpose() * Ksum * C;
+    Qxc /= norm;
+    Kxc /= norm;
+  }
+
   phase("BSE energy and partial derivatives");
   // normalization of the full BSE (1 for TDA and normalized vectors)
   gmat /= norm;
@@ -627,7 +681,7 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
   w /= norm;
   wA /= norm;
   BSEGradientResult result;
-  result.omega = (omega_qp + omega_x + omega_d) / norm;
+  result.omega = (omega_qp + omega_x + omega_d + omega_xc) / norm;
 
   // u_p: coefficients of sum_p u_p <p|V_xc|p> in the energy (QP response)
   Eigen::VectorXd u = Eigen::VectorXd::Zero(nmo);
@@ -762,6 +816,9 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
           });
       Q.middleCols(lo, nw) = Qw;
     }
+    if (Qxc.size() > 0) {
+      Q += Qxc;  // TDDFT: orbital part of the xc-kernel term
+    }
     gmat.resize(0, 0);
     // v_xc expectation values (QP response): orbital part 2 u_p Vxc_rp
     const bool has_u = u.cwiseAbs().maxCoeff() > 0.0;
@@ -831,6 +888,10 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
                             4.0 * GD.block(nocc, 0, nvirt, nocc);
       if (has_u) {
         Lvo += 4.0 * Gu.block(nocc, 0, nvirt, nocc);
+      }
+      if (Kxc.size() > 0) {
+        // TDDFT: the kernel's dependence on D0, dD0_ai = dD0_ia = 2 U_ai
+        Lvo += Kxc.block(nocc, 0, nvirt, nocc);
       }
       // StaticResponse solves (A + B) U = -C_v^T h C_o
       AOOverlap overlap;
@@ -1983,6 +2044,90 @@ Eigen::MatrixXd DFTEngine::RelaxedDensityMatrix(const Orbitals& orb,
                                  ? result.relaxed_density
                                  : result.qp_relaxed_densities.front();
   return orb.DensityMatrixGroundState() + sign * P;
+}
+
+Eigen::MatrixXd DFTEngine::RelaxedDensityMatrixTDDFT(const Orbitals& orb,
+                                                     const QMState& state) {
+  if (!orb.hasTDDFT()) {
+    throw std::runtime_error("RelaxedDensityMatrixTDDFT: no TDDFT data in orb");
+  }
+  const Orbitals::TDDFTData& td = orb.TDDFT();
+  // (a different auxiliary basis shows up in the rebuilt energy below)
+  if (td.functional != xc_functional_name_ || td.grid != grid_name_) {
+    throw std::runtime_error(
+        "RelaxedDensityMatrixTDDFT: the TDDFT run (functional " +
+        td.functional + ", grid " + td.grid +
+        ") differs from this ground state (functional " + xc_functional_name_ +
+        ", grid " + grid_name_ + ")");
+  }
+  const QMStateType type = state.Type();
+  const bool uks = orb.hasUnrestrictedOrbitals();
+  const tools::EigenSystem* es = nullptr;
+  if (uks && type == QMStateType::ExcitonUKS) {
+    es = &td.uks;
+  } else if (!uks && type == QMStateType::Singlet) {
+    es = &td.singlets;
+  } else if (!uks && type == QMStateType::Triplet) {
+    es = &td.triplets;
+  } else {
+    throw std::runtime_error(
+        "RelaxedDensityMatrixTDDFT: TDDFT states are s/t (closed shell) or "
+        "xu (UKS), not " +
+        state.ToString());
+  }
+  const Index index = state.StateIdx();
+  if (index < 0 || index >= es->eigenvalues().size()) {
+    throw std::runtime_error("RelaxedDensityMatrixTDDFT: state " +
+                             state.ToString() + " was not computed");
+  }
+  if (pLog_ != nullptr) {
+    XTP_LOG(Log::error, *pLog_)
+        << TimeStamp() << " Relaxed density of TDDFT state " << state.ToString()
+        << std::flush;
+  }
+  const double omega = es->eigenvalues()(index);
+  double rebuilt = 0.0;
+  Eigen::MatrixXd P;
+  const Index n = td.cmax - td.vmin + 1;
+  if (uks) {
+    BSEGradientInputUKS in;
+    in.tddft = true;
+    in.density_only = true;
+    in.vmin = td.vmin;
+    in.cmax = td.cmax;
+    in.X = es->eigenvectors().col(index);
+    if (!td.tda) {
+      in.Y = es->eigenvectors2().col(index);
+    }
+    in.energies_bse[0] = orb.MOs().eigenvalues().segment(td.vmin, n);
+    in.energies_bse[1] = orb.MOs_beta().eigenvalues().segment(td.vmin, n);
+    const BSEGradientResultUKS res = BSEExcitationRelaxedDensityUKS(orb, in);
+    rebuilt = res.omega;
+    P = res.relaxed_density;
+  } else {
+    BSEGradientInput in;
+    in.tddft = true;
+    in.density_only = true;
+    in.singlet = (type == QMStateType::Singlet);
+    in.vmin = td.vmin;
+    in.cmax = td.cmax;
+    in.X = es->eigenvectors().col(index);
+    if (!td.tda) {
+      in.Y = es->eigenvectors2().col(index);
+    }
+    in.energies_bse = orb.MOs().eigenvalues().segment(td.vmin, n);
+    const BSEGradientResult res = BSEExcitationGradient(orb, in);
+    rebuilt = res.omega;
+    P = res.relaxed_density;
+  }
+  if (std::abs(rebuilt - omega) > 1e-5) {
+    throw std::runtime_error(
+        "RelaxedDensityMatrixTDDFT: the excitation energy rebuilt from the "
+        "orb data (" +
+        std::to_string(rebuilt) + " Ha) differs from the TDDFT one (" +
+        std::to_string(omega) + " Ha)");
+  }
+  return orb.DensityMatrixGroundState() + P;
 }
 
 }  // namespace xtp

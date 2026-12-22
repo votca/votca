@@ -85,11 +85,15 @@ class GWBSE {
 
   void addoutput(tools::Property& summary);
 
+  /// Core levels of the molecule in orb (corelevels.xml; none with ECPs;
+  /// for a projection-based embedding the cores of the active atoms), as
+  /// ignore_corelevels excludes them (also used by the task tddft)
+  static Index CountCoreLevels(const Orbitals& orb);
+
  private:
   Eigen::MatrixXd CalculateVXC(const AOBasis& dftbasis);
   std::pair<Eigen::MatrixXd, Eigen::MatrixXd> CalculateVXCSpinResolved(
       const AOBasis& dftbasis);
-  Index CountCoreLevels();
   Logger* pLog_;
   Orbitals& orbitals_;
   // program tasks

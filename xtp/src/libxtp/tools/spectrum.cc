@@ -50,6 +50,7 @@ void Spectrum::ParseOptions(const tools::Property& options) {
   minexc_ = options.get(".minexc").as<Index>();
   maxexc_ = options.get(".maxexc").as<Index>();
   shiftby_ = options.get(".shift").as<double>();
+  tddft_ = options.ifExistsReturnElseReturnDefault<bool>(".tddft", false);
 }
 
 bool Spectrum::Run() {
@@ -66,23 +67,33 @@ bool Spectrum::Run() {
   XTP_LOG(Log::error, log_)
       << " Loading QM data from " << orbfile_ << std::flush;
   orbitals.ReadFromCpt(orbfile_);
+  if (tddft_) {
+    XTP_LOG(Log::error, log_) << " Using the TDDFT excitations" << std::flush;
+    orbitals = orbitals.TDDFTView();
+  }
 
-  // check if orbitals contains singlet energies and transition dipoles
-  if (!orbitals.hasBSESinglets()) {
-    throw std::runtime_error(
-        "BSE singlet energies not stored in QM data file!");
+  // singlets of a closed shell or the excitations of an unrestricted
+  // reference, with their transition dipoles
+  const bool uks = orbitals.hasUnrestrictedOrbitals();
+  const std::string what = tddft_ ? "TDDFT" : "BSE";
+  if (uks ? !orbitals.hasBSEUKS() : !orbitals.hasBSESinglets()) {
+    throw std::runtime_error(what + (uks ? " excitation" : " singlet") +
+                             " energies not stored in QM data file!");
   }
 
   if (!orbitals.hasTransitionDipoles()) {
-    throw std::runtime_error(
-        "BSE transition dipoles not stored in QM data file!");
+    throw std::runtime_error(what +
+                             " transition dipoles not stored in QM data file!");
   }
 
   const Eigen::VectorXd BSESingletEnergies =
-      orbitals.BSESinglets().eigenvalues() * tools::conv::hrt2ev;
+      (uks ? orbitals.BSEUKS() : orbitals.BSESinglets()).eigenvalues() *
+      tools::conv::hrt2ev;
   const std::vector<Eigen::Vector3d>& TransitionDipoles =
       orbitals.TransitionDipoles();
-  Eigen::VectorXd osc = orbitals.Oscillatorstrengths();
+  Eigen::VectorXd osc =
+      uks ? orbitals.Oscillatorstrengths(QMStateType(QMStateType::ExcitonUKS))
+          : orbitals.Oscillatorstrengths();
 
   if (maxexc_ > Index(TransitionDipoles.size())) {
     maxexc_ = Index(TransitionDipoles.size()) - 1;

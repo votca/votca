@@ -1112,6 +1112,29 @@ Eigen::MatrixXd AlphaBetaOverlap(const Orbitals& orb) {
 }
 }  // namespace
 
+Orbitals Orbitals::TDDFTView() const {
+  if (!hasTDDFT()) {
+    throw std::runtime_error(
+        "Orbitals: no TDDFT excitations stored (run the task tddft)");
+  }
+  Orbitals view = *this;
+  view.BSE_singlet_ = tddft_.singlets;
+  view.BSE_triplet_ = tddft_.triplets;
+  view.BSE_uks_ = tddft_.uks;
+  view.transition_dipoles_ = tddft_.transition_dipoles;
+  view.setBSEindices(tddft_.vmin, tddft_.cmax);
+  view.useTDA_ = tddft_.tda;
+  view.is_qsgw_ = false;  // TDDFT works on the DFT orbitals
+  view.BSE_singlet_energies_dynamic_.resize(0);
+  view.BSE_triplet_energies_dynamic_.resize(0);
+  view.BSE_singlet_dynamic_change_.resize(0);
+  view.BSE_triplet_dynamic_change_.resize(0);
+  view.BSE_singlet_dynamic_iterations_.resize(0);
+  view.BSE_triplet_dynamic_iterations_.resize(0);
+  view.BSE_uks_energies_dynamic_.resize(0);
+  return view;
+}
+
 double Orbitals::GroundStateSpinSquared() const {
   if (!hasUnrestrictedOrbitals()) {
     throw std::runtime_error(
@@ -1468,6 +1491,19 @@ void Orbitals::WriteToCpt(CheckpointWriter& w) const {
   if (hasPolarizability()) {
     w(polarizability_, "polarizability");
   }
+  if (hasTDDFT()) {
+    CheckpointWriter t = w.openChild("TDDFT");
+    t(tddft_.singlets, "singlets");
+    t(tddft_.triplets, "triplets");
+    t(tddft_.uks, "uks");
+    t(tddft_.transition_dipoles, "transition_dipoles");
+    t(tddft_.vmin, "vmin");
+    t(tddft_.cmax, "cmax");
+    t(tddft_.tda, "tda");
+    t(tddft_.functional, "functional");
+    t(tddft_.auxbasis, "auxbasis");
+    t(tddft_.grid, "grid");
+  }
   w(qm_package_, "qm_package");
 
   w(rpamin_, "rpamin");
@@ -1576,6 +1612,23 @@ void Orbitals::ReadFromCpt(CheckpointReader& r) {
   r(qm_package_, "qm_package");
   // optional: only written if computed; older files have none
   r_optional(polarizability_, "polarizability");
+  // optional: TDDFT excitations (task tddft), in their own group
+  tddft_ = TDDFTData();
+  try {
+    CheckpointReader t = r.openChild("TDDFT");
+    t(tddft_.singlets, "singlets");
+    t(tddft_.triplets, "triplets");
+    t(tddft_.uks, "uks");
+    t(tddft_.transition_dipoles, "transition_dipoles");
+    t(tddft_.vmin, "vmin");
+    t(tddft_.cmax, "cmax");
+    t(tddft_.tda, "tda");
+    t(tddft_.functional, "functional");
+    t(tddft_.auxbasis, "auxbasis");
+    t(tddft_.grid, "grid");
+  } catch (std::runtime_error&) {
+    tddft_ = TDDFTData();  // no TDDFT group
+  }
   // optional: only written if computed
   r_optional(excited_forces_, "excited_state_forces");
   r_optional(excited_forces_state_, "excited_state_forces_state");

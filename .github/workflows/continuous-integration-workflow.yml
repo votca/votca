@@ -121,21 +121,27 @@ jobs:
           OMP_NUM_THREADS: 1
           OMP_WAIT_POLICY: passive
         run: ctest --test-dir builddir -LE heavy --parallel $(nproc) --output-on-failure ${{ steps.setup.outputs.ctest_args }}
-      - name: Tests (heavy, one after another with all cores)
+      - name: Tests (heavy; Release threaded one after another, Debug side by side)
         # also run when a light test failed, so one CI run reports both batches,
         # but not after a failed build (the tests would only fail for lack of
         # executables)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        # Tests labelled "heavy" in CMake (xtp/src/tests/CMakeLists.txt); running
-        # them threaded also tests the OpenMP code paths in Debug builds.
+        # Tests labelled "heavy" in CMake (xtp/src/tests/CMakeLists.txt). Release
+        # builds run them one after another with all cores (threaded code paths).
+        # Debug and coverage builds run them like the light ones,
+        # single-threaded and side by side: most of the time is serial there,
+        # so one test gains little from more threads, and one after another the
+        # Debug jobs (heavy tests about 5 h) hit the 6 h job limit, as the
+        # coverage job did before (there all threads also update the same
+        # coverage counters). Tests x threads = nproc on any runner.
         env:
           OMP_WAIT_POLICY: passive
-        # Coverage builds: all threads update the same coverage counters, so
-        # threads slow the tests down instead of speeding them up (fedora gnu
-        # coverage job hit the 6 h limit). There the heavy tests run like the
-        # light ones, single-threaded and side by side.
         run: |
-          if [ "${{ matrix.coverage }}" = "true" ]; then t=1; p=$(nproc); else t=$(nproc); p=1; fi
+          if [ "${{ matrix.coverage }}" = "true" ] || [ "${{ matrix.cmake_build_type }}" = "Debug" ]; then
+            t=1; p=$(nproc)
+          else
+            t=$(nproc); p=1
+          fi
           OMP_NUM_THREADS=$t ctest --test-dir builddir -L heavy --parallel $p --output-on-failure ${{ steps.setup.outputs.ctest_args }}
       - name: Upload Report to codecov.io
         if: ${{ matrix.coverage }}

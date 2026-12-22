@@ -373,6 +373,11 @@ tools::EigenSystem BSE::Solve_triplets_TDA() const {
   DecideDirectCaches(false);
   TripletOperator_TDA Ht(epsilon_0_inv_, Mmn_, Hqp_);
   configureBSEOperator(Ht, direct_caches_.hd);
+  if (xc_kernel_ != nullptr) {
+    XCAugmentedOperator<TripletOperator_TDA> Hxc(Ht, *xc_kernel_,
+                                                 TDDFTKernel::Kind::Triplet);
+    return solve_hermitian(Hxc);
+  }
   return solve_hermitian(Ht);
 }
 
@@ -450,6 +455,11 @@ tools::EigenSystem BSE::Solve_singlets_TDA() const {
   configureBSEOperator(Hs, direct_caches_.hd);
   XTP_LOG(Log::error, log_)
       << TimeStamp() << " Setup TDA singlet hamiltonian " << flush;
+  if (xc_kernel_ != nullptr) {
+    XCAugmentedOperator<SingletOperator_TDA> Hxc(Hs, *xc_kernel_,
+                                                 TDDFTKernel::Kind::Singlet);
+    return solve_hermitian(Hxc);
+  }
   return solve_hermitian(Hs);
 }
 
@@ -504,6 +514,13 @@ tools::EigenSystem BSE::Solve_singlets_BTDA() const {
   configureBSEOperator(B, direct_caches_.hd2);
   XTP_LOG(Log::error, log_)
       << TimeStamp() << " Setup Full singlet hamiltonian " << flush;
+  if (xc_kernel_ != nullptr) {
+    XCAugmentedOperator<SingletOperator_TDA> Axc(A, *xc_kernel_,
+                                                 TDDFTKernel::Kind::Singlet);
+    XCAugmentedOperator<SingletOperator_BTDA_B> Bxc(B, *xc_kernel_,
+                                                    TDDFTKernel::Kind::Singlet);
+    return Solve_nonhermitian_Davidson(Axc, Bxc);
+  }
   return Solve_nonhermitian_Davidson(A, B);
 }
 
@@ -515,6 +532,13 @@ tools::EigenSystem BSE::Solve_triplets_BTDA() const {
   configureBSEOperator(B, direct_caches_.hd2);
   XTP_LOG(Log::error, log_)
       << TimeStamp() << " Setup Full triplet hamiltonian " << flush;
+  if (xc_kernel_ != nullptr) {
+    XCAugmentedOperator<TripletOperator_TDA> Axc(A, *xc_kernel_,
+                                                 TDDFTKernel::Kind::Triplet);
+    XCAugmentedOperator<Hd2Operator> Bxc(B, *xc_kernel_,
+                                         TDDFTKernel::Kind::Triplet);
+    return Solve_nonhermitian_Davidson(Axc, Bxc);
+  }
   return Solve_nonhermitian_Davidson(A, B);
 }
 

@@ -36,6 +36,7 @@ void ExcitonDipoles::ParseOptions(const tools::Property& options) {
       ".output", job_name_ + "_excitondipoles.xml");
   spin_ = options.get(".spin").as<std::string>();
   nstates_ = options.get(".nstates").as<Index>();
+  tddft_ = options.ifExistsReturnElseReturnDefault<bool>(".tddft", false);
 }
 
 bool ExcitonDipoles::Run() {
@@ -46,6 +47,10 @@ bool ExcitonDipoles::Run() {
   Orbitals orbitals;
   XTP_LOG(Log::error, log_) << "Loading data from " << orbfile_ << std::flush;
   orbitals.ReadFromCpt(orbfile_);
+  if (tddft_) {
+    XTP_LOG(Log::error, log_) << "Using the TDDFT excitations" << std::flush;
+    orbitals = orbitals.TDDFTView();
+  }
 
   std::vector<QMStateType> types;
   if (orbitals.hasUnrestrictedOrbitals()) {
@@ -81,6 +86,7 @@ bool ExcitonDipoles::Run() {
   tools::Property root;
   tools::Property& out = root.add("excitondipoles", "");
   out.setAttribute("orbfile", orbfile_);
+  out.setAttribute("excitations", tddft_ ? "TDDFT" : "BSE");
   out.setAttribute("bse", orbitals.getTDAApprox() ? "TDA" : "full");
   for (const QMStateType& type : types) {
     ExcitonTransitionDipoles dipoles(orbitals, type, nstates_);

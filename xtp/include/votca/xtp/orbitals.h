@@ -314,6 +314,39 @@ class Orbitals {
   }
   void clearPolarizability() { polarizability_.resize(0, 0); }
 
+  /// Linear-response TDDFT excitations (task tddft), kept apart from the
+  /// BSE data: singlets/triplets of a closed shell or the excitations of an
+  /// unrestricted reference, in the product space vmin..homo x lumo..cmax
+  /// of the DFT orbitals (layout of the BSE vectors), with the transition
+  /// dipoles of the singlets or of the unrestricted excitations.
+  struct TDDFTData {
+    tools::EigenSystem singlets;
+    tools::EigenSystem triplets;
+    tools::EigenSystem uks;
+    std::vector<Eigen::Vector3d> transition_dipoles;
+    Index vmin = 0;
+    Index cmax = -1;
+    bool tda = false;
+    std::string functional;
+    std::string auxbasis;
+    std::string grid;
+    bool empty() const {
+      return singlets.eigenvalues().size() == 0 &&
+             triplets.eigenvalues().size() == 0 &&
+             uks.eigenvalues().size() == 0;
+    }
+  };
+  bool hasTDDFT() const { return !tddft_.empty(); }
+  const TDDFTData &TDDFT() const { return tddft_; }
+  TDDFTData &TDDFT() { return tddft_; }
+  void clearTDDFT() { tddft_ = TDDFTData(); }
+  /// A copy whose BSE slots hold the TDDFT excitations (window, TDA flag,
+  /// transition dipoles, the DFT orbitals as BSE orbitals, no dynamical
+  /// screening), so that analysis code written for BSE states (spectra,
+  /// densities, NTOs, exciton dipoles) works on the TDDFT states. Throws if
+  /// there are none.
+  Orbitals TDDFTView() const;
+
   /// Return the stored nuclear forces (Natoms x 3, Hartree/Bohr).
   const Eigen::MatrixXd &getForces() const { return forces_; }
 
@@ -812,7 +845,7 @@ class Orbitals {
   }
 
   /// Return the number of electrons assigned to the active region.
-  Index getNumOfActiveElectrons() { return active_electrons_; }
+  Index getNumOfActiveElectrons() const { return active_electrons_; }
   /// Store the number of electrons assigned to the active region.
   void setNumofActiveElectrons(const Index active_electrons) {
     active_electrons_ = active_electrons;
@@ -978,6 +1011,7 @@ class Orbitals {
   Eigen::MatrixXd excited_site_forces_;
   std::string relaxed_density_state_ = "";
   Eigen::MatrixXd polarizability_;  // 3x3 if set
+  TDDFTData tddft_;
 
   Index total_charge_ = 0;
   Index total_spin_ = 1;

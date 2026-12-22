@@ -267,6 +267,11 @@ tools::EigenSystem BSE_UKS::Solve_excitons_uks_TDA() const {
 
   XTP_LOG(Log::error, log_)
       << TimeStamp() << " Setup combined UKS TDA Hamiltonian " << flush;
+  if (xc_kernel_ != nullptr) {
+    XCAugmentedOperator<ExcitonUKSOperator_TDA> Hxc(H, *xc_kernel_,
+                                                    TDDFTKernel::Kind::UKS);
+    return solve_hermitian(Hxc);
+  }
   return solve_hermitian(H);
 }
 
@@ -291,119 +296,129 @@ tools::EigenSystem BSE_UKS::Solve_excitons_uks_BTDA() const {
   XTP_LOG(Log::error, log_)
       << TimeStamp() << " Setup combined UKS full BSE exciton hamiltonian "
       << flush;
+  auto solve = [&](const auto& Aop, const auto& Bop) -> tools::EigenSystem {
+    // Small problems: dense solve of the Hermitian form
+    //   C = (A-B)^1/2 (A+B) (A-B)^1/2,  C T = Omega^2 T,
+    //   X+Y = Omega^-1/2 (A-B)^1/2 T,  X-Y = Omega^1/2 (A-B)^-1/2 T,
+    // which gives X^T X - Y^T Y = 1 and orthogonal vectors within degenerate
+    // roots (the iterative solver below needs a search space well below the
+    // dimension). Falls through to the iterative solvers if A-B is not
+    // positive definite.
+    constexpr Index dense_threshold = 128;
 
-  // Small problems: dense solve of the Hermitian form
-  //   C = (A-B)^1/2 (A+B) (A-B)^1/2,  C T = Omega^2 T,
-  //   X+Y = Omega^-1/2 (A-B)^1/2 T,  X-Y = Omega^1/2 (A-B)^-1/2 T,
-  // which gives X^T X - Y^T Y = 1 and orthogonal vectors within degenerate
-  // roots (the iterative solver below needs a search space well below the
-  // dimension). Falls through to the iterative solvers if A-B is not
-  // positive definite.
-  constexpr Index dense_threshold = 128;
-
-  if (A.rows() <= dense_threshold) {
-    std::chrono::time_point<std::chrono::system_clock> start =
-        std::chrono::system_clock::now();
-    const Eigen::MatrixXd Ad = A.dense_matrix();
-    const Eigen::MatrixXd Bd = B.dense_matrix();
-    const Eigen::MatrixXd AmB = 0.5 * (Ad - Bd + (Ad - Bd).transpose());
-    const Eigen::MatrixXd ApB = 0.5 * (Ad + Bd + (Ad + Bd).transpose());
-    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es_amb(AmB);
-    if (es_amb.info() == Eigen::Success &&
-        es_amb.eigenvalues().minCoeff() > 0) {
+    if (Aop.rows() <= dense_threshold) {
+      std::chrono::time_point<std::chrono::system_clock> start =
+          std::chrono::system_clock::now();
+      const Eigen::MatrixXd Ad = Aop.dense_matrix();
+      const Eigen::MatrixXd Bd = Bop.dense_matrix();
+      const Eigen::MatrixXd AmB = 0.5 * (Ad - Bd + (Ad - Bd).transpose());
+      const Eigen::MatrixXd ApB = 0.5 * (Ad + Bd + (Ad + Bd).transpose());
+      Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es_amb(AmB);
+      if (es_amb.info() == Eigen::Success &&
+          es_amb.eigenvalues().minCoeff() > 0) {
+        XTP_LOG(Log::error, log_)
+            << TimeStamp()
+            << " Using dense full UKS-BSE solve for small system (dim="
+            << Aop.rows() << ")" << flush;
+        const Eigen::MatrixXd root = es_amb.operatorSqrt();
+        const Eigen::MatrixXd root_inv = es_amb.operatorInverseSqrt();
+        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(root * ApB * root);
+        if (es.info() == Eigen::Success && es.eigenvalues().minCoeff() > 0) {
+          const Index nroots = std::min<Index>(opt_.nmax, Aop.rows());
+          tools::EigenSystem result;
+          result.eigenvalues() = es.eigenvalues().head(nroots).cwiseSqrt();
+          result.eigenvectors() = Eigen::MatrixXd::Zero(Aop.rows(), nroots);
+          result.eigenvectors2() = Eigen::MatrixXd::Zero(Aop.rows(), nroots);
+          for (Index i = 0; i < nroots; ++i) {
+            const double omega = result.eigenvalues()(i);
+            const Eigen::VectorXd t = es.eigenvectors().col(i);
+            const Eigen::VectorXd XpY = root * t / std::sqrt(omega);
+            const Eigen::VectorXd XmY = std::sqrt(omega) * (root_inv * t);
+            Eigen::VectorXd X = 0.5 * (XpY + XmY);
+            Eigen::VectorXd Y = 0.5 * (XpY - XmY);
+            // deterministic phase: the largest |X_k| positive
+            Eigen::Index imax = 0;
+            X.cwiseAbs().maxCoeff(&imax);
+            if (X(imax) < 0.0) {
+              X *= -1.0;
+              Y *= -1.0;
+            }
+            result.eigenvectors().col(i) = X;
+            result.eigenvectors2().col(i) = Y;
+          }
+          std::chrono::duration<double> elapsed_time =
+              std::chrono::system_clock::now() - start;
+          XTP_LOG(Log::info, log_)
+              << TimeStamp() << " Dense full UKS-BSE diagonalization done in "
+              << elapsed_time.count() << " secs" << flush;
+          return result;
+        }
+      }
       XTP_LOG(Log::error, log_)
           << TimeStamp()
-          << " Using dense full UKS-BSE solve for small system (dim="
-          << A.rows() << ")" << flush;
-      const Eigen::MatrixXd root = es_amb.operatorSqrt();
-      const Eigen::MatrixXd root_inv = es_amb.operatorInverseSqrt();
-      Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(root * ApB * root);
-      if (es.info() == Eigen::Success && es.eigenvalues().minCoeff() > 0) {
-        const Index nroots = std::min<Index>(opt_.nmax, A.rows());
-        tools::EigenSystem result;
-        result.eigenvalues() = es.eigenvalues().head(nroots).cwiseSqrt();
-        result.eigenvectors() = Eigen::MatrixXd::Zero(A.rows(), nroots);
-        result.eigenvectors2() = Eigen::MatrixXd::Zero(A.rows(), nroots);
-        for (Index i = 0; i < nroots; ++i) {
-          const double omega = result.eigenvalues()(i);
-          const Eigen::VectorXd t = es.eigenvectors().col(i);
-          const Eigen::VectorXd XpY = root * t / std::sqrt(omega);
-          const Eigen::VectorXd XmY = std::sqrt(omega) * (root_inv * t);
-          Eigen::VectorXd X = 0.5 * (XpY + XmY);
-          Eigen::VectorXd Y = 0.5 * (XpY - XmY);
-          // deterministic phase: the largest |X_k| positive
-          Eigen::Index imax = 0;
-          X.cwiseAbs().maxCoeff(&imax);
-          if (X(imax) < 0.0) {
-            X *= -1.0;
-            Y *= -1.0;
-          }
-          result.eigenvectors().col(i) = X;
-          result.eigenvectors2().col(i) = Y;
-        }
-        std::chrono::duration<double> elapsed_time =
-            std::chrono::system_clock::now() - start;
-        XTP_LOG(Log::info, log_)
-            << TimeStamp() << " Dense full UKS-BSE diagonalization done in "
-            << elapsed_time.count() << " secs" << flush;
-        return result;
-      }
+          << " A-B or (A-B)^1/2 (A+B) (A-B)^1/2 not positive definite; "
+             "iterative solver"
+          << flush;
     }
-    XTP_LOG(Log::error, log_)
-        << TimeStamp()
-        << " A-B or (A-B)^1/2 (A+B) (A-B)^1/2 not positive definite; "
-           "iterative solver"
-        << flush;
+
+    // Hermitian (A-B)(A+B) form for larger systems; the non-Hermitian
+    // Davidson below if A-B or A+B is not positive definite.
+    try {
+      FullBSEDavidson::Options fopt;
+      fopt.tolerance = DavidsonToleranceValue(opt_.davidson_tolerance);
+      fopt.max_iterations = opt_.davidson_maxiter;
+      fopt.max_subspace = 10 * opt_.nmax;
+      FullBSEDavidson solver(log_, fopt);
+      return solver.Solve(Aop, Bop, opt_.nmax);
+    } catch (const std::runtime_error& error) {
+      XTP_LOG(Log::error, log_)
+          << TimeStamp() << " " << error.what()
+          << "; using the non-Hermitian Davidson solver" << flush;
+    }
+
+    const Eigen::VectorXd adiag = Aop.diagonal();
+    const Eigen::VectorXd bdiag = Bop.diagonal();
+    Eigen::MatrixXd initial_guess =
+        BuildFullBSEXRankedInitialGuess(adiag, bdiag, opt_.nmax);
+
+    HamiltonianOperator<std::decay_t<decltype(Aop)>,
+                        std::decay_t<decltype(Bop)>>
+        Hop(Aop, Bop);
+
+    DavidsonSolver DS(log_);
+    DS.set_correction(opt_.davidson_correction);
+    DS.set_tolerance(opt_.davidson_tolerance);
+    DS.set_size_update(opt_.davidson_update);
+    DS.set_iter_max(opt_.davidson_maxiter);
+    DS.set_max_search_space(10 * opt_.nmax);
+    DS.set_matrix_type("HAM");
+    DS.solve(Hop, opt_.nmax, initial_guess);
+
+    tools::EigenSystem result;
+    result.eigenvalues() = DS.eigenvalues();
+
+    Eigen::MatrixXd tmpX = DS.eigenvectors().topRows(Aop.rows());
+    Eigen::MatrixXd tmpY = DS.eigenvectors().bottomRows(Bop.rows());
+
+    if (const Index bad = NormalizeExcitationVectors(tmpX, tmpY); bad > 0) {
+      XTP_LOG(Log::error, log_)
+          << TimeStamp() << " WARNING: " << bad
+          << " BSE root(s) without positive X^2 - Y^2 norm (not converged?)"
+          << flush;
+    }
+    result.eigenvectors() = tmpX;
+    result.eigenvectors2() = tmpY;
+
+    return result;
+  };
+  if (xc_kernel_ != nullptr) {
+    const XCAugmentedOperator<ExcitonUKSOperator_TDA> Axc(
+        A, *xc_kernel_, TDDFTKernel::Kind::UKS);
+    const XCAugmentedOperator<ExcitonUKSOperator_BTDA_B> Bxc(
+        B, *xc_kernel_, TDDFTKernel::Kind::UKS);
+    return solve(Axc, Bxc);
   }
-
-  // Hermitian (A-B)(A+B) form for larger systems; the non-Hermitian
-  // Davidson below if A-B or A+B is not positive definite.
-  try {
-    FullBSEDavidson::Options fopt;
-    fopt.tolerance = DavidsonToleranceValue(opt_.davidson_tolerance);
-    fopt.max_iterations = opt_.davidson_maxiter;
-    fopt.max_subspace = 10 * opt_.nmax;
-    FullBSEDavidson solver(log_, fopt);
-    return solver.Solve(A, B, opt_.nmax);
-  } catch (const std::runtime_error& error) {
-    XTP_LOG(Log::error, log_)
-        << TimeStamp() << " " << error.what()
-        << "; using the non-Hermitian Davidson solver" << flush;
-  }
-
-  const Eigen::VectorXd adiag = A.diagonal();
-  const Eigen::VectorXd bdiag = B.diagonal();
-  Eigen::MatrixXd initial_guess =
-      BuildFullBSEXRankedInitialGuess(adiag, bdiag, opt_.nmax);
-
-  HamiltonianOperator<ExcitonUKSOperator_TDA, ExcitonUKSOperator_BTDA_B> Hop(A,
-                                                                             B);
-
-  DavidsonSolver DS(log_);
-  DS.set_correction(opt_.davidson_correction);
-  DS.set_tolerance(opt_.davidson_tolerance);
-  DS.set_size_update(opt_.davidson_update);
-  DS.set_iter_max(opt_.davidson_maxiter);
-  DS.set_max_search_space(10 * opt_.nmax);
-  DS.set_matrix_type("HAM");
-  DS.solve(Hop, opt_.nmax, initial_guess);
-
-  tools::EigenSystem result;
-  result.eigenvalues() = DS.eigenvalues();
-
-  Eigen::MatrixXd tmpX = DS.eigenvectors().topRows(A.rows());
-  Eigen::MatrixXd tmpY = DS.eigenvectors().bottomRows(B.rows());
-
-  if (const Index bad = NormalizeExcitationVectors(tmpX, tmpY); bad > 0) {
-    XTP_LOG(Log::error, log_)
-        << TimeStamp() << " WARNING: " << bad
-        << " BSE root(s) without positive X^2 - Y^2 norm (not converged?)"
-        << flush;
-  }
-  result.eigenvectors() = tmpX;
-  result.eigenvectors2() = tmpY;
-
-  return result;
+  return solve(A, B);
 }
 
 void BSE_UKS::setReactionField(const Eigen::MatrixXd& R, bool include_kreac) {

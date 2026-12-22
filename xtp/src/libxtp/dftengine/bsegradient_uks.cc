@@ -106,7 +106,23 @@ Eigen::MatrixXd ContractAODerivatives(const std::vector<AOMatrixDerivative>& d,
 }  // namespace
 
 DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
-    const Orbitals& orb, const BSEGradientInputUKS& in) {
+    const Orbitals& orb, const BSEGradientInputUKS& input) {
+  // TDDFT: no RPA screening; its window is set to the excitation window so
+  // that the index bookkeeping below is unchanged
+  const bool tddft = input.tddft;
+  BSEGradientInputUKS tddft_input;
+  if (tddft) {
+    if (!input.density_only || input.qp_response || input.qp_level >= 0) {
+      throw std::runtime_error(
+          "BSEExcitationRelaxedDensityUKS: TDDFT excitations only, relaxed "
+          "density only");
+    }
+    tddft_input = input;
+    tddft_input.rpamin = input.vmin;
+    tddft_input.rpamax = input.cmax;
+    tddft_input.energies_rpa = input.energies_bse;
+  }
+  const BSEGradientInputUKS& in = tddft ? tddft_input : input;
   if (auxbasis_name_.empty()) {
     throw std::runtime_error(
         "BSEExcitationRelaxedDensityUKS: needs the RI ground state "
@@ -298,7 +314,9 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
         Bkd[s].col(P).segment(q.nk * d, q.nk) = b.block(k0, q.c0 + d, q.nk, 1);
       }
     }
-    epsilon.noalias() += Bkd[s].transpose() * f[s].asDiagonal() * Bkd[s];
+    if (!tddft) {
+      epsilon.noalias() += Bkd[s].transpose() * f[s].asDiagonal() * Bkd[s];
+    }
   }
 
   double omega_qp = 0.0;
@@ -337,7 +355,9 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
     }
 
     Eigen::MatrixXd M;
-    {
+    if (tddft) {
+      M = ScaHFX_ * Eigen::MatrixXd::Identity(naux, naux);
+    } else {
       SymmetricEigenSystem es = SymmetricEigen(epsilon);
       for (Index i = 0; i < es.values.size(); ++i) {
         es.values(i) = (es.values(i) > 1e-8) ? 1.0 / es.values(i) : 0.0;
@@ -401,7 +421,7 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
     }
     omega_d = -(M.cwiseProduct(GammaW)).sum();
     GammaW = 0.5 * (GammaW + GammaW.transpose()).eval();
-    {
+    if (!tddft) {
       // screening response: dOmega = Tr(Gbar d eps), Gbar = M GammaW M
       const Eigen::MatrixXd Gbar = M * GammaW * M;
       for (std::size_t s = 0; s < 2; ++s) {
@@ -449,8 +469,48 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
           << std::flush;
     }
   }
+  // TDDFT: the xc kernel, Omega_xc = sum_st <T_s, f_st T_t> with the
+  // transition densities T_s = sym(C_v^s (X+Y)_s C_c^s^T) at the
+  // ground-state spin densities. Orbital part 2 <G_s, dT_s> (Qxc, added to
+  // Q); through the spin densities dOmega_xc = sum_s Tr(K_s dP_s), K_s =
+  // d/dt G_s at P + t T (third derivative, central differences), which
+  // enters the Z-vector source like the v_xc expectation values (Kxc).
+  double omega_xc = 0.0;
+  std::array<Eigen::MatrixXd, 2> Qxc, Kxc;
+  if (tddft && has_bse) {
+    std::array<Eigen::MatrixXd, 2> T;
+    for (std::size_t s = 0; s < 2; ++s) {
+      const Spin& q = sp[s];
+      const Eigen::MatrixXd half = q.C.middleCols(in.vmin, q.vt) * (q.X + q.Y) *
+                                   q.C.middleCols(q.homo + 1, q.ct).transpose();
+      T[s] = 0.5 * (half + half.transpose());
+    }
+    auto kernel_on_T = [&](double t) {
+      const Vxc_Potential<Vxc_Grid>::FXCKernelSpin k =
+          vxc.PrepareFXCSpin(sp[0].P0 + t * T[0], sp[1].P0 + t * T[1]);
+      return vxc.ApplyFXCSpin(k, {T})[0];
+    };
+    const std::array<Eigen::MatrixXd, 2> G = kernel_on_T(0.0);
+    const double h = 1e-4;
+    const std::array<Eigen::MatrixXd, 2> Gp = kernel_on_T(h);
+    const std::array<Eigen::MatrixXd, 2> Gm = kernel_on_T(-h);
+    for (std::size_t s = 0; s < 2; ++s) {
+      const Spin& q = sp[s];
+      omega_xc += T[s].cwiseProduct(G[s]).sum();
+      const Eigen::MatrixXd XpY = q.X + q.Y;
+      const Eigen::MatrixXd CG = q.C.transpose() * G[s];
+      Qxc[s] = Eigen::MatrixXd::Zero(nmo, nmo);
+      Qxc[s].middleCols(in.vmin, q.vt) =
+          2.0 * CG * q.C.middleCols(q.homo + 1, q.ct) * XpY.transpose();
+      Qxc[s].middleCols(q.homo + 1, q.ct) =
+          2.0 * CG * q.C.middleCols(in.vmin, q.vt) * XpY;
+      Kxc[s] = q.C.transpose() * ((Gp[s] - Gm[s]) / (2.0 * h)) * q.C;
+      Qxc[s] /= norm;
+      Kxc[s] /= norm;
+    }
+  }
   BSEGradientResultUKS result;
-  result.omega = (omega_qp + omega_x + omega_d) / norm;
+  result.omega = (omega_qp + omega_x + omega_d + omega_xc) / norm;
   for (std::size_t s = 0; s < 2; ++s) {
     gmat[s] /= norm;
     w[s] /= norm;
@@ -1129,6 +1189,9 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
     for (std::size_t s = 0; s < 2; ++s) {
       Q[s].middleCols(lo, nw) = Qw[s];
       gmat[s].resize(0, 0);
+      if (Qxc[s].size() > 0) {
+        Q[s] += Qxc[s];  // TDDFT: orbital part of the xc-kernel term
+      }
     }
   }
   // XC kernel at the ground-state spin densities, for all Fock responses
@@ -1220,6 +1283,10 @@ DFTEngine::BSEGradientResultUKS DFTEngine::BSEExcitationRelaxedDensityUKS(
                2.0 * GD[s].block(no, 0, nv, no);
       if (has_u) {
         Lvo[s] += 2.0 * Gu[s].block(no, 0, nv, no);
+      }
+      if (Kxc[s].size() > 0) {
+        // TDDFT: the kernel's dependence on the spin density
+        Lvo[s] += 2.0 * Kxc[s].block(no, 0, nv, no);
       }
       Dinv[s].resize(nv, no);
       for (Index a = 0; a < nv; ++a) {

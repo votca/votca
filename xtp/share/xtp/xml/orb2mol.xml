@@ -5,5 +5,6 @@
     <convention help="Sign convention of the f and g functions: standard (Molden, PySCF, Jmol, ...) or orca (as ORCA's orca_2mkl). Written to the title of the file, so that VOTCA reads it back correctly" default="standard" choices="standard,orca"/>
     <nto help="Exciton (e.g. s1, t2, xu3) whose natural transition orbitals are written to job_name_nto_STATE.molden instead of the MOs: per spin the hole (occupied) and particle (empty) NTOs with Ene = weight; none: the MOs (UKS: alpha and beta)" default="none"/>
     <nto_min_weight help="NTO pairs with a smaller weight are not written" default="0.01" choices="float+"/>
+    <tddft help="NTOs of the TDDFT excitations of the orb file (task tddft) instead of the BSE ones" default="false" choices="bool"/>
   </orb2mol>
 </options>

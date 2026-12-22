@@ -33,6 +33,7 @@ list(APPEND test_cases test_chargeresponsefit)
 list(APPEND test_cases test_gridboxaccumulator)
 list(APPEND test_cases test_citations)
 list(APPEND test_cases test_staticresponse)
+list(APPEND test_cases test_tddft)
 list(APPEND test_cases test_chargeresponsesolver)
 list(APPEND test_cases test_convergenceacc)
 list(APPEND test_cases test_gaussiankernel)
@@ -55,6 +56,7 @@ list(APPEND test_cases test_dftengine_forces)
 list(APPEND test_cases test_dftgradient)
 # slow: 19 SCF + BSE runs per case
 list(APPEND test_cases test_bsegradient)
+list(APPEND test_cases test_bsegradient_uks)
 list(APPEND test_cases test_diabatization)
 list(APPEND test_cases test_diis)
 list(APPEND test_cases test_dipoledipoleinteraction)
@@ -206,10 +208,16 @@ set_tests_properties(unit_test_podcoupling PROPERTIES TIMEOUT ${VOTCA_LONG_TEST_
 # the longer limit is headroom for loaded runners.
 set_tests_properties(unit_test_chargeresponsefit PROPERTIES TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
 
-# unit_test_bsegradient compares analytic BSE gradients with finite
-# differences (three SCF + BSE runs per case). Debug builds run a reduced
-# set of cases (kAllCases in the test); the margin is for slow CI runners.
-set_tests_properties(unit_test_bsegradient PROPERTIES TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
+# unit_test_bsegradient(_uks) compare analytic BSE gradients with finite
+# differences (three SCF + BSE runs per case), closed shell and UKS in two
+# executables so that each stays within the limit in Debug builds. Debug
+# builds run a reduced set of cases (kAllCases in bsegradient_test_common.h);
+# the margin is for slow CI runners.
+set_tests_properties(unit_test_bsegradient unit_test_bsegradient_uks PROPERTIES TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
+
+# unit_test_tddft checks relaxed TDDFT densities against finite fields
+# (five SCF + TDDFT runs per case; Debug builds run two cases)
+set_tests_properties(unit_test_tddft PROPERTIES TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
 
 # External-bond/H-saturation fields written by QMAtom::WriteToCpt and
 # Atom::WriteToCpt that older reference .orb/.hdf5 files lack. --ignore-field
@@ -345,6 +353,28 @@ if(RUN_XTP_INTEGRATIONTESTS)
     set_tests_properties(integration_Compare_xtp_parallel_qmmm_run_output PROPERTIES DEPENDS integration_Run_xtp_parallel_qmmm_run)
   else()
     message(STATUS "Skipping XML comparison test for integration_Run_xtp_parallel_qmmm_run (votca_compare_xml not found)")
+  endif()
+
+  # xtp_parallel -e qmmm with TDDFT excitations (excitations tddft): S1 of
+  # the QM region in the iterative loop, the polar regions polarized by its
+  # unrelaxed density
+  set(RUNPATH ${CMAKE_CURRENT_BINARY_DIR}/Run_xtp_parallel_qmmm_tddft)
+  file(MAKE_DIRECTORY ${RUNPATH})
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/system.xml ${RUNPATH}/system.xml)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/state_einternal.hdf5 ${RUNPATH}/state.hdf5)
+  add_test(NAME integration_Setup_xtp_parallel_qmmm_tddft_jobs COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/qmmm_tddft.jobs ${RUNPATH}/qmmm_tddft.jobs)
+  set_tests_properties(integration_Setup_xtp_parallel_qmmm_tddft_jobs PROPERTIES FIXTURES_SETUP qmmm_tddft_jobs)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/qmmm_tddft.xml ${RUNPATH}/qmmm_tddft.xml)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MD_FILES ${RUNPATH}/MD_FILES)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/QC_FILES ${RUNPATH}/QC_FILES)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MP_FILES ${RUNPATH}/MP_FILES)
+  add_test(NAME integration_Run_xtp_parallel_qmmm_tddft COMMAND xtp_parallel -e qmmm -o qmmm_tddft.xml -f state.hdf5 -x 1 -t 1 -j run WORKING_DIRECTORY ${RUNPATH})
+  set_tests_properties(integration_Run_xtp_parallel_qmmm_tddft PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_REQUIRED qmmm_tddft_jobs TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
+  if(HAS_XML_COMPARE)
+    add_test(NAME integration_Compare_xtp_parallel_qmmm_tddft_output COMMAND ${Python_EXECUTABLE} $<TARGET_FILE:VOTCA::votca_compare_xml> ${REFPATH}/qmmm_tddft_run.jobs ${RUNPATH}/qmmm_tddft.jobs --ignore-tag Compute_Time --ignore-tag host --ignore-tag time --ignore-tag Iterations --atol 1e-5 --rtol 1e-6 --tag-tol E_total:1e-6:2e-3 --tag-tol E_tot:1e-6:2e-3 --tag-tol E_static:1e-6:1e-4 --tag-tol E_polar:1e-6:1e-4 WORKING_DIRECTORY ${RUNPATH})
+    set_tests_properties(integration_Compare_xtp_parallel_qmmm_tddft_output PROPERTIES DEPENDS integration_Run_xtp_parallel_qmmm_tddft)
+  else()
+    message(STATUS "Skipping XML comparison test for integration_Run_xtp_parallel_qmmm_tddft (votca_compare_xml not found)")
   endif()
 
   # xtp_parallel -e qmmm, embedded GW-BSE: ground-state QM/MM loop, then one
@@ -556,7 +586,10 @@ if(RUN_XTP_INTEGRATIONTESTS)
   add_test(NAME integration_Setup_xtp_parallel_qmmm_ewald_jobs COMMAND ${CMAKE_COMMAND} -E copy ${REFPATH}/qmmm_ewald.jobs ${RUNPATH}/qmmm_ewald.jobs)
   set_tests_properties(integration_Setup_xtp_parallel_qmmm_ewald_jobs PROPERTIES FIXTURES_SETUP qmmm_ewald_jobs)
   add_test(NAME integration_Run_xtp_run_ewaldbackground COMMAND xtp_run -e ewaldbackground -o ewaldbackground.xml -f state.hdf5 -t 0 WORKING_DIRECTORY ${RUNPATH})
-  set_tests_properties(integration_Run_xtp_run_ewaldbackground PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_SETUP qmmm_ewald_background TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
+  # Single-threaded in a Debug build (CI) this takes ~1.5 h (permanent field
+  # ~15 min, 16 PCG iterations of ~4 min), hence three times the long timeout.
+  math(EXPR VOTCA_EWALD_BACKGROUND_TIMEOUT "3 * ${VOTCA_LONG_TEST_TIMEOUT}")
+  set_tests_properties(integration_Run_xtp_run_ewaldbackground PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_SETUP qmmm_ewald_background TIMEOUT ${VOTCA_EWALD_BACKGROUND_TIMEOUT})
   add_test(NAME integration_Run_xtp_parallel_qmmm_ewald COMMAND xtp_parallel -e qmmm -o qmmm_ewald.xml -f state.hdf5 -x 1 -t 1 -j run WORKING_DIRECTORY ${RUNPATH})
   set_tests_properties(integration_Run_xtp_parallel_qmmm_ewald PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_REQUIRED "qmmm_ewald_jobs;qmmm_ewald_background" TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
   if(HAS_XML_COMPARE)
@@ -1156,8 +1189,9 @@ endif()
 # Debug build, plus the short tests that read their output (DEPENDS only
 # orders tests, so those must run in the same ctest call). CI runs all other
 # tests in parallel with one OpenMP thread each (ctest -LE heavy), then the
-# heavy ones one after another with all cores (ctest -L heavy), so the threaded
-# code is also tested in Debug. Locally nothing changes unless -L/-LE is used.
+# heavy ones (ctest -L heavy): in Release one after another with all cores, so
+# the threaded code is tested; in Debug and coverage builds side by side with
+# one thread each (6 h job limit). Locally nothing changes unless -L/-LE is used.
 set(XTP_HEAVY_TESTS
   unit_test_podcoupling
   unit_test_dftengine_private
@@ -1170,6 +1204,8 @@ set(XTP_HEAVY_TESTS
   unit_test_diabatization
   unit_test_vxc_potential
   unit_test_bsegradient
+  unit_test_bsegradient_uks
+  unit_test_tddft
   integration_Run_xtp_parallel_qmmm_screened
   integration_Compare_xtp_parallel_qmmm_screened_output
   integration_Run_xtp_parallel_qmmm_screened_xu

@@ -412,6 +412,11 @@ The state of the QM region must be a GW-BSE state:
   ionization energy of the ion; ``pqpb4`` its beta LUMO: adding one gains
   its electron affinity. The region charge follows the state.
 
+With ``excitations tddft`` the excitons (``sN``, ``tN``, ``xuN``) come
+from linear-response TDDFT instead of GW-BSE, with the options in
+``qmregion.tddft`` and the same state tracking and relaxed densities
+(:doc:`tddft`); QP levels then are not available.
+
 Charged DFT states (``e``, ``h``) are refused. Their extra charge would be
 polarized in the QM/MM loop and screened a second time in GW. For ``xuN``
 the charge belongs to the reference: it polarizes the environment in the

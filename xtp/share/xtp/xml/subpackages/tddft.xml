@@ -1,0 +1,17 @@
+<tddft help="Linear-response TDDFT (adiabatic; LDA, GGA and global hybrids) on the DFT orbitals of the orb file, for closed shells (singlets and/or triplets) and unrestricted references, with the functional of the DFT run. Uses the BSE solvers and analysis with the Kohn-Sham energies, the unscreened Coulomb interaction scaled by the exact-exchange fraction in place of W, and the xc kernel f_xc on the integration grid (RI integrals in the auxiliary basis). The excitations are stored in their own group of the orb file (TDDFT), next to any GW-BSE data.">
+  <nroots help="Number of excitations" default="10" choices="int+"/>
+  <tda help="Tamm-Dancoff approximation instead of full linear response" default="false" choices="bool"/>
+  <spin help="Closed shells: singlets, triplets or both (ignored for unrestricted references)" default="singlets" choices="singlets,triplets,both"/>
+  <vmin help="Lowest occupied orbital (0-based) in the excitation space" default="0" choices="int+"/>
+  <ignore_corelevels help="Frozen core: leave the core levels (counted as for gwbse.ignore_corelevels, from corelevels.xml; none with ECPs) out of the excitation space and the three-center integrals, which saves memory; vmin is raised to the number of core levels" default="false" choices="bool"/>
+  <cmax help="Highest virtual orbital (0-based) in the excitation space; -1: all" default="-1" choices="int"/>
+  <auxbasisset help="Auxiliary basis for the RI integrals; empty: that of the DFT run (or aux-basisset)" default=""/>
+  <integration_grid help="Grid for the xc kernel; empty: that of the DFT run (or medium)" default=""/>
+  <print_weight help="Print transitions with at least this weight" default="0.1" choices="float+"/>
+  <davidson help="Davidson solver, as for the BSE">
+    <correction help="Davidson correction method" default="DPR" choices="DPR,OLSEN"/>
+    <tolerance help="Numerical tolerance" default="normal" choices="loose,normal,strict,lapack"/>
+    <update help="How large the search space" default="safe" choices="min,safe,max"/>
+    <maxiter help="Maximum iterations" default="50" choices="int+"/>
+  </davidson>
+</tddft>

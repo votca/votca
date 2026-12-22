@@ -18,6 +18,7 @@ software and manual versions match.
    implementation_notes
    gwbse_numerics
    excited_state_gradients
+   tddft
    vibronic_spectra
    transfer_theory
    transport_theory
@@ -76,6 +77,8 @@ running it, including those that depend on its options
    * - GW-BSE
      - [Wehner:2018]_, [Tirimbo:2020a]_; QSGW [vanSchilfgaarde:2006]_,
        SRG regularization [Marie:2023]_
+   * - Linear-response TDDFT (task ``tddft``, ``excitations tddft``)
+     - [Casida:1995]_
    * - BSE couplings, diabatization
      - [Wehner:2017]_; [Tirimbo:2024b]_
    * - DFT options

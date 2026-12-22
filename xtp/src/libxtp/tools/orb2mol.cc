@@ -13,6 +13,7 @@ void Orb2Mol::ParseOptions(const tools::Property& options) {
   nto_state_ = options.get(".nto").as<std::string>();
   convention_ = options.get(".convention").as<std::string>();
   nto_min_weight_ = options.get(".nto_min_weight").as<double>();
+  tddft_ = options.ifExistsReturnElseReturnDefault<bool>(".tddft", false);
   moldenfile_ = job_name_ + ".molden.input";
   orbfile_ = job_name_ + ".orb";
   xyzfile_ = job_name_ + ".xyz";
@@ -26,6 +27,10 @@ bool Orb2Mol::Run() {
   Orbitals orbitals;
   XTP_LOG(Log::error, log_) << "Loading data from " << orbfile_ << std::flush;
   orbitals.ReadFromCpt(orbfile_);
+  if (tddft_) {
+    XTP_LOG(Log::error, log_) << "Using the TDDFT excitations" << std::flush;
+    orbitals = orbitals.TDDFTView();
+  }
 
   XTP_LOG(Log::error, log_) << "Start parsing" << std::flush;
 
