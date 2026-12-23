@@ -55,7 +55,8 @@ Version 2026-dev
 -  Sigma models (exact, PRPA, PPMK), PRPA for UKS, symmetry labels and UKS stability analysis, NTOs (#1285)
 -  linear-response TDDFT (task tddft, RKS and UKS, full and TDA) with TDDFT states in the analysis tools, in QM/MM (excitations tddft) and relaxed TDDFT densities (#1286)
 -  window to write dftgwbse inputs and to look at and compare orb files (#1287)
-
+-  corelevels count fix (#1288)
+   
 Version 2026 (released 09.03.26)
 ================================
 
