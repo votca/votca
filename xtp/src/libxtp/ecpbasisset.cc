@@ -17,6 +17,9 @@
  *
  */
 
+// Standard includes
+#include <algorithm>
+
 // VOTCA includes
 #include <votca/tools/property.h>
 
@@ -95,6 +98,22 @@ const ECPElement& ECPBasisSet::getElement(std::string element_type) const {
   }
   const ECPElement& element = *((*itm).second);
   return element;
+}
+
+CoreLevelCounter::CoreLevelCounter(const std::string& ecp_name) {
+  corelevels_.Load("corelevels");
+  if (!ecp_name.empty()) {
+    ecp_.Load(ecp_name);
+    has_ecp_ = true;
+  }
+}
+
+Index CoreLevelCounter::CoreElectrons(const std::string& element) const {
+  Index ncore = corelevels_.getElement(element).getNcore();
+  if (has_ecp_ && ecp_.hasElement(element)) {
+    ncore -= ecp_.getElement(element).getNcore();
+  }
+  return std::max(ncore, Index(0));
 }
 
 std::ostream& operator<<(std::ostream& out, const ECPShell& shell) {

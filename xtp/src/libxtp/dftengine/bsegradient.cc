@@ -899,15 +899,16 @@ DFTEngine::BSEGradientResult DFTEngine::BSEExcitationGradient(
       const Eigen::MatrixXd& S = overlap.Matrix();
       Eigen::MatrixXd h = -(S * C_virt * Lvo * C_occ.transpose() * S);
       h = (h + h.transpose()).eval();
-      // the gradient error is linear in the Z residual: 1e-6 relative changed
-      // the forces of pyridine + 6 H2O by 1e-8 Ha/Bohr against 1e-8 (three
-      // iterations fewer), far below the FD agreement and optimizer thresholds
+      // the gradient error is linear in the Z residual: 1e-6 relative (the
+      // default of zvector_tolerance) changed the forces of pyridine + 6 H2O
+      // by 1e-8 Ha/Bohr against 1e-8 (three iterations fewer), far below the
+      // optimizer thresholds
       std::function<Eigen::MatrixXd(const Eigen::MatrixXd&)> extra;
       if (env_response) {
         extra = env_kernel;
       }
       std::vector<Eigen::MatrixXd> dP =
-          StaticResponse(orb, {h}, 1e-6, 200, extra);
+          StaticResponse(orb, {h}, in.zvector_tolerance, 200, extra);
       Zvo = 0.5 * C_virt.transpose() * S * dP[0] * S * C_occ;
     }
 

@@ -1,6 +1,9 @@
 <pseudopotential name="corelevels">
-  <!-- ncore: electrons in the frozen core (noble-gas core; for Ga-Kr and Ag
-       including the filled 3d shell, for Hg [Xe]4f14) -->
+  <!-- ncore: all-electron count of the frozen core: the noble-gas core,
+       except Sc-Zn [Ne] (3s3p stays in the response), Ga-Kr and Ag
+       [Ar]3d10, Hg [Xe]4f14; Rb, I and Xe [Kr] (the shallow 4d of I and
+       Xe stays in the response). Electrons replaced by an ECP are
+       subtracted per atom (CoreLevelCounter). -->
   <element name="H" lmax="0" ncore="0">
   </element>
   <element name="He" lmax="0" ncore="0">
@@ -41,6 +44,26 @@
   </element>
   <element name="Ca" lmax="0" ncore="18">
   </element>
+  <element name="Sc" lmax="0" ncore="10">
+  </element>
+  <element name="Ti" lmax="0" ncore="10">
+  </element>
+  <element name="V" lmax="0" ncore="10">
+  </element>
+  <element name="Cr" lmax="0" ncore="10">
+  </element>
+  <element name="Mn" lmax="0" ncore="10">
+  </element>
+  <element name="Fe" lmax="0" ncore="10">
+  </element>
+  <element name="Co" lmax="0" ncore="10">
+  </element>
+  <element name="Ni" lmax="0" ncore="10">
+  </element>
+  <element name="Cu" lmax="0" ncore="10">
+  </element>
+  <element name="Zn" lmax="0" ncore="10">
+  </element>
   <element name="Ga" lmax="0" ncore="28">
   </element>
   <element name="Ge" lmax="0" ncore="28">
@@ -53,7 +76,13 @@
   </element>
   <element name="Kr" lmax="0" ncore="28">
   </element>
+  <element name="Rb" lmax="0" ncore="36">
+  </element>
   <element name="Ag" lmax="0" ncore="28">
+  </element>
+  <element name="I" lmax="0" ncore="36">
+  </element>
+  <element name="Xe" lmax="0" ncore="36">
   </element>
   <element name="Hg" lmax="0" ncore="60">
   </element>

@@ -63,15 +63,13 @@ Index GWBSE::CountCoreLevels(const Orbitals& orb) {
       2 * orb.getNumberOfAlphaElectrons() == orb.getNumOfActiveElectrons()) {
     return orb.getActiveCoreLevels();
   }
-  if (!orb.hasECPName()) {
-    ECPBasisSet basis;
-    basis.Load("corelevels");
-    Index coreElectrons = 0;
-    for (const auto& atom : orb.QMAtoms()) {
-      coreElectrons += basis.getElement(atom.getElement()).getNcore();
-    }
-    ignored_corelevels = coreElectrons / 2;
+  // all-electron core per atom minus what an ECP already removes
+  const CoreLevelCounter corelevels(orb.getECPName());
+  Index coreElectrons = 0;
+  for (const auto& atom : orb.QMAtoms()) {
+    coreElectrons += corelevels.CoreElectrons(atom.getElement());
   }
+  ignored_corelevels = coreElectrons / 2;
   return ignored_corelevels;
 }
 
