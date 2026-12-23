@@ -281,6 +281,8 @@ inline void CheckGradient(const std::string& functional, const Windows& w,
   in.cmax = w.cmax;
   in.rpamin = w.rpamin;
   in.rpamax = w.rpamax;
+  // FD checks: the analytic side converged well below their tolerance
+  in.zvector_tolerance = 1e-9;
   in.X = X;
   in.Y = Y;
   in.energies_bse = eps.segment(w.vmin, w.cmax - w.vmin + 1) +
@@ -358,6 +360,8 @@ inline void CheckLevelGradients(const std::string& functional,
   in.cmax = w.cmax;
   in.rpamin = w.rpamin;
   in.rpamax = w.rpamax;
+  // FD checks: the analytic side converged well below their tolerance
+  in.zvector_tolerance = 1e-9;
   in.energies_bse = eps.segment(w.vmin, w.cmax - w.vmin + 1) +
                     ShiftBSE(nmo, homo).segment(w.vmin, w.cmax - w.vmin + 1);
   in.energies_rpa =
@@ -422,6 +426,8 @@ inline void CheckRelaxedDensities(const std::string& functional,
   in.cmax = w.cmax;
   in.rpamin = w.rpamin;
   in.rpamax = w.rpamax;
+  // FD checks: the analytic side converged well below their tolerance
+  in.zvector_tolerance = 1e-9;
   in.X = X;
   in.Y = Y;
   in.energies_bse = eps.segment(w.vmin, w.cmax - w.vmin + 1) +

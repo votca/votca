@@ -308,6 +308,12 @@ class DFTEngine {
     /// functional derivative) is taken by central differences of f_xc along
     /// the transition density. Relaxed density only (density_only).
     bool tddft = false;
+    /// relative residual at which the Z-vector (CPKS) solve stops. The
+    /// gradient and the relaxed densities are linear in the residual: 1e-6
+    /// is far below the optimizer thresholds; finite-difference checks use
+    /// a tighter value, so that their agreement does not depend on where
+    /// the iteration stops on a given platform
+    double zvector_tolerance = 1e-6;
   };
   struct BSEGradientResult {
     /// X^T H X from the rebuilt BSE Hamiltonian (equals the BSE eigenvalue)
