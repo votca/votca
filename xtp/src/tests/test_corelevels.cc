@@ -62,7 +62,8 @@ BOOST_AUTO_TEST_CASE(gwbse_count) {
   orb.QMAtoms().push_back(QMAtom(0, "C", Eigen::Vector3d::Zero()));
   orb.QMAtoms().push_back(QMAtom(1, "I", Eigen::Vector3d(4.0, 0, 0)));
   for (Index i = 0; i < 3; i++) {
-    orb.QMAtoms().push_back(QMAtom(2 + i, "H", Eigen::Vector3d(-1.0, i, 0)));
+    orb.QMAtoms().push_back(
+        QMAtom(2 + i, "H", Eigen::Vector3d(-1.0, double(i), 0.0)));
   }
   BOOST_CHECK_EQUAL(GWBSE::CountCoreLevels(orb), 1 + 18);
   orb.setECPName("def2-ecp");
