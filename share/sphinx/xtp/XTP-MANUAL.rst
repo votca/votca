@@ -20,6 +20,7 @@ software and manual versions match.
    excited_state_gradients
    tddft
    vibronic_spectra
+   xtp_gui_window
    transfer_theory
    transport_theory
    transport_simulations

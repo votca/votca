@@ -1,0 +1,332 @@
+<output>
+	<TDDFT auxbasis="aux-def2-svp" functional="XC_HYB_GGA_XC_PBEH" grid="medium" tda="false" units="eV">
+		<tddft_uks point_group="C2v" reference_S2="0.752533">
+			<level number="1">
+				<omega>+2.417523 </omega>
+				<S2>0.754258</S2>
+				<sym>A1</sym>
+				<f>+0.001518 </f>
+			</level>
+			<level number="2">
+				<omega>+6.584297 </omega>
+				<S2>0.754946</S2>
+				<sym>B2</sym>
+				<f>+0.000000 </f>
+			</level>
+			<level number="3">
+				<omega>+13.541707 </omega>
+				<S2>2.655527</S2>
+				<sym>B1</sym>
+				<f>+0.003735 </f>
+			</level>
+			<level number="4">
+				<omega>+14.721761 </omega>
+				<S2>0.752242</S2>
+				<sym>A1</sym>
+				<f>+0.021942 </f>
+			</level>
+			<level number="5">
+				<omega>+14.778622 </omega>
+				<S2>0.849575</S2>
+				<sym>B1</sym>
+				<f>+0.076475 </f>
+			</level>
+			<level number="6">
+				<omega>+15.162172 </omega>
+				<S2>2.661407</S2>
+				<sym>A2</sym>
+				<f>+0.003994 </f>
+			</level>
+		</tddft_uks>
+	</TDDFT>
+	<GWBSE DFTEnergy="-2063.419716 " point_group="C2v" units="eV">
+		<dft_alpha HOMO="4" LUMO="5">
+			<level number="0" sym="A1">
+				<dft_energy>-538.267640 </dft_energy>
+				<gw_energy>-552.993878 </gw_energy>
+				<qp_energy>-562.652962 </qp_energy>
+			</level>
+			<level number="1" sym="A1">
+				<dft_energy>-42.261656 </dft_energy>
+				<gw_energy>-45.078612 </gw_energy>
+				<qp_energy>-47.655372 </qp_energy>
+			</level>
+			<level number="2" sym="B2">
+				<dft_energy>-27.931859 </dft_energy>
+				<gw_energy>-31.953791 </gw_energy>
+				<qp_energy>-32.556635 </qp_energy>
+			</level>
+			<level number="3" sym="B1">
+				<dft_energy>-24.616417 </dft_energy>
+				<gw_energy>-28.027028 </gw_energy>
+				<qp_energy>-29.198882 </qp_energy>
+			</level>
+			<level number="4" sym="A1">
+				<dft_energy>-24.159177 </dft_energy>
+				<gw_energy>-27.815615 </gw_energy>
+				<qp_energy>-28.813056 </qp_energy>
+			</level>
+			<level number="5" sym="A1">
+				<dft_energy>-7.113345 </dft_energy>
+				<gw_energy>-4.194502 </gw_energy>
+				<qp_energy>-4.234863 </qp_energy>
+			</level>
+			<level number="6" sym="B2">
+				<dft_energy>-4.943884 </dft_energy>
+				<gw_energy>-1.860148 </gw_energy>
+				<qp_energy>-2.056791 </qp_energy>
+			</level>
+			<level number="7" sym="B2">
+				<dft_energy>+5.618247 </dft_energy>
+				<gw_energy>+9.477758 </gw_energy>
+				<qp_energy>+9.841221 </qp_energy>
+			</level>
+			<level number="8" sym="A1">
+				<dft_energy>+6.860273 </dft_energy>
+				<gw_energy>+10.793627 </gw_energy>
+				<qp_energy>+11.294837 </qp_energy>
+			</level>
+			<level number="9" sym="B1">
+				<dft_energy>+12.260216 </dft_energy>
+				<gw_energy>+16.975853 </gw_energy>
+				<qp_energy>+17.088981 </qp_energy>
+			</level>
+			<level number="10" sym="A1">
+				<dft_energy>+13.765179 </dft_energy>
+				<gw_energy>+18.419261 </gw_energy>
+				<qp_energy>+18.571231 </qp_energy>
+			</level>
+			<level number="11" sym="B2">
+				<dft_energy>+16.970703 </dft_energy>
+				<gw_energy>+21.034181 </gw_energy>
+				<qp_energy>+21.420863 </qp_energy>
+			</level>
+			<level number="12" sym="A1">
+				<dft_energy>+18.525624 </dft_energy>
+				<gw_energy>+22.603652 </gw_energy>
+				<qp_energy>+23.112330 </qp_energy>
+			</level>
+			<level number="13" sym="A2">
+				<dft_energy>+25.009266 </dft_energy>
+				<gw_energy>+29.957303 </gw_energy>
+				<qp_energy>+30.362979 </qp_energy>
+			</level>
+			<level number="14" sym="A1">
+				<dft_energy>+27.159834 </dft_energy>
+				<gw_energy>+31.956696 </gw_energy>
+				<qp_energy>+32.389637 </qp_energy>
+			</level>
+			<level number="15" sym="B1">
+				<dft_energy>+30.704139 </dft_energy>
+				<gw_energy>+35.989519 </gw_energy>
+				<qp_energy>+36.012841 </qp_energy>
+			</level>
+			<level number="16" sym="B2">
+				<dft_energy>+38.255627 </dft_energy>
+				<gw_energy>+41.311334 </gw_energy>
+				<qp_energy>+43.265620 </qp_energy>
+			</level>
+			<level number="17" sym="B2">
+				<dft_energy>+49.141699 </dft_energy>
+				<gw_energy>+58.129950 </gw_energy>
+				<qp_energy>+53.308251 </qp_energy>
+			</level>
+			<level number="18" sym="A1">
+				<dft_energy>+49.248318 </dft_energy>
+				<gw_energy>+51.721701 </gw_energy>
+				<qp_energy>+53.529068 </qp_energy>
+			</level>
+			<level number="19" sym="B1">
+				<dft_energy>+66.132804 </dft_energy>
+				<gw_energy>+72.726933 </gw_energy>
+				<qp_energy>+72.868285 </qp_energy>
+			</level>
+			<level number="20" sym="A2">
+				<dft_energy>+67.435766 </dft_energy>
+				<gw_energy>+78.377189 </gw_energy>
+				<qp_energy>+74.954329 </qp_energy>
+			</level>
+			<level number="21" sym="A1">
+				<dft_energy>+73.895224 </dft_energy>
+				<gw_energy>+84.976672 </gw_energy>
+				<qp_energy>+79.106397 </qp_energy>
+			</level>
+			<level number="22" sym="A1">
+				<dft_energy>+81.832039 </dft_energy>
+				<gw_energy>+91.215035 </gw_energy>
+				<qp_energy>+90.743893 </qp_energy>
+			</level>
+			<level number="23" sym="B2">
+				<dft_energy>+91.564348 </dft_energy>
+				<gw_energy>+102.015339 </gw_energy>
+				<qp_energy>+99.891471 </qp_energy>
+			</level>
+		</dft_alpha>
+		<dft_beta HOMO="3" LUMO="4">
+			<level number="0" sym="A1">
+				<dft_energy>-537.458416 </dft_energy>
+				<gw_energy>-551.962334 </gw_energy>
+				<qp_energy>-561.297343 </qp_energy>
+			</level>
+			<level number="1" sym="A1">
+				<dft_energy>-40.142421 </dft_energy>
+				<gw_energy>-44.092771 </gw_energy>
+				<qp_energy>-45.410539 </qp_energy>
+			</level>
+			<level number="2" sym="B2">
+				<dft_energy>-27.302061 </dft_energy>
+				<gw_energy>-31.276513 </gw_energy>
+				<qp_energy>-31.741245 </qp_energy>
+			</level>
+			<level number="3" sym="A1">
+				<dft_energy>-23.273262 </dft_energy>
+				<gw_energy>-26.884286 </gw_energy>
+				<qp_energy>-27.724653 </qp_energy>
+			</level>
+			<level number="4" sym="B1">
+				<dft_energy>-16.124142 </dft_energy>
+				<gw_energy>-11.479433 </gw_energy>
+				<qp_energy>-11.272851 </qp_energy>
+			</level>
+			<level number="5" sym="A1">
+				<dft_energy>-6.775763 </dft_energy>
+				<gw_energy>-3.930425 </gw_energy>
+				<qp_energy>-3.905484 </qp_energy>
+			</level>
+			<level number="6" sym="B2">
+				<dft_energy>-4.769951 </dft_energy>
+				<gw_energy>-1.689539 </gw_energy>
+				<qp_energy>-1.700314 </qp_energy>
+			</level>
+			<level number="7" sym="B2">
+				<dft_energy>+5.630122 </dft_energy>
+				<gw_energy>+9.567470 </gw_energy>
+				<qp_energy>+9.973874 </qp_energy>
+			</level>
+			<level number="8" sym="A1">
+				<dft_energy>+7.198703 </dft_energy>
+				<gw_energy>+12.403140 </gw_energy>
+				<qp_energy>+11.886001 </qp_energy>
+			</level>
+			<level number="9" sym="A1">
+				<dft_energy>+14.254991 </dft_energy>
+				<gw_energy>+19.089964 </gw_energy>
+				<qp_energy>+18.857289 </qp_energy>
+			</level>
+			<level number="10" sym="B1">
+				<dft_energy>+15.264816 </dft_energy>
+				<gw_energy>+17.514903 </gw_energy>
+				<qp_energy>+19.427521 </qp_energy>
+			</level>
+			<level number="11" sym="B2">
+				<dft_energy>+17.327219 </dft_energy>
+				<gw_energy>+21.372475 </gw_energy>
+				<qp_energy>+22.016676 </qp_energy>
+			</level>
+			<level number="12" sym="A1">
+				<dft_energy>+19.333793 </dft_energy>
+				<gw_energy>+22.852936 </gw_energy>
+				<qp_energy>+24.044131 </qp_energy>
+			</level>
+			<level number="13" sym="A2">
+				<dft_energy>+25.579001 </dft_energy>
+				<gw_energy>+30.903889 </gw_energy>
+				<qp_energy>+30.603232 </qp_energy>
+			</level>
+			<level number="14" sym="A1">
+				<dft_energy>+27.640515 </dft_energy>
+				<gw_energy>+32.271837 </gw_energy>
+				<qp_energy>+32.696660 </qp_energy>
+			</level>
+			<level number="15" sym="B1">
+				<dft_energy>+31.364985 </dft_energy>
+				<gw_energy>+36.248836 </gw_energy>
+				<qp_energy>+36.388578 </qp_energy>
+			</level>
+			<level number="16" sym="B2">
+				<dft_energy>+38.172910 </dft_energy>
+				<gw_energy>+41.387678 </gw_energy>
+				<qp_energy>+43.290750 </qp_energy>
+			</level>
+			<level number="17" sym="B2">
+				<dft_energy>+49.324946 </dft_energy>
+				<gw_energy>+58.415625 </gw_energy>
+				<qp_energy>+58.456788 </qp_energy>
+			</level>
+			<level number="18" sym="A1">
+				<dft_energy>+50.674644 </dft_energy>
+				<gw_energy>+52.471762 </gw_energy>
+				<qp_energy>+59.465915 </qp_energy>
+			</level>
+			<level number="19" sym="B1">
+				<dft_energy>+68.318737 </dft_energy>
+				<gw_energy>+74.996423 </gw_energy>
+				<qp_energy>+76.026688 </qp_energy>
+			</level>
+			<level number="20" sym="A2">
+				<dft_energy>+69.642112 </dft_energy>
+				<gw_energy>+80.294770 </gw_energy>
+				<qp_energy>+77.973979 </qp_energy>
+			</level>
+			<level number="21" sym="A1">
+				<dft_energy>+74.552224 </dft_energy>
+				<gw_energy>+84.387773 </gw_energy>
+				<qp_energy>+79.806405 </qp_energy>
+			</level>
+			<level number="22" sym="A1">
+				<dft_energy>+83.619729 </dft_energy>
+				<gw_energy>+92.801760 </gw_energy>
+				<qp_energy>+96.168351 </qp_energy>
+			</level>
+			<level number="23" sym="B2">
+				<dft_energy>+91.905201 </dft_energy>
+				<gw_energy>+102.393641 </gw_energy>
+				<qp_energy>+100.937780 </qp_energy>
+			</level>
+		</dft_beta>
+		<exciton_uks point_group="C2v" reference_S2="0.763717">
+			<level number="1">
+				<omega>+2.269703 </omega>
+				<S2>0.764796</S2>
+				<sym>A1</sym>
+				<f>+0.001304 </f>
+				<Trdipole gauge="length" unit="e*bohr">+0.1532 -0.0000 +0.0000</Trdipole>
+			</level>
+			<level number="2">
+				<omega>+6.482907 </omega>
+				<S2>0.758434</S2>
+				<sym>B2</sym>
+				<f>+0.000000 </f>
+				<Trdipole gauge="length" unit="e*bohr">+0.0000 +0.0000 +0.0000</Trdipole>
+			</level>
+			<level number="3">
+				<omega>+14.159975 </omega>
+				<S2>2.680248</S2>
+				<sym>B1</sym>
+				<f>+0.002962 </f>
+				<Trdipole gauge="length" unit="e*bohr">-0.0000 -0.0000 -0.0924</Trdipole>
+			</level>
+			<level number="4">
+				<omega>+15.169087 </omega>
+				<S2>0.763482</S2>
+				<sym>A1</sym>
+				<f>+0.021810 </f>
+				<Trdipole gauge="length" unit="e*bohr">+0.2423 -0.0000 -0.0000</Trdipole>
+			</level>
+			<level number="5">
+				<omega>+15.609261 </omega>
+				<S2>0.845927</S2>
+				<sym>B1</sym>
+				<f>+0.082452 </f>
+				<Trdipole gauge="length" unit="e*bohr">-0.0000 +0.0000 -0.4643</Trdipole>
+			</level>
+			<level number="6">
+				<omega>+15.795408 </omega>
+				<S2>2.712042</S2>
+				<sym>A2</sym>
+				<f>+0.002080 </f>
+				<Trdipole gauge="length" unit="e*bohr">-0.0000 +0.0733 +0.0000</Trdipole>
+			</level>
+		</exciton_uks>
+	</GWBSE>
+</output>
