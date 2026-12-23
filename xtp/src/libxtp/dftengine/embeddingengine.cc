@@ -99,17 +99,13 @@ bool DFTEngine::EvaluateActiveRegion(Orbitals& orb) {
     XTP_LOG(Log::error, *pLog_) << region.Format() << std::flush;
     // the cores of the active atoms are the only ones in the active space
     // (their localized core orbitals are assigned to the active region)
-    Index active_core_levels = 0;
-    if (!orb.hasECPName()) {
-      ECPBasisSet corelevels;
-      corelevels.Load("corelevels");
-      Index core_electrons = 0;
-      for (Index a : region.atoms) {
-        core_electrons +=
-            corelevels.getElement(orb.QMAtoms()[a].getElement()).getNcore();
-      }
-      active_core_levels = core_electrons / 2;
+    // (all-electron core per atom minus what an ECP already removes)
+    const CoreLevelCounter corelevels(orb.getECPName());
+    Index core_electrons = 0;
+    for (Index a : region.atoms) {
+      core_electrons += corelevels.CoreElectrons(orb.QMAtoms()[a].getElement());
     }
+    const Index active_core_levels = core_electrons / 2;
     orb.setActiveCoreLevels(active_core_levels);
     if (!region.added.empty()) {
       activeatoms = region.atoms;

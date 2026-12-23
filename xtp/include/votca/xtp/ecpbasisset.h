@@ -119,6 +119,10 @@ class ECPBasisSet {
 
   const ECPElement& getElement(std::string element_type) const;
 
+  bool hasElement(const std::string& element_type) const {
+    return elements_.count(element_type) > 0;
+  }
+
   std::map<std::string, std::shared_ptr<ECPElement> >::iterator begin() {
     return elements_.begin();
   }
@@ -142,6 +146,27 @@ class ECPBasisSet {
  private:
   std::string name_;
   std::map<std::string, std::shared_ptr<ECPElement> > elements_;
+};
+
+/**
+ * \brief Core electrons per atom that ignore_corelevels leaves out of the
+ * RPA, GW and BSE.
+ *
+ * corelevels.xml holds the all-electron core of each element. Electrons that
+ * an effective core potential already replaces are not in the orbitals and are
+ * subtracted, so only the remaining (semi)core orbitals are frozen. An empty
+ * ECP name means an all-electron calculation.
+ */
+class CoreLevelCounter {
+ public:
+  explicit CoreLevelCounter(const std::string& ecp_name);
+
+  Index CoreElectrons(const std::string& element) const;
+
+ private:
+  ECPBasisSet corelevels_;
+  ECPBasisSet ecp_;
+  bool has_ecp_ = false;
 };
 
 }  // namespace xtp
