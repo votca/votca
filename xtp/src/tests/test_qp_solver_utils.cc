@@ -18,6 +18,7 @@
 #define BOOST_TEST_MAIN
 #define BOOST_TEST_MODULE qp_solver_utils_test
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -78,6 +79,26 @@ struct TwoRootAcceptedFunc {
 
   double root1;
   double root2;
+};
+
+// f(w) = c + a Re[1/(w - z + i eta)] - w: one pole of Sigma_c at z with two
+// QP roots, one just above the pole (-0.398) and one below (-0.430). With
+// the shell nodes of the test the root above lies in the same shell interval
+// as the pole, without a net sign change across it.
+struct PoleFunc {
+  double c = -0.428;
+  double z = -0.40;
+  double a = 6e-5;
+  double eta = 1e-5;
+  double value(double omega, EvalStage /*stage*/) const {
+    const double x = omega - z;
+    return c + a * x / (x * x + eta * eta) - omega;
+  }
+  double deriv(double omega) const {
+    const double x = omega - z;
+    const double d = x * x + eta * eta;
+    return a * (eta * eta - x * x) / (d * d) - 1.0;
+  }
 };
 
 }  // namespace
@@ -433,6 +454,39 @@ BOOST_AUTO_TEST_CASE(refinement_terminates_without_root) {
     BOOST_CHECK(!RefineQPInterval(0.25, nan, 0.35, -1.0, f, 0.3, opt, brent));
     BOOST_CHECK(!RefineQPInterval(nan, 1.0, 0.35, -1.0, f, 0.3, opt, brent));
   }
+}
+
+// A root next to a pole of Sigma_c, in the same shell interval and without a
+// net sign change across it, is found: the shell interval is mini-scanned
+// because f falls by less than its width there. All roots are kept.
+BOOST_AUTO_TEST_CASE(windowed_solver_finds_root_next_to_pole) {
+  PoleFunc fqp;
+  SolverOptions opt;
+  opt.g_sc_limit = 1e-8;
+  opt.qp_full_window_half_width = 0.3;
+  opt.qp_dense_spacing = 0.002;
+  opt.qp_adaptive_shell_width = 0.025;
+
+  std::vector<RootCandidate> accepted_roots;
+  std::vector<RootCandidate> rejected_roots;
+  WindowDiagnostics diag;
+  boost::optional<double> root =
+      SolveQP_Grid_Windowed(fqp, -0.27, -0.57, 0.03, 1, opt, &diag,
+                            &accepted_roots, &rejected_roots, true);
+  BOOST_REQUIRE(root);
+  BOOST_REQUIRE_EQUAL(accepted_roots.size(), 2);
+  std::vector<double> omegas;
+  for (const RootCandidate& r : accepted_roots) {
+    omegas.push_back(r.omega);
+  }
+  std::sort(omegas.begin(), omegas.end());
+  const double u = std::sqrt(6e-5 + 0.014 * 0.014);
+  BOOST_CHECK_SMALL(omegas[0] - (-0.414 - u), 1e-6);
+  BOOST_CHECK_SMALL(omegas[1] - (-0.414 + u), 1e-5);
+  // the larger weight wins: the root below the pole (Z ~ 0.94)
+  BOOST_CHECK_SMALL(*root - (-0.414 - u), 1e-6);
+  // the pole crossing itself is refined and rejected (Z < 0)
+  BOOST_CHECK_GE(rejected_roots.size(), 1);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

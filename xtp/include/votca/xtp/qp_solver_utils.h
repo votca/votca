@@ -127,6 +127,13 @@ struct SolverOptions {
   double min_accepted_Z = 0.05;
   double max_accepted_Z = 1.5;
 
+  // Shell intervals that hold a pole of Sigma_c but no sign change are
+  // mini-scanned for a root next to the pole only within this distance of the
+  // search center (Ha): further out such roots are satellites, and the scan
+  // of every pole would triple the cost of the QP solution in dense pole
+  // regions. 0 switches it off.
+  double qp_pole_scan_halfwidth = 0.25;
+
   // Among accepted roots take the one closest to the reference frequency
   // (the previous iteration's solution) instead of the largest weight; set
   // for evGW iterations after the first with gw.qp_root_continuity.
@@ -612,108 +619,115 @@ boost::optional<double> SolveQP_Grid_Windowed(
   const Index n_shells =
       static_cast<Index>(std::ceil(max_shell_reach / shell_width));
 
+  // A shell interval is scanned in finer steps when the QP function changes
+  // sign across it, or when it falls by less than its width. Between poles of
+  // Sigma_c (positive weights) f(w) = e + Sigma_c(w) - w falls with slope
+  // dSigma_c/dw - 1 <= -1, so a smaller drop means a pole inside the
+  // interval, and next to a pole a root can lie in the same interval without
+  // a net sign change (f falls through zero, then jumps back up at the pole).
+  auto needs_search = [&](double a, double f_a, double b, double f_b) {
+    if (f_a * f_b < 0.0) {
+      return true;
+    }
+    const double dist = std::min(std::abs(a - center), std::abs(b - center));
+    return dist <= opt.qp_pole_scan_halfwidth && (f_b - f_a) > -(b - a);
+  };
+
+  struct LocalBracket {
+    double left = 0.0;
+    double f_left = 0.0;
+    double right = 0.0;
+    double f_right = 0.0;
+  };
+
+  // Deterministic mini-scan of [a, b] in nsteps steps: all sign changes and
+  // near-zero nodes.
+  auto mini_scan = [&](double a, double fa, double b, double fb, Index nsteps) {
+    std::vector<LocalBracket> brackets;
+    const double dx = (b - a) / static_cast<double>(nsteps);
+    {
+      std::vector<double> nodes;
+      for (Index i = 1; i < nsteps; ++i) {
+        nodes.push_back(a + static_cast<double>(i) * dx);
+      }
+      PrefetchIfAvailable(fqp, nodes, 0);
+    }
+    double x_prev = a;
+    double f_prev = fa;
+    for (Index i = 1; i <= nsteps; ++i) {
+      const double x_curr =
+          (i == nsteps) ? b : (a + static_cast<double>(i) * dx);
+      const double f_curr =
+          (i == nsteps) ? fb : fqp.value(x_curr, EvalStage::Scan);
+
+      // Standard sign change
+      if ((f_prev < 0.0 && f_curr > 0.0) || (f_prev > 0.0 && f_curr < 0.0)) {
+        brackets.push_back({x_prev, f_prev, x_curr, f_curr});
+      }
+
+      // Near-exact zero at the left node
+      if (std::abs(f_prev) <= opt.g_sc_limit && x_prev < x_curr) {
+        brackets.push_back({x_prev, f_prev, x_curr, f_curr});
+      }
+
+      // Near-exact zero at the right node
+      if (std::abs(f_curr) <= opt.g_sc_limit && x_prev < x_curr) {
+        brackets.push_back({x_prev, f_prev, x_curr, f_curr});
+      }
+
+      x_prev = x_curr;
+      f_prev = f_curr;
+    }
+    return brackets;
+  };
+
+  // Every root in the interval is refined and kept (not only the one nearest
+  // the center): the choice between roots is made afterwards by SelectRoot,
+  // on all of them.
   auto refine_and_store = [&](double a, double fa, double b, double fb,
                               Index shell_idx) {
     if (b < a) {
       std::swap(a, b);
       std::swap(fa, fb);
     }
-
-    // Deterministic local mini-scan inside the coarse sign-change interval.
-    // This restores much of the old dense-grid robustness while keeping the
-    // fast coarse search globally.
-    struct LocalBracket {
-      double left = 0.0;
-      double f_left = 0.0;
-      double right = 0.0;
-      double f_right = 0.0;
-      double midpoint() const { return 0.5 * (left + right); }
-    };
-
-    const Index local_substeps = 12;
-    std::vector<LocalBracket> local_brackets;
-    local_brackets.reserve(static_cast<std::size_t>(local_substeps));
-
-    if (b > a) {
-      const double dx = (b - a) / static_cast<double>(local_substeps);
-      {
-        std::vector<double> nodes;
-        for (Index i = 1; i < local_substeps; ++i) {
-          nodes.push_back(a + static_cast<double>(i) * dx);
-        }
-        PrefetchIfAvailable(fqp, nodes, 0);
-      }
-
-      double x_prev = a;
-      double f_prev = fa;
-
-      for (Index i = 1; i <= local_substeps; ++i) {
-        const double x_curr =
-            (i == local_substeps) ? b : (a + static_cast<double>(i) * dx);
-        const double f_curr =
-            (i == local_substeps) ? fb : fqp.value(x_curr, EvalStage::Scan);
-
-        // Standard sign change
-        if ((f_prev < 0.0 && f_curr > 0.0) || (f_prev > 0.0 && f_curr < 0.0)) {
-          local_brackets.push_back({x_prev, f_prev, x_curr, f_curr});
-        }
-
-        // Near-exact zero at the left node
-        if (std::abs(f_prev) <= opt.g_sc_limit && x_prev < x_curr) {
-          local_brackets.push_back({x_prev, f_prev, x_curr, f_curr});
-        }
-
-        // Near-exact zero at the right node
-        if (std::abs(f_curr) <= opt.g_sc_limit && x_prev < x_curr) {
-          local_brackets.push_back({x_prev, f_prev, x_curr, f_curr});
-        }
-
-        x_prev = x_curr;
-        f_prev = f_curr;
-      }
-    }
-
-    // Choose the local bracket deterministically:
-    // midpoint closest to the search center, tie-broken by lower left edge.
-    if (!local_brackets.empty()) {
-      auto best_it = local_brackets.begin();
-      double best_dist = std::abs(best_it->midpoint() - center);
-
-      for (auto it = local_brackets.begin() + 1; it != local_brackets.end();
-           ++it) {
-        const double dist = std::abs(it->midpoint() - center);
-        if (dist < best_dist - 1e-14 ||
-            (std::abs(dist - best_dist) <= 1e-14 && it->left < best_it->left)) {
-          best_it = it;
-          best_dist = dist;
-        }
-      }
-
-      a = best_it->left;
-      fa = best_it->f_left;
-      b = best_it->right;
-      fb = best_it->f_right;
-    }
-
-    auto cand_opt =
-        RefineQPInterval(a, fa, b, fb, fqp, frequency0, opt, use_brent);
-    if (!cand_opt) {
+    if (!(b > a)) {
       return;
     }
+    // 12 steps across a sign change (as before), 6 across a pole only
+    const Index nsteps = (fa * fb < 0.0) ? 12 : 6;
+    const std::vector<LocalBracket> local_brackets =
+        mini_scan(a, fa, b, fb, nsteps);
 
-    if (local_diag.first_interval_shell < 0) {
-      local_diag.first_interval_shell = shell_idx;
-    }
-    ++local_diag.intervals_found;
-
-    const RootCandidate& cand = cand_opt.value();
-    if (cand.accepted) {
-      if (local_diag.first_accepted_shell < 0) {
-        local_diag.first_accepted_shell = shell_idx;
+    for (const LocalBracket& br : local_brackets) {
+      auto cand_opt = RefineQPInterval(br.left, br.f_left, br.right, br.f_right,
+                                       fqp, frequency0, opt, use_brent);
+      if (!cand_opt) {
+        continue;
       }
-      accepted_roots.push_back(cand);
-    } else {
-      rejected_roots.push_back(cand);
+      const RootCandidate& cand = cand_opt.value();
+      // the near-zero brackets can repeat a root
+      const double tol = 2.0 * RootBracketTolerance(opt);
+      auto same = [&](const RootCandidate& r) {
+        return std::abs(r.omega - cand.omega) <= tol;
+      };
+      if (std::any_of(accepted_roots.begin(), accepted_roots.end(), same) ||
+          std::any_of(rejected_roots.begin(), rejected_roots.end(), same)) {
+        continue;
+      }
+
+      if (local_diag.first_interval_shell < 0) {
+        local_diag.first_interval_shell = shell_idx;
+      }
+      ++local_diag.intervals_found;
+
+      if (cand.accepted) {
+        if (local_diag.first_accepted_shell < 0) {
+          local_diag.first_accepted_shell = shell_idx;
+        }
+        accepted_roots.push_back(cand);
+      } else {
+        rejected_roots.push_back(cand);
+      }
     }
   };
 
@@ -747,9 +761,10 @@ boost::optional<double> SolveQP_Grid_Windowed(
     const double delta = double(shell) * shell_width;
 
     // Each shell adds one point to the left and one to the right of the
-    // center. Whenever a sign change is detected between neighboring samples,
-    // that interval is refined by bisection or Brent and the resulting root is
-    // classified as accepted or rejected using the Z-based acceptance test.
+    // center. Whenever a sign change or a pole (needs_search) is detected
+    // between neighboring samples, that interval is mini-scanned, every root
+    // in it refined by bisection or Brent and classified as accepted or
+    // rejected using the Z-based acceptance test.
 
     if (left_active) {
       const double omega_left = center - delta;
@@ -758,7 +773,8 @@ boost::optional<double> SolveQP_Grid_Windowed(
                                 fqp.value(omega_left, EvalStage::Scan)};
         added_this_shell = true;
 
-        if (left_prev.fval * left_curr.fval < 0.0) {
+        if (needs_search(left_curr.omega, left_curr.fval, left_prev.omega,
+                         left_prev.fval)) {
           refine_and_store(left_curr.omega, left_curr.fval, left_prev.omega,
                            left_prev.fval, shell);
         }
@@ -775,7 +791,8 @@ boost::optional<double> SolveQP_Grid_Windowed(
                                  fqp.value(omega_right, EvalStage::Scan)};
         added_this_shell = true;
 
-        if (right_prev.fval * right_curr.fval < 0.0) {
+        if (needs_search(right_prev.omega, right_prev.fval, right_curr.omega,
+                         right_curr.fval)) {
           refine_and_store(right_prev.omega, right_prev.fval, right_curr.omega,
                            right_curr.fval, shell);
         }
@@ -792,7 +809,8 @@ boost::optional<double> SolveQP_Grid_Windowed(
 
   if (left_prev.omega > left_limit + 1e-12) {
     SamplePoIndex left_end{left_limit, fqp.value(left_limit, EvalStage::Scan)};
-    if (left_end.fval * left_prev.fval < 0.0) {
+    if (needs_search(left_end.omega, left_end.fval, left_prev.omega,
+                     left_prev.fval)) {
       refine_and_store(left_end.omega, left_end.fval, left_prev.omega,
                        left_prev.fval, local_diag.shells_explored + 1);
     }
@@ -801,7 +819,8 @@ boost::optional<double> SolveQP_Grid_Windowed(
   if (right_prev.omega < right_limit - 1e-12) {
     SamplePoIndex right_end{right_limit,
                             fqp.value(right_limit, EvalStage::Scan)};
-    if (right_prev.fval * right_end.fval < 0.0) {
+    if (needs_search(right_prev.omega, right_prev.fval, right_end.omega,
+                     right_end.fval)) {
       refine_and_store(right_prev.omega, right_prev.fval, right_end.omega,
                        right_end.fval, local_diag.shells_explored + 1);
     }
