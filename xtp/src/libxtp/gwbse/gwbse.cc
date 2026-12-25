@@ -745,6 +745,15 @@ void GWBSE::Initialize(tools::Property& options) {
       "gw.qsgw_hartree_screened", true);
   gwopt_.reaction_shift_in_g = options.ifExistsReturnElseReturnDefault<bool>(
       "gw.reaction_shift_in_g", true);
+  gwopt_.qsgw_mapping =
+      options.ifExistsReturnElseReturnDefault<std::string>("gw.qsgw_mapping",
+                                                          "ksf1");
+  if (gwopt_.qsgw_mapping != "ksf1" && gwopt_.qsgw_mapping != "ksf2" &&
+      gwopt_.qsgw_mapping != "ksf2_zero") {
+    throw std::runtime_error(
+        "gw.qsgw_mapping must be ksf1, ksf2 or ksf2_zero, got " +
+        gwopt_.qsgw_mapping);
+  }
   gwopt_.qsgw_regularization =
       options.ifExistsReturnElseReturnDefault<std::string>(
           "gw.qsgw_regularization", "eta");
@@ -1563,6 +1572,7 @@ bool GWBSE::Evaluate() {
       gwopt_uks.qsgw_max_virt_correction = gwopt_.qsgw_max_virt_correction;
       gwopt_uks.qsgw_hartree_update = gwopt_.qsgw_hartree_update;
       gwopt_uks.qsgw_hartree_screened = gwopt_.qsgw_hartree_screened;
+      gwopt_uks.qsgw_mapping = gwopt_.qsgw_mapping;
       gwopt_uks.qsgw_regularization = gwopt_.qsgw_regularization;
       gwopt_uks.qsgw_srg_s = gwopt_.qsgw_srg_s;
 

@@ -8,6 +8,7 @@
 #include <boost/format.hpp>
 #include <votca/tools/constants.h>
 
+#include <cstdlib>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -22,6 +23,8 @@
 #include "votca/xtp/citations.h"
 #include "votca/xtp/environmentscreening.h"
 #include "votca/xtp/gw_uks.h"
+#include "qsgw_mapping.h"
+#include "qsgw_slopes.h"
 #include "votca/xtp/memorybudget.h"
 #include "votca/xtp/newton_rapson.h"
 #include "votca/xtp/projected_rpa.h"
@@ -1591,6 +1594,8 @@ Eigen::VectorXd GW_UKS::HartreeKernelDensity(bool screened) const {
 }
 
 void GW_UKS::CalculateQSGW() {
+  if (std::getenv("VOTCA_XTP_QSGW_RESPONSE"))
+    throw std::runtime_error("Experimental QSGW response requires RKS");
   XTP_LOG(Log::error, log_)
       << TimeStamp() << " Starting UKS QSGW self-consistency loop"
       << std::flush;
@@ -1646,6 +1651,8 @@ void GW_UKS::CalculateQSGW() {
   if (window_trimmed) {
     ConfigureSigma(qsgw_qpmax);
   }
+  XTP_LOG(Log::error, log_) << TimeStamp() << "  QSGW mapping: "
+                            << opt_.qsgw_mapping << std::flush;
   if (opt_.qsgw_regularization == "srg") {
     citations::Cite("Marie:2023");
     XTP_LOG(Log::error, log_)
@@ -1774,6 +1781,7 @@ void GW_UKS::CalculateQSGW() {
 
   Eigen::VectorXd S_in;
   bool converged = false;
+  SlopeTrace slopes;
   for (Index iter = 0; iter < opt_.qsgw_max_iterations; ++iter) {
     // integrals in the current QP orbitals of each spin
     for (std::size_t si = 0; si < 2; ++si) {
@@ -1823,12 +1831,12 @@ void GW_UKS::CalculateQSGW() {
       const Eigen::MatrixXd X = core_x(si);
       Sx += U[si].transpose() * X * U[si];
       ((si == 0) ? Sigma_x_alpha_ : Sigma_x_beta_) = Sx;
-      Eigen::MatrixXd tilde = Sx;
-      if (opt_.qsgw_regularization == "srg") {
-        tilde += sg.CalcCorrelationSRG(e_qp[si], opt_.qsgw_srg_s);
-      } else {
-        tilde += sg.CalcCorrelationOffDiag(e_qp[si]);
-        tilde.diagonal() += sg.CalcCorrelationDiag(e_qp[si]);
+      const Index homo = si == 0 ? opt_.homo_alpha : opt_.homo_beta;
+      Eigen::MatrixXd tilde = Sx + QSGWStaticCorrelation(
+          sg, e_qp[si], homo - opt_.qpmin + 1, opt_.qsgw_mapping,
+          opt_.qsgw_regularization, opt_.qsgw_srg_s);
+      if (slopes) {
+        slopes.Write(sg, e_qp[si], opt_, iter, si == 0 ? "A" : "B", homo);
       }
       if (sigma_reac[si].size() > 0) {
         tilde += sigma_reac[si];

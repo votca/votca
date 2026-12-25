@@ -166,6 +166,7 @@ class GW {
     // 1/2 Re[Sigma(e_p) + Sigma(e_q)] with denominators t/(t^2 + eta^2);
     // "srg" = the similarity-renormalization-group form of Marie and Loos,
     // Hermitian by construction, regularized by the flow parameter s (1/Ha^2)
+    std::string qsgw_mapping = "ksf1";
     std::string qsgw_regularization = "eta";
     double qsgw_srg_s = 500.0;
     // RPA energies of levels outside the GW window (OutOfWindowShift)

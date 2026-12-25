@@ -179,6 +179,34 @@ double Sigma_PPMK::AccumulateDiag(Index gw_level, double frequency,
   return sum;
 }
 
+PoleSlope Sigma_PPMK::FrozenSlope(Index level, double frequency, double s) const {
+  PoleSlope result;
+  const auto poles = OffPoles();
+  const auto& M = Mmn_[level + opt_.qpmin - opt_.rpamin];
+  for (Index j = 0; j < K_; ++j) {
+    for (Index i = 0; i < M.cols(); ++i) {
+      const double fac = pole_fac_[std::size_t(j)](i);
+      if (fac == 0.) continue;
+      const double omega = pole_omega_[std::size_t(j)](i);
+      for (Index m = 0; m < M.rows(); ++m) {
+        const double z = poles.energies(m) + (m < poles.n_occ ? -omega : omega);
+        result.Add(frequency, z, fac * M(m, i) * M(m, i), poles.eta, s, m, i, j);
+      }
+    }
+  }
+  if (offdiag_) {
+    for (Index k = 0; k < poles.nmodes(); ++k) {
+      for (Index m = 0; m < poles.nlevels(); ++m) {
+        const double omega = poles.omegas(k);
+        const double z = poles.energies(m) + (m < poles.n_occ ? -omega : omega);
+        result.Add(frequency, z, off_w_(m + poles.nlevels() * k, level),
+                   poles.eta, s, m, k, -2);
+      }
+    }
+  }
+  return result;
+}
+
 double Sigma_PPMK::CalcCorrelationDiagElement(Index gw_level,
                                               double frequency) const {
   CountDiagEval();

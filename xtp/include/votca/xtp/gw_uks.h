@@ -107,6 +107,7 @@ class GW_UKS {
     double qsgw_max_virt_correction = 0.5;
     bool qsgw_hartree_update = true;
     bool qsgw_hartree_screened = true;
+    std::string qsgw_mapping = "ksf1";
     std::string qsgw_regularization = "eta";
     double qsgw_srg_s = 500.0;
   };
