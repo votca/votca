@@ -33,6 +33,7 @@
 #include "votca/xtp/gw.h"
 #include "votca/xtp/memorybudget.h"
 #include "votca/xtp/newton_rapson.h"
+#include "votca/xtp/qsgw_convergence.h"
 #include "votca/xtp/rpa.h"
 #include "votca/xtp/screening_update.h"
 #include "votca/xtp/sigma_dump.h"
@@ -1324,6 +1325,13 @@ void GW::CalculateQSGW() {
   }
 
   Eigen::VectorXd e_qp = e_qp_full.head(qsgw_qptotal);
+  if (opt_.qsgw_seed == "ks") {
+    // KS Green's function as the start (the seed run only set the trim)
+    e_qp = dft_energies_.segment(opt_.qpmin, qsgw_qptotal);
+    XTP_LOG(Log::error, log_)
+        << TimeStamp() << "  QSGW starts from the KS energies (qsgw_seed ks)"
+        << std::flush;
+  }
   qsgw_rotation_ = Eigen::MatrixXd::Identity(qsgw_qptotal, qsgw_qptotal);
 
   if (opt_.sigma_integration == "cda") {
@@ -1596,13 +1604,24 @@ void GW::CalculateQSGW() {
     const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es =
         diagonalise(S_next, iter);
     const double diff_max = (es.eigenvalues() - e_qp).cwiseAbs().maxCoeff();
+    const double delta_g =
+        QSGWGreensFunctionChange(es.eigenvalues(), e_qp, nocc_w, opt_.eta);
     XTP_LOG(Log::error, log_)
         << TimeStamp() << "  QSGW iter " << iter
         << "  max|dE_QP| = " << diff_max * votca::tools::conv::hrt2ev
         << " eV  max|Sigma_out - Sigma_in| = "
-        << residual * votca::tools::conv::hrt2ev << " eV" << std::flush;
+        << residual * votca::tools::conv::hrt2ev << " eV  dG(0) = " << delta_g
+        << (boost::format("  HOMO %1$.6f LUMO %2$.6f eV") %
+            (nocc_w > 0 ? es.eigenvalues()(homo_w) * tools::conv::hrt2ev : 0.0) %
+            (nvirt_w > 0 ? es.eigenvalues()(nocc_w) * tools::conv::hrt2ev : 0.0))
+               .str()
+        << std::flush;
 
-    if (residual < opt_.qsgw_sc_limit && diff_max < opt_.qsgw_sc_limit) {
+    const bool done =
+        (opt_.qsgw_convergence == "greens_function")
+            ? (iter > 0 && delta_g < opt_.qsgw_g_limit)
+            : (residual < opt_.qsgw_sc_limit && diff_max < opt_.qsgw_sc_limit);
+    if (done) {
       XTP_LOG(Log::error, log_) << TimeStamp() << "  QSGW converged in "
                                 << iter + 1 << " iterations." << std::flush;
       converged = true;

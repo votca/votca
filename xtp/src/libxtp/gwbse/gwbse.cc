@@ -719,6 +719,23 @@ void GWBSE::Initialize(tools::Property& options) {
       "gw.qsgw_max_iterations", 50);
   gwopt_.qsgw_sc_limit =
       options.ifExistsReturnElseReturnDefault<double>("gw.qsgw_sc_limit", 1e-5);
+  gwopt_.qsgw_convergence =
+      options.ifExistsReturnElseReturnDefault<std::string>(
+          "gw.qsgw_convergence", "energies");
+  if (gwopt_.qsgw_convergence != "energies" &&
+      gwopt_.qsgw_convergence != "greens_function") {
+    throw std::runtime_error(
+        "gw.qsgw_convergence must be energies or greens_function, got " +
+        gwopt_.qsgw_convergence);
+  }
+  gwopt_.qsgw_g_limit =
+      options.ifExistsReturnElseReturnDefault<double>("gw.qsgw_g_limit", 1e-7);
+  gwopt_.qsgw_seed = options.ifExistsReturnElseReturnDefault<std::string>(
+      "gw.qsgw_seed", "g0w0");
+  if (gwopt_.qsgw_seed != "g0w0" && gwopt_.qsgw_seed != "ks") {
+    throw std::runtime_error("gw.qsgw_seed must be g0w0 or ks, got " +
+                             gwopt_.qsgw_seed);
+  }
   gwopt_.qsgw_max_virt_correction =
       options.ifExistsReturnElseReturnDefault<double>(
           "gw.qsgw_max_virt_correction", 0.5);
@@ -761,7 +778,10 @@ void GWBSE::Initialize(tools::Property& options) {
   if (gwopt_.do_qsgw) {
     XTP_LOG(Log::error, *pLog_)
         << " QSGW enabled: max_iter=" << gwopt_.qsgw_max_iterations
-        << " sc_limit=" << gwopt_.qsgw_sc_limit << " Ha"
+        << " convergence=" << gwopt_.qsgw_convergence
+        << ((gwopt_.qsgw_convergence == "greens_function")
+                ? " g_limit=" + std::to_string(gwopt_.qsgw_g_limit)
+                : " sc_limit=" + std::to_string(gwopt_.qsgw_sc_limit) + " Ha")
         << " max_virt_correction=" << gwopt_.qsgw_max_virt_correction << " Ha ("
         << gwopt_.qsgw_max_virt_correction * 27.2114 << " eV)" << std::flush;
   }
@@ -1537,6 +1557,9 @@ bool GWBSE::Evaluate() {
       gwopt_uks.qp_grid_search_mode = gwopt_.qp_grid_search_mode;
       gwopt_uks.qsgw_max_iterations = gwopt_.qsgw_max_iterations;
       gwopt_uks.qsgw_sc_limit = gwopt_.qsgw_sc_limit;
+      gwopt_uks.qsgw_convergence = gwopt_.qsgw_convergence;
+      gwopt_uks.qsgw_g_limit = gwopt_.qsgw_g_limit;
+      gwopt_uks.qsgw_seed = gwopt_.qsgw_seed;
       gwopt_uks.qsgw_max_virt_correction = gwopt_.qsgw_max_virt_correction;
       gwopt_uks.qsgw_hartree_update = gwopt_.qsgw_hartree_update;
       gwopt_uks.qsgw_hartree_screened = gwopt_.qsgw_hartree_screened;
