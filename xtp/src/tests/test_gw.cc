@@ -35,6 +35,7 @@
 #include "votca/xtp/environmentscreening.h"
 #include "votca/xtp/gw.h"
 #include "../libxtp/gwbse/qsgw_mapping.h"
+#include "../libxtp/gwbse/qsgw_downfold.h"
 #include "../libxtp/self_energy_evaluators/sigma_ppmk.h"
 #include "../libxtp/gwbse/qsgw_response.h"
 #include "votca/xtp/gw_uks.h"
@@ -2533,6 +2534,45 @@ BOOST_AUTO_TEST_CASE(qsgw_sigma_dump) {
   CheckQSGWDump("exact", 16, 0.2, 0);
   CheckQSGWDump("exact", 16, 0.1, -1);
   libint2::finalize();
+}
+
+BOOST_AUTO_TEST_CASE(qsgw_frozen_block_rotation) {
+  QSGWDownfold fold(1, true);
+  Eigen::MatrixXd h(2, 2);
+  h << -1., 0.1, 0.1, 1.;
+  // The sign of T matters for the reconstructed orbitals, even though
+  // either sign gives the same two second-order eigenvalues.
+  const double t = -0.05;
+  Eigen::Matrix2d u;
+  u << std::cos(t), -std::sin(t), std::sin(t), std::cos(t);
+  Eigen::Vector2d e(-1.005, 1.005);
+  const Eigen::Matrix2d ref = u * e.asDiagonal() * u.transpose();
+  BOOST_CHECK_SMALL((fold.Reconstruct(h) - ref).norm(), 1.e-13);
+  h(1, 1) = 3.;
+  BOOST_CHECK_SMALL((fold.Reconstruct(h) - ref).norm(), 1.e-13);
+  h(0, 0) = 1.;
+  BOOST_CHECK_THROW(fold.Reconstruct(h), std::runtime_error);
+  h(0, 0) = 0.99;
+  BOOST_CHECK_THROW(fold.Reconstruct(h), std::runtime_error);
+}
+
+BOOST_AUTO_TEST_CASE(qsgw_partial_srg_pairs) {
+  Eigen::VectorXd levels(2), modes(1), freq(3);
+  levels << -0.5, 0.3;
+  modes << 0.4;
+  freq << -0.4, 0.2, 0.8;
+  const double r[][2] = {{0.3, 0.5}, {-0.1, 0.6}, {0.4, -0.5}};
+  std::vector<Sigma_base::DiagPoleForm> forms;
+  for (const auto& a : r)
+    forms.push_back({{levels, 1, modes, 0.}, a, nullptr, 2.});
+  const auto full = Sigma_base::SRGFromPoleForms(forms, freq, 500.);
+  Eigen::MatrixXd partial = Eigen::MatrixXd::Constant(3, 3, 7.);
+  QSGWUpdatePairs(forms, freq, 500., {0, 1, 0}, partial);
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      BOOST_CHECK_SMALL(partial(i, j) - ((i == 1 || j == 1) ? full(i, j) : 7.),
+                        1.e-13);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

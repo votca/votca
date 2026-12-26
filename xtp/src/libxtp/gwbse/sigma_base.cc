@@ -36,6 +36,8 @@
 #include "votca/xtp/sigma_pair_contraction.h"
 #include "votca/xtp/threecenter.h"
 
+#include "qsgw_downfold.h"
+
 namespace votca {
 namespace xtp {
 
@@ -234,8 +236,16 @@ Eigen::MatrixXd Sigma_base::CalcCorrelationSRG(
 Eigen::MatrixXd Sigma_base::SRGFromPoleForms(
     const std::vector<DiagPoleForm>& forms, const Eigen::VectorXd& frequencies,
     double s) {
+  Eigen::MatrixXd result(frequencies.size(), frequencies.size());
+  QSGWUpdatePairs(forms, frequencies, s, {}, result);
+  return result;
+}
+
+void QSGWUpdatePairs(const std::vector<Sigma_base::DiagPoleForm>& forms,
+                     const Eigen::VectorXd& frequencies, double s,
+                     const std::vector<char>& active, Eigen::MatrixXd& result) {
   const Index qptotal = Index(forms.size());
-  const DiagPoleForm& first = forms.front();
+  const Sigma_base::DiagPoleForm& first = forms.front();
   const ExactPoles& poles = first.poles;
   const Index B = poles.nlevels();
   const Index S = poles.nmodes();
@@ -258,7 +268,7 @@ Eigen::MatrixXd Sigma_base::SRGFromPoleForms(
   // mmap/munmap, whose serialisation on the address-space lock left most
   // threads waiting in the kernel. The per-level arrays d1 = w1 - z and
   // c r1 are per-thread buffers.
-  Eigen::MatrixXd result(qptotal, qptotal);
+
   const double* zp = z.data();
   const double* cp = c.data();
   const double prefactor = first.prefactor;
@@ -275,6 +285,7 @@ Eigen::MatrixXd Sigma_base::SRGFromPoleForms(
         cr1(p) = cp[p] * r1[p];
       }
       for (Index n2 = 0; n2 <= n1; ++n2) {
+        if (!active.empty() && !active[n1] && !active[n2]) continue;
         const double* r2 = forms[std::size_t(n2)].residues;
         const double w2 = frequencies(n2);
         double sum = 0.0;
@@ -293,7 +304,6 @@ Eigen::MatrixXd Sigma_base::SRGFromPoleForms(
       }
     }
   }
-  return result;
 }
 
 Eigen::MatrixXd Sigma_base::CalcCorrelationOffDiag(

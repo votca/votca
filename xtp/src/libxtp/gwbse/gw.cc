@@ -44,6 +44,8 @@
 #include "votca/xtp/sigma_dump.h"
 #include "votca/xtp/sigmafactory.h"
 
+#include "qsgw_downfold.h"
+
 namespace votca {
 namespace xtp {
 
@@ -1564,6 +1566,54 @@ void GW::CalculateQSGW() {
     stages << std::setprecision(16)
            << "iter\tstage\ts\tres_Ha\tdE_Ha\tadvance\tat_limit\tconverged\n";
   }
+  // Experimental restricted SRG-qsGW only. Keep the full GW range for G and W.
+  Index active = 0;
+  bool warm_fold = false;
+  const bool all_pairs = std::getenv("VOTCA_XTP_QSGW_DOWNFOLD_ALL") != nullptr;
+  if (const char* window = std::getenv("VOTCA_XTP_QSGW_DOWNFOLD_EV")) {
+    char* end = nullptr;
+    const double width = std::strtod(window, &end);
+    if (!(width > 0.) || !std::isfinite(width) || *end || diagnostics ||
+        response.Enabled() || window_trimmed || opt_.qpmax != opt_.rpamax ||
+        opt_.qsgw_regularization != "srg" || opt_.qsgw_mapping != "ksf1" ||
+        opt_.sigma_integration != "prpa" ||
+        opt_.qsgw_convergence != "energies" || !opt_.qsgw_hartree_update ||
+        nocc_w < 1 || nvirt_w < 1 || reaction_field_.size() ||
+        keep_screening_data_)
+      throw std::runtime_error(
+          "Downfolding requires positive eV, full-range isolated RKS PRPA SRG "
+          "KSF1, Hartree update and energy convergence without diagnostics");
+    const auto ks = dft_energies_.segment(opt_.qpmin, nlab);
+    active = nocc_w + 1;
+    while (active < nlab &&
+           ks(active) <= ks(nocc_w) + width / tools::conv::hrt2ev)
+      ++active;
+    const double edge = ks(active - 1);
+    while (active < nlab && ks(active) - edge < 5.e-4) ++active;
+    if (active == nlab)
+      throw std::runtime_error("No external levels for QSGW downfolding");
+    if (const char* path = std::getenv("VOTCA_XTP_QSGW_DOWNFOLD_START")) {
+      std::ifstream input(path, std::ios::binary);
+      Eigen::MatrixXd h(nlab, nlab);
+      if (!input.read(reinterpret_cast<char*>(h.data()),
+                      sizeof(double) * nflat) ||
+          input.peek() != EOF || !h.allFinite() ||
+          !h.isApprox(h.transpose(), 1.e-10))
+        throw std::runtime_error("Invalid initial KS-basis QSGW Hamiltonian");
+      Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> init(h);
+      if (init.info() != Eigen::Success)
+        throw std::runtime_error("Initial QSGW eigensolve failed");
+      qsgw_rotation_ = init.eigenvectors();
+      e_qp = init.eigenvalues();
+      rpa_.UpdateRPAInputEnergies(dft_energies_, e_qp, opt_.qpmin);
+      warm_fold = true;
+    }
+    XTP_LOG(Log::error, log_)
+        << " Experimental frozen-block QSGW: active " << active << " of "
+        << nlab << ", all pairs " << all_pairs << ", supplied start "
+        << warm_fold << ". Residual refers to approximate map." << std::flush;
+  }
+  QSGWDownfold fold(active, all_pairs);
   SlopeTrace slopes;
   double previous = std::numeric_limits<double>::infinity();
   int cooldown = 0;
@@ -1586,7 +1636,7 @@ void GW::CalculateQSGW() {
         Mmn_[m] = Mmn_orig[m];
       }
       Mmn_.RestoreAuxFrame(aux_frame_orig);
-      if (iter > 0) {
+      if (iter > 0 || warm_fold) {
         Mmn_.RotateOrbitals(frame, opt_.qpmin, qsgw_qpmax);
       }
 
@@ -1612,9 +1662,14 @@ void GW::CalculateQSGW() {
 
       // ── Step 2: S_out, the symmetrised static self-energy in the QP basis
       // (energies(i) is the energy of QP orbital i), then in the DFT-MO basis
-      Eigen::MatrixXd tilde_Sigma = Sigma_x_ + QSGWStaticCorrelation(
-          *sigma_, energies, nocc_w, opt_.qsgw_mapping, opt_.qsgw_regularization,
-          current_s);
+      Eigen::MatrixXd tilde_Sigma = Sigma_x_;
+      if (fold.Enabled()) {
+        tilde_Sigma += fold.Correlation(*sigma_, energies, frame, current_s);
+      } else {
+        tilde_Sigma +=
+            QSGWStaticCorrelation(*sigma_, energies, nocc_w, opt_.qsgw_mapping,
+                                  opt_.qsgw_regularization, current_s);
+      }
       if (report && slopes) {
         auto stage_opt = opt_;
         stage_opt.qsgw_srg_s = current_s;
@@ -1711,6 +1766,12 @@ void GW::CalculateQSGW() {
             << reac_text
             << (boost::format(" eV  occ-virt rotation %1$.3f deg") % angle).str()
             << std::flush;
+      }
+      if (fold.Enabled()) {
+        tilde_Sigma = fold.Reconstruct(H0 + tilde_Sigma) - H0;
+        XTP_LOG(Log::error, log_)
+            << " Downfold SRG pairs " << fold.Pairs() << " of "
+            << nlab * (nlab + 1) / 2 << std::flush;
       }
       return Eigen::Map<const Eigen::VectorXd>(tilde_Sigma.data(), nflat);
     };

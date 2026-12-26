@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include "votca/xtp/sigma_base.h"
+#include <Eigen/Dense>
+#include <cmath>
+#include <stdexcept>
+#include <vector>
+
+namespace votca {
+namespace xtp {
+
+// Internal pair kernel. Entries with two inactive indices retain their
+// supplied values in the *current* QP frame.
+void QSGWUpdatePairs(const std::vector<Sigma_base::DiagPoleForm>& forms,
+                     const Eigen::VectorXd& frequencies, double s,
+                     const std::vector<char>& active, Eigen::MatrixXd& result);
+
+class QSGWDownfold {
+ public:
+  using I = Eigen::Index;
+  using M = Eigen::MatrixXd;
+  QSGWDownfold(I active, bool all) : n_(active), all_(all) {}
+  bool Enabled() const { return n_ > 0; }
+  I Pairs() const { return pairs_; }
+  // The QP orbitals can reorder or mix across the KS partition. Reuse
+  // only the low-overlap part of the original correlation operator.
+  M Correlation(const Sigma_base& sigma, const Eigen::VectorXd& e, const M& u,
+                double s) {
+    const I N = e.size();
+    pairs_ = N * (N + 1) / 2;
+    if (!initial_.size() || all_) {
+      M c = sigma.CalcCorrelationSRG(e, s);
+      if (!initial_.size()) initial_ = u * c * u.transpose();
+      return c;
+    }
+    std::vector<char> mask(N);
+    I skipped = 0;
+    for (I i = 0; i < N; ++i) {
+      mask[i] = u.col(i).head(n_).squaredNorm() >= 0.01;
+      if (!mask[i]) ++skipped;
+    }
+    pairs_ -= skipped * (skipped + 1) / 2;
+    M c = u.transpose() * initial_ * u;
+    std::vector<Sigma_base::DiagPoleForm> forms;
+    forms.reserve(N);
+    for (I i = 0; i < N; ++i) forms.push_back(sigma.PoleForm(i));
+    QSGWUpdatePairs(forms, e, s, mask, c);
+    return c;
+  }
+
+  // PT2 in the eigenbases of the two diagonal blocks. Use the SVD of
+  // T to exponentiate [0,-T; T^T,0] as orthogonal plane rotations.
+  M Reconstruct(const M& h) {
+    const I m = h.rows() - n_;
+    if (n_ <= 0 || m <= 0 || h.cols() != h.rows())
+      throw std::runtime_error("Invalid downfolding partition");
+    if (!b_.size()) {
+      Eigen::SelfAdjointEigenSolver<M> b(h.bottomRightCorner(m, m));
+      if (b.info() != Eigen::Success)
+        throw std::runtime_error("External eigensolve failed");
+      b_ = b.eigenvectors();
+      eb_ = b.eigenvalues();
+    }
+    Eigen::SelfAdjointEigenSolver<M> a(h.topLeftCorner(n_, n_));
+    if (a.info() != Eigen::Success)
+      throw std::runtime_error("Active eigensolve failed");
+    const M c = a.eigenvectors().transpose() * h.topRightCorner(n_, m) * b_;
+    M t = c;
+    for (I j = 0; j < m; ++j)
+      for (I i = 0; i < n_; ++i) {
+        const double gap = a.eigenvalues()(i) - eb_(j);
+        if (std::abs(gap) < 1.e-9)
+          throw std::runtime_error(
+              "Degenerate blocks in QSGW downfolding; increase active window");
+        t(i, j) /= gap;
+      }
+    Eigen::JacobiSVD<M> svd(t, Eigen::ComputeThinU | Eigen::ComputeThinV);
+    if (svd.info() != Eigen::Success || svd.singularValues().maxCoeff() > 0.5)
+      throw std::runtime_error(
+          "Large QSGW downfolding rotation; increase active window");
+    const auto& l = svd.matrixU();
+    const auto& r = svd.matrixV();
+    const Eigen::VectorXd cm = svd.singularValues().array().cos() - 1.;
+    const Eigen::VectorXd sn = svd.singularValues().array().sin();
+    M u = M::Identity(n_ + m, n_ + m);
+    u.topLeftCorner(n_, n_).noalias() += l * cm.asDiagonal() * l.transpose();
+    u.bottomRightCorner(m, m).noalias() += r * cm.asDiagonal() * r.transpose();
+    u.topRightCorner(n_, m).noalias() = -l * sn.asDiagonal() * r.transpose();
+    u.bottomLeftCorner(m, n_) = -u.topRightCorner(n_, m).transpose();
+    u.topRows(n_) = (a.eigenvectors() * u.topRows(n_)).eval();
+    u.bottomRows(m) = (b_ * u.bottomRows(m)).eval();
+    M d = t * c.transpose(), f = t.transpose() * c;
+    M aa = 0.5 * (d + d.transpose()), bb = -0.5 * (f + f.transpose());
+    aa.diagonal() += a.eigenvalues();
+    bb.diagonal() += eb_;
+    M y = u.leftCols(n_) * aa * u.leftCols(n_).transpose();
+    y.noalias() += u.rightCols(m) * bb * u.rightCols(m).transpose();
+    return 0.5 * (y + y.transpose());
+  }
+
+ private:
+  I n_, pairs_ = 0;
+  bool all_;
+  M initial_, b_;
+  Eigen::VectorXd eb_;
+};
+}  // namespace xtp
+}  // namespace votca
