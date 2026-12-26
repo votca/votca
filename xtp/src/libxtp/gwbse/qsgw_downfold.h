@@ -3,6 +3,10 @@
 #include "votca/xtp/sigma_base.h"
 #include <Eigen/Dense>
 #include <cmath>
+#include <iomanip>
+#include <limits>
+#include <sstream>
+#include <string>
 #include <stdexcept>
 #include <vector>
 
@@ -48,6 +52,9 @@ class QSGWDownfold {
     return c;
   }
 
+  // Zero-based indices in the separate block eigenbases, energies in Ha.
+  const std::string& RotationReport() const { return report_; }
+
   // PT2 in the eigenbases of the two diagonal blocks. Use the SVD of
   // T to exponentiate [0,-T; T^T,0] as orthogonal plane rotations.
   M Reconstruct(const M& h) {
@@ -66,18 +73,44 @@ class QSGWDownfold {
       throw std::runtime_error("Active eigensolve failed");
     const M c = a.eigenvectors().transpose() * h.topRightCorner(n_, m) * b_;
     M t = c;
+    double minimum = std::numeric_limits<double>::infinity();
+    I imin = 0, jmin = 0;
+    for (I j = 0; j < m; ++j)
+      for (I i = 0; i < n_; ++i) {
+        const double gap = std::abs(a.eigenvalues()(i) - eb_(j));
+        if (gap < minimum) {
+          minimum = gap;
+          imin = i;
+          jmin = j;
+        }
+      }
+    std::ostringstream msg;
+    msg << std::setprecision(12) << "QSGW rotation min_gap_Ha=" << minimum
+        << " min_i=" << imin << " min_j=" << jmin
+        << " min_C_Ha=" << c(imin, jmin);
+    if (minimum < 1.e-9) {
+      report_ = msg.str() + " status=degenerate";
+      throw std::runtime_error(report_);
+    }
     for (I j = 0; j < m; ++j)
       for (I i = 0; i < n_; ++i) {
         const double gap = a.eigenvalues()(i) - eb_(j);
-        if (std::abs(gap) < 1.e-9)
-          throw std::runtime_error(
-              "Degenerate blocks in QSGW downfolding; increase active window");
         t(i, j) /= gap;
       }
     Eigen::JacobiSVD<M> svd(t, Eigen::ComputeThinU | Eigen::ComputeThinV);
-    if (svd.info() != Eigen::Success || svd.singularValues().maxCoeff() > 0.5)
-      throw std::runtime_error(
-          "Large QSGW downfolding rotation; increase active window");
+    if (svd.info() != Eigen::Success || !svd.singularValues().allFinite()) {
+      report_ = msg.str() + " status=svd_failed";
+      throw std::runtime_error(report_);
+    }
+    const double sigma = svd.singularValues().maxCoeff();
+    I ipeak, jpeak;
+    const double peak = t.cwiseAbs().maxCoeff(&ipeak, &jpeak);
+    msg << " sigma=" << sigma << " peak=" << peak << " i=" << ipeak
+        << " j=" << jpeak << " A_Ha=" << a.eigenvalues()(ipeak)
+        << " B_Ha=" << eb_(jpeak) << " C_Ha=" << c(ipeak, jpeak)
+        << " status=" << (sigma > 0.5 ? "large" : "ok");
+    report_ = msg.str();
+    if (sigma > 0.5) throw std::runtime_error(report_);
     const auto& l = svd.matrixU();
     const auto& r = svd.matrixV();
     const Eigen::VectorXd cm = svd.singularValues().array().cos() - 1.;
@@ -101,6 +134,7 @@ class QSGWDownfold {
  private:
   I n_, pairs_ = 0;
   bool all_;
+  std::string report_;
   M initial_, b_;
   Eigen::VectorXd eb_;
 };

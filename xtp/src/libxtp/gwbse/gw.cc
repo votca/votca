@@ -1769,6 +1769,7 @@ void GW::CalculateQSGW() {
       }
       if (fold.Enabled()) {
         tilde_Sigma = fold.Reconstruct(H0 + tilde_Sigma) - H0;
+        XTP_LOG(Log::error, log_) << " " << fold.RotationReport() << std::flush;
         XTP_LOG(Log::error, log_)
             << " Downfold SRG pairs " << fold.Pairs() << " of "
             << nlab * (nlab + 1) / 2 << std::flush;

@@ -2556,6 +2556,22 @@ BOOST_AUTO_TEST_CASE(qsgw_frozen_block_rotation) {
   BOOST_CHECK_THROW(fold.Reconstruct(h), std::runtime_error);
 }
 
+BOOST_AUTO_TEST_CASE(qsgw_rotation_diagnostics) {
+  QSGWDownfold fold(1, false);
+  Eigen::MatrixXd h = Eigen::MatrixXd::Zero(3, 3);
+  h(1, 1) = h(2, 2) = 1.;
+  h(0, 1) = h(1, 0) = 0.5;
+  BOOST_CHECK_NO_THROW(fold.Reconstruct(h));
+  BOOST_CHECK(fold.RotationReport().find("status=ok") != std::string::npos);
+  // Individually safe entries can violate the singular-value bound together.
+  h(0, 1) = h(1, 0) = h(0, 2) = h(2, 0) = 0.4;
+  BOOST_CHECK_THROW(fold.Reconstruct(h), std::runtime_error);
+  BOOST_CHECK(fold.RotationReport().find("status=large") != std::string::npos);
+  h(0, 0) = 1.;
+  BOOST_CHECK_THROW(fold.Reconstruct(h), std::runtime_error);
+  BOOST_CHECK(fold.RotationReport().find("status=degenerate") != std::string::npos);
+}
+
 BOOST_AUTO_TEST_CASE(qsgw_partial_srg_pairs) {
   Eigen::VectorXd levels(2), modes(1), freq(3);
   levels << -0.5, 0.3;
