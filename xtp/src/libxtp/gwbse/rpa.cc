@@ -237,6 +237,28 @@ ProjectedRPASolution RPA::ProjectedSolution(const Eigen::VectorXd& frequencies,
   const Index ntrans = rpasize + npoles;
   const Index naux = Mmn_.auxsize();
 
+  if (output == ProjectedRPAOutput::ScreeningModes) {
+    // sums over the transitions hole by hole, without the matrix M
+    auto response = [&](const std::function<Eigen::ArrayXd(
+                            const Eigen::ArrayXd&)>& weight) {
+      Eigen::MatrixXd sum = ResponseSum([&](Index m, Eigen::VectorXd& w) {
+        w = weight(energies_.tail(n_unocc).array() - energies_(m));
+      });
+      if (npoles > 0) {
+        // the additional poles as transitions (calculate_epsilon)
+        const Eigen::VectorXd w = weight(Mmn_.AdditionalPoleEnergies().array());
+        const Eigen::MatrixXd C = Mmn_.AdditionalPoleVectors();
+        sum.noalias() += C * w.asDiagonal() * C.transpose();
+      }
+      return sum;
+    };
+    auto solution = SolveProjectedRPAModes(ntrans, 4.0, response, frequencies,
+                                           tol, log_, "RKS");
+    if (solution) {
+      return std::move(*solution);
+    }
+  }
+
   // transition energies Delta (= A-B) and integrals M, rows as in
   // Calculate_H2p_AmB: the (v, c) transitions, then the additional poles
   const Eigen::VectorXd delta = Calculate_H2p_AmB();

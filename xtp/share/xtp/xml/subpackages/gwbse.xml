@@ -34,7 +34,7 @@
       <poles help="K: the projection uses 2K imaginary frequencies (0 and K-1 below, K above fit_nu); W is exact at them. 3 is sub-0.1 meV at the frontier and within a few meV over +-10 eV (acenes); 2 is about 1.5x cheaper with 0.1-0.3 meV frontier errors" default="3" choices="int+" />
       <fit_nu help="middle imaginary frequency" default="1.0" unit="Hartree" choices="float+" />
       <fit_ratio help="ratio of neighbouring frequencies: nu_l = fit_nu * fit_ratio^(l - K), l = 1..2K-1" default="2.0" choices="float+" />
-      <tol help="truncation of the projection subspace: singular values below tol times the largest are dropped (at least 1e-7, the resolution of the Gram matrix)" default="1e-3" choices="float+" />
+      <tol help="truncation of the projection subspace: singular values below tol times the largest are dropped (at least 1e-7, the resolution of the Gram matrix). For small values or many poles a basis in the space of transitions has to be stored, which needs much more memory (see the log)" default="1e-3" choices="float+" />
     </prpa>
     <eta help="small parameter eta of the Green's function" default="1e-3" unit="Hartree" choices="float+" />
     <alpha help="parameter to smooth residue and integral calculation for the contour deformation technique" default="1e-3" choices="float" />

@@ -23,6 +23,7 @@
 
 // Standard includes
 #include <functional>
+#include <optional>
 
 // Local VOTCA includes
 #include "eigen.h"
@@ -65,6 +66,41 @@ ProjectedRPASolution SolveProjectedRPA(
     const Eigen::VectorXd& frequencies, double tol, Logger& log,
     const std::string& label,
     ProjectedRPAOutput output = ProjectedRPAOutput::TransitionVectors);
+
+/// The matrix sum_t M_t^T w(Delta_t) M_t over all transitions t (aux x aux)
+/// for weights w given as a function of the transition energies.
+using ProjectedRPAResponseSum = std::function<Eigen::MatrixXd(
+    const std::function<Eigen::ArrayXd(const Eigen::ArrayXd&)>& weight)>;
+
+/**
+ * \brief Poles and screening modes of the projected RPA without any array in
+ * the space of transitions.
+ *
+ * With A = Delta^1/2 M, H = Delta^2 + f A A^T, z = nu^2, the resolvent blocks
+ * of SolveProjectedRPA are B_l = (H + z_l)^-1 A. With
+ *   P_l = A^T (Delta^2 + z_l)^-1 A,  eps_l = 1 + f P_l,
+ *   F_l = A^T B_l = P_l eps_l^-1
+ * all matrices needed for the projection follow from aux-sized sums:
+ *   B_i^T B_j = (F_i - F_j) / (z_j - z_i)            (i != j)
+ *   B_l^T B_l = eps_l^-1 A^T (Delta^2 + z_l)^-2 A eps_l^-1
+ *   B_i^T H B_j = F_i - z_j B_i^T B_j .
+ * The orthonormal basis is held as coefficients x in the blocks, and its
+ * directions are selected as in SolveProjectedRPA. Memory: 2 aux^2 per
+ * frequency, about 2K aux x r coefficients and r x r matrices for the
+ * reduced eigenproblem. Only modes is populated in the result.
+ *
+ * The norms of the basis vectors are sums x^T B^T B x with rounding errors of
+ * about epsilon |x|^2, and |x| grows as the threshold tol is lowered or
+ * frequencies are added. If this estimate exceeds 1e-4 nothing is returned,
+ * and SolveProjectedRPA with a basis stored in the space of transitions has
+ * to be used. (Deviations between the two in diagonal G0W0 levels: below
+ * 0.01 meV up to 50 eV for estimates up to 2e-5, high virtual levels start
+ * to change at 3e-4.)
+ */
+std::optional<ProjectedRPASolution> SolveProjectedRPAModes(
+    Index transitions, double coupling_prefactor,
+    const ProjectedRPAResponseSum& response, const Eigen::VectorXd& frequencies,
+    double tol, Logger& log, const std::string& label);
 
 /// The imaginary frequencies of the projection: 0 and
 /// nu * ratio^(l - poles), l = 1 .. 2 poles - 1

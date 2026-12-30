@@ -359,6 +359,22 @@ BOOST_AUTO_TEST_CASE(inactive_poles_in_the_rpa_pair_problem) {
           InverseSPD(rpa.calculate_epsilon_i(nu)) - one;
       BOOST_CHECK_SMALL(MaxDiff(from_poles, direct), 1e-8);
     }
+    // projected RPA: screening modes against the transition vectors
+    const Eigen::Vector2d freq(0.0, 1.0);
+    const RPA::rpa_eigensolution vectors =
+        rpa.Diagonalize_H2p_Projected(freq, 1e-3);
+    const Eigen::MatrixXd Zp = M.transpose() * vectors.XpY;
+    const ProjectedRPASolution modes =
+        rpa.ProjectedSolution(freq, 1e-3, ProjectedRPAOutput::ScreeningModes);
+    BOOST_REQUIRE_EQUAL(modes.omega.size(), vectors.omega.size());
+    for (double nu : {0.0, 0.3, 1.7}) {
+      auto W = [&](const Eigen::VectorXd& O, const Eigen::MatrixXd& z) {
+        const Eigen::VectorXd g = O.array() / (O.array().square() + nu * nu);
+        return Eigen::MatrixXd(z * g.asDiagonal() * z.transpose());
+      };
+      BOOST_CHECK_SMALL(
+          MaxDiff(W(modes.omega, modes.modes), W(vectors.omega, Zp)), 1e-8);
+    }
   };
   check_pair_problem();
   const Eigen::MatrixXd U =

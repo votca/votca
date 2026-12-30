@@ -389,6 +389,28 @@ ProjectedRPASolution RPA_UKS::ProjectedSolution(
         "RPA_UKS: the projected RPA needs eps(i nu) at arbitrary frequencies; "
         "an additional response (stream_rpa) is not supported with it.");
   }
+  if (output == ProjectedRPAOutput::ScreeningModes) {
+    // sums over the transitions of both spins, without the stacked integrals
+    auto response =
+        [&](const std::function<Eigen::ArrayXd(const Eigen::ArrayXd&)>&
+                weight) {
+          return ResponseSum([&](bool beta, Index m, Eigen::VectorXd& w) {
+            const Eigen::VectorXd& energies =
+                beta ? energies_beta_ : energies_alpha_;
+            const Index n_unocc = rpamax_ - (beta ? homo_beta_ : homo_alpha_);
+            w = weight(energies.tail(n_unocc).array() - energies(m));
+          });
+        };
+    const Index transitions =
+        (homo_alpha_ + 1 - rpamin_) * (rpamax_ - homo_alpha_) +
+        (homo_beta_ + 1 - rpamin_) * (rpamax_ - homo_beta_);
+    auto solution =
+        SolveProjectedRPAModes(transitions, kUKSApBPrefactor, response,
+                               proj_frequencies_, proj_tol_, log_, "UKS");
+    if (solution) {
+      return std::move(*solution);
+    }
+  }
   // C = Delta^1/2 (Delta + 2 M M^T) Delta^1/2 as in Diagonalize_H2p
   // (kUKSApBPrefactor; alpha and beta transitions explicit)
   return SolveProjectedRPA(
