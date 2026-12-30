@@ -56,6 +56,7 @@ Version 2026-dev
 -  linear-response TDDFT (task tddft, RKS and UKS, full and TDA) with TDDFT states in the analysis tools, in QM/MM (excitations tddft) and relaxed TDDFT densities (#1286)
 -  window to write dftgwbse inputs and to look at and compare orb files (#1287)
 -  corelevels count fix (#1288)
+-  improve GW root finding (#1289)
    
 Version 2026 (released 09.03.26)
 ================================
