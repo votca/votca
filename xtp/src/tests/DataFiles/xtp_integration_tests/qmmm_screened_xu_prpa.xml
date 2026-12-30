@@ -25,6 +25,8 @@
 						<tol>1e-7</tol>
 					</prpa>
 					<do_qsgw>true</do_qsgw>
+					<qsgw_regularization>srg</qsgw_regularization>
+					<qsgw_srg_s>100</qsgw_srg_s>
 				</gw>
 			</gwbse>
 			<statetracker>

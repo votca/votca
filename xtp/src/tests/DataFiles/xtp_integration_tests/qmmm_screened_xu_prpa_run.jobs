@@ -18,7 +18,7 @@
 		<output>
 			<regions>
 				<region Tot_charge="1.000000e+00" id="0" size="1" type="qmregion">
-					<E_total>-1073.804433</E_total>
+					<E_total>-1072.708993</E_total>
 					<Initial_State>XU1</Initial_State>
 					<Final_State>XU1</Final_State>
 				</region>
@@ -34,13 +34,13 @@
 					<E_total>0.168423</E_total>
 				</region>
 			</regions>
-			<E_tot>-1072.896673</E_tot>
+			<E_tot>-1071.801233</E_tot>
 			<Compute_Time>9</Compute_Time>
 			<Total_Charge>1.000000</Total_Charge>
 			<Iterations>4</Iterations>
 			<E_ground>-1081.580746</E_ground>
 			<screened_site_energies>
-				<xu>8.684074</xu>
+				<xu>9.779513</xu>
 				<state>XU1</state>
 			</screened_site_energies>
 		</output>

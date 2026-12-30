@@ -431,12 +431,10 @@ if(RUN_XTP_INTEGRATIONTESTS)
     set_tests_properties(integration_Compare_xtp_parallel_qmmm_screened_xu_output PROPERTIES DEPENDS integration_Run_xtp_parallel_qmmm_screened_xu)
   endif()
 
-  # qmmm_screened_xu with the pole form of Sigma_c and QSGW (from G0W0):
-  # the environment's reaction field through the dressed integrals into the
-  # full RPA (exact) and into the projected one (prpa). The projection uses
-  # the full transition space here (5 poles, tol 1e-7), so both tests have
-  # the same reference energy (xu 8.684074 eV); with the default tol 1e-3
-  # prpa differs by 15 meV on this 112-transition system.
+  # Screened UKS QSGW from G0W0 with the reaction field in the dressed
+  # integrals. PRPA spans all 112 transitions here, so both variants must
+  # reproduce the same excitation. Use SRG (s = 100) because the default
+  # eta iteration can reach the cap without a stable excitation energy.
   foreach(_v qsgw prpa)
     set(RUNPATH ${CMAKE_CURRENT_BINARY_DIR}/Run_xtp_parallel_qmmm_screened_xu_${_v})
     file(MAKE_DIRECTORY ${RUNPATH})
@@ -449,7 +447,8 @@ if(RUN_XTP_INTEGRATIONTESTS)
     execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/QC_FILES ${RUNPATH}/QC_FILES)
     execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${REFPATH}/MP_FILES ${RUNPATH}/MP_FILES)
     add_test(NAME integration_Run_xtp_parallel_qmmm_screened_xu_${_v} COMMAND xtp_parallel -e qmmm -o qmmm_screened_xu_${_v}.xml -f state.hdf5 -x 1 -t 1 -j run WORKING_DIRECTORY ${RUNPATH})
-    set_tests_properties(integration_Run_xtp_parallel_qmmm_screened_xu_${_v} PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_REQUIRED qmmm_screened_xu_${_v}_jobs TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT})
+    set_tests_properties(integration_Run_xtp_parallel_qmmm_screened_xu_${_v} PROPERTIES ENVIRONMENT "VOTCASHARE=${VOTCASHARE_DIR}" FIXTURES_REQUIRED qmmm_screened_xu_${_v}_jobs TIMEOUT ${VOTCA_LONG_TEST_TIMEOUT}
+      FAIL_REGULAR_EXPRESSION "QSGW did not converge")
     if(HAS_XML_COMPARE)
       add_test(NAME integration_Compare_xtp_parallel_qmmm_screened_xu_${_v}_output COMMAND ${Python_EXECUTABLE} $<TARGET_FILE:VOTCA::votca_compare_xml> ${REFPATH}/qmmm_screened_xu_${_v}_run.jobs ${RUNPATH}/qmmm_screened_xu_${_v}.jobs --ignore-tag Compute_Time --ignore-tag host --ignore-tag time --atol 1e-5 --rtol 1e-6 --tag-tol E_total:1e-6:2e-3 --tag-tol E_tot:1e-6:2e-3 --tag-tol E_ground:1e-6:2e-3 --tag-tol xu:1e-6:2e-3 WORKING_DIRECTORY ${RUNPATH})
       set_tests_properties(integration_Compare_xtp_parallel_qmmm_screened_xu_${_v}_output PROPERTIES DEPENDS integration_Run_xtp_parallel_qmmm_screened_xu_${_v})
