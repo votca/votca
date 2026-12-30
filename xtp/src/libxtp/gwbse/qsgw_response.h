@@ -252,7 +252,10 @@ class QSGWResponse {
     if (probe_)
       slopes.maxCoeff(&p);
     else {
-      M rq = u.transpose() * Eigen::Map<const M>(r.data(), n, n) * u;
+      // Evaluate the inner product first: GCC on aarch64 reports a false
+      // -Wmaybe-uninitialized for the lazily nested (u^T * Map) * u.
+      const M ru = Eigen::Map<const M>(r.data(), n, n) * u;
+      M rq = u.transpose() * ru;
       V score =
           rq.rowwise().norm().array() * (1. + slopes.array().abs().min(2.));
       score.maxCoeff(&p);

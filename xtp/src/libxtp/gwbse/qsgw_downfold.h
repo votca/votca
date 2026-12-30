@@ -84,7 +84,8 @@ class QSGWDownfold {
     Eigen::SelfAdjointEigenSolver<M> a(h.topLeftCorner(n_, n_));
     if (a.info() != Eigen::Success)
       throw std::runtime_error("Active eigensolve failed");
-    const M c = a.eigenvectors().transpose() * h.topRightCorner(n_, m) * b_;
+    const M hb = h.topRightCorner(n_, m) * b_;
+    const M c = a.eigenvectors().transpose() * hb;
     M t = c;
     double minimum = std::numeric_limits<double>::infinity();
     I imin = 0, jmin = 0;
