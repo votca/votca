@@ -576,6 +576,14 @@ BOOST_AUTO_TEST_CASE(qsgw_mapping_frequencies) {
     BOOST_CHECK_EQUAL(original(0, 0), reg == "eta" ? -4. : -24.);
     BOOST_CHECK(middle.diagonal().isApprox(original.diagonal()));
     BOOST_CHECK(zero.diagonal().isApprox(original.diagonal()));
+    const Eigen::VectorXd solved = Eigen::Vector3d(0.1, 0.2, 0.3);
+    for (const std::string mode : {"ksf1", "ksf2", "ksf2_zero"}) {
+      auto expected = map(mode, 2);
+      expected.diagonal() = solved;
+      const auto dqp =
+          QSGWStaticCorrelation(Probe{}, e, 2, mode, reg, 3., &solved);
+      BOOST_CHECK(dqp.isApprox(expected));
+    }
     BOOST_CHECK_THROW(map("ksf2", 0), std::runtime_error);
     BOOST_CHECK_THROW(map("ksf2", 3), std::runtime_error);
     BOOST_CHECK_THROW(map("unknown", 2), std::runtime_error);

@@ -571,6 +571,7 @@ boost::optional<double> SolveQP_Grid_Windowed(
   struct SamplePoIndex {
     double omega = 0.0;
     double fval = 0.0;
+    double radius = 0.0;
   };
 
   WindowDiagnostics local_diag;
@@ -625,12 +626,18 @@ boost::optional<double> SolveQP_Grid_Windowed(
   // dSigma_c/dw - 1 <= -1, so a smaller drop means a pole inside the
   // interval, and next to a pole a root can lie in the same interval without
   // a net sign change (f falls through zero, then jumps back up at the pole).
-  auto needs_search = [&](double a, double f_a, double b, double f_b) {
-    if (f_a * f_b < 0.0) {
+  // Keep the nominal shell radius. Subtracting the center from a rounded
+  // grid point can put a boundary shell on opposite sides of the cutoff
+  // after a one-ulp change in the reference energy.
+  auto needs_search = [&](const SamplePoIndex& inner,
+                          const SamplePoIndex& outer) {
+    if (inner.fval * outer.fval < 0.0) {
       return true;
     }
-    const double dist = std::min(std::abs(a - center), std::abs(b - center));
-    return dist <= opt.qp_pole_scan_halfwidth && (f_b - f_a) > -(b - a);
+    const double drop = inner.omega < outer.omega ? inner.fval - outer.fval
+                                                  : outer.fval - inner.fval;
+    return inner.radius <= opt.qp_pole_scan_halfwidth &&
+           drop < std::abs(outer.omega - inner.omega);
   };
 
   struct LocalBracket {
@@ -770,11 +777,10 @@ boost::optional<double> SolveQP_Grid_Windowed(
       const double omega_left = center - delta;
       if (omega_left >= left_limit) {
         SamplePoIndex left_curr{omega_left,
-                                fqp.value(omega_left, EvalStage::Scan)};
+                                fqp.value(omega_left, EvalStage::Scan), delta};
         added_this_shell = true;
 
-        if (needs_search(left_curr.omega, left_curr.fval, left_prev.omega,
-                         left_prev.fval)) {
+        if (needs_search(left_prev, left_curr)) {
           refine_and_store(left_curr.omega, left_curr.fval, left_prev.omega,
                            left_prev.fval, shell);
         }
@@ -788,11 +794,10 @@ boost::optional<double> SolveQP_Grid_Windowed(
       const double omega_right = center + delta;
       if (omega_right <= right_limit) {
         SamplePoIndex right_curr{omega_right,
-                                 fqp.value(omega_right, EvalStage::Scan)};
+                                 fqp.value(omega_right, EvalStage::Scan), delta};
         added_this_shell = true;
 
-        if (needs_search(right_prev.omega, right_prev.fval, right_curr.omega,
-                         right_curr.fval)) {
+        if (needs_search(right_prev, right_curr)) {
           refine_and_store(right_prev.omega, right_prev.fval, right_curr.omega,
                            right_curr.fval, shell);
         }
@@ -809,8 +814,7 @@ boost::optional<double> SolveQP_Grid_Windowed(
 
   if (left_prev.omega > left_limit + 1e-12) {
     SamplePoIndex left_end{left_limit, fqp.value(left_limit, EvalStage::Scan)};
-    if (needs_search(left_end.omega, left_end.fval, left_prev.omega,
-                     left_prev.fval)) {
+    if (needs_search(left_prev, left_end)) {
       refine_and_store(left_end.omega, left_end.fval, left_prev.omega,
                        left_prev.fval, local_diag.shells_explored + 1);
     }
@@ -819,8 +823,7 @@ boost::optional<double> SolveQP_Grid_Windowed(
   if (right_prev.omega < right_limit - 1e-12) {
     SamplePoIndex right_end{right_limit,
                             fqp.value(right_limit, EvalStage::Scan)};
-    if (needs_search(right_prev.omega, right_prev.fval, right_end.omega,
-                     right_end.fval)) {
+    if (needs_search(right_prev, right_end)) {
       refine_and_store(right_prev.omega, right_prev.fval, right_end.omega,
                        right_end.fval, local_diag.shells_explored + 1);
     }

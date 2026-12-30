@@ -31,6 +31,8 @@
 namespace votca {
 namespace xtp {
 
+enum class ProjectedRPAOutput { TransitionVectors, ScreeningModes };
+
 /**
  * \brief The RPA pole problem projected onto a rational Krylov subspace
  * (projected RPA), shared by the closed-shell RPA and RPA_UKS.
@@ -50,7 +52,10 @@ namespace xtp {
  */
 struct ProjectedRPASolution {
   Eigen::VectorXd omega;
+  Index transitions;
+  // Only the requested matrix is populated.
   Eigen::MatrixXd XpY;
+  Eigen::MatrixXd modes;  // M^T (X+Y), aux x r
 };
 
 ProjectedRPASolution SolveProjectedRPA(
@@ -58,7 +63,8 @@ ProjectedRPASolution SolveProjectedRPA(
     double coupling_prefactor,
     const std::function<Eigen::MatrixXd(double)>& epsilon_i,
     const Eigen::VectorXd& frequencies, double tol, Logger& log,
-    const std::string& label);
+    const std::string& label,
+    ProjectedRPAOutput output = ProjectedRPAOutput::TransitionVectors);
 
 /// The imaginary frequencies of the projection: 0 and
 /// nu * ratio^(l - poles), l = 1 .. 2 poles - 1

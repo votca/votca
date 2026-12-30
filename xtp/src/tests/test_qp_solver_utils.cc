@@ -489,4 +489,34 @@ BOOST_AUTO_TEST_CASE(windowed_solver_finds_root_next_to_pole) {
   BOOST_CHECK_GE(rejected_roots.size(), 1);
 }
 
+// The inner edge of shell 11 lies exactly at the pole-search cutoff. The
+// extra root is in the same interval as the pole, with no net sign change.
+// Forming (center + 0.25) - center can round either way across a power of 2.
+BOOST_AUTO_TEST_CASE(pole_scan_boundary_independent_of_energy_origin) {
+  SolverOptions opt;
+  opt.g_sc_limit = 1e-8;
+  opt.qp_adaptive_shell_width = 0.025;
+  opt.qp_pole_scan_halfwidth = 0.25;
+  for (double sign : {-1., 1.}) {
+    PoleFunc f;
+    f.c = sign * 2.178;
+    f.z = sign * 2.15;
+    for (double x : {1.895, std::nextafter(1.895, 2.),
+                     std::nextafter(1.895, 1.)}) {
+      const double center = sign * x;
+      for (bool brent : {false, true}) {
+        for (double cutoff : {0.25, 0.249}) {
+          opt.qp_pole_scan_halfwidth = cutoff;
+          std::vector<RootCandidate> roots;
+          auto root = SolveQP_Grid_Windowed(f, center, center - 0.3,
+                                            center + 0.3, 1, opt, nullptr,
+                                            &roots, nullptr, brent);
+          BOOST_REQUIRE(root);
+          BOOST_CHECK_EQUAL(roots.size(), cutoff == 0.25 ? 2 : 1);
+        }
+      }
+    }
+  }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

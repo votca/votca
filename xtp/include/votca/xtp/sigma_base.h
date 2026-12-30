@@ -22,6 +22,7 @@
 #define VOTCA_XTP_SIGMA_BASE_H
 
 #include <functional>
+#include <memory>
 #include <string>
 
 // Local VOTCA includes
@@ -42,6 +43,7 @@ class Sigma_base {
   virtual ~Sigma_base() = default;
 
   struct options {
+    Index residue_block_size = 0;
     Index homo = 0;
     Index qpmin = 0;
     Index qpmax = 0;
@@ -138,6 +140,11 @@ class Sigma_base {
   virtual Eigen::MatrixXd CalcCorrelationSRG(const Eigen::VectorXd& frequencies,
                                              double s) const;
 
+  // Only update pairs with at least one active index (empty mask: all).
+  virtual void UpdateSRGPairs(const Eigen::VectorXd& frequencies, double s,
+                              const std::vector<char>& mask,
+                              Eigen::MatrixXd& result) const;
+
   // Sets up the screening parametrisation
   virtual void PrepareScreening() = 0;
 
@@ -158,6 +165,8 @@ class Sigma_base {
     const double* residues;
     const double* mode_factors;
     double prefactor;
+    // Keep on-demand residues alive across other level requests.
+    std::shared_ptr<const Eigen::MatrixXd> storage = nullptr;
   };
   virtual bool HasPoleForm() const { return false; }
   virtual DiagPoleForm PoleForm(Index gw_level) const;

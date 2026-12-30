@@ -99,6 +99,7 @@ class GWBSE {
   // program tasks
 
   bool do_gw_ = false;
+  bool compute_qp_hamiltonian_ = true;
   bool do_bse_singlets_ = false;
   bool do_bse_triplets_ = false;
   bool do_dynamical_screening_bse_ = false;

@@ -22,11 +22,13 @@
 #define VOTCA_XTP_RPA_UKS_H
 
 #include <complex>
+#include <memory>
 #include <vector>
 
 #include "eigen.h"
 #include "logger.h"
 #include "out_of_window_shift.h"
+#include "projected_rpa.h"
 #include "screening_kernels.h"
 #include "votca/xtp/threecenter.h"
 
@@ -284,6 +286,14 @@ class RPA_UKS {
   Index getHomoAlpha() const { return homo_alpha_; }
   Index getHomoBeta() const { return homo_beta_; }
 
+  // Keep the same screening snapshot alive for both spin evaluators, even
+  // if the input energies are subsequently updated (fixed W).
+  struct Screening {
+    Eigen::VectorXd omega;
+    Eigen::MatrixXd modes;
+  };
+  std::shared_ptr<const Screening> ScreeningSnapshot() const;
+
   void GetCachedScreeningModes(
       const Eigen::VectorXd*& omegas,
       const std::vector<Eigen::VectorXd>*& modes) const;
@@ -381,7 +391,7 @@ class RPA_UKS {
   // projected RPA (setProjection): imaginary frequencies and truncation
   Eigen::VectorXd proj_frequencies_;
   double proj_tol_ = 1e-3;
-  rpa_eigensolution Diagonalize_H2p_Projected() const;
+  ProjectedRPASolution ProjectedSolution(ProjectedRPAOutput output) const;
   /// M of all alpha, then all beta transitions (rows as Calculate_H2p_AmB)
   Eigen::MatrixXd StackedTransitionIntegrals() const;
 
@@ -389,10 +399,10 @@ class RPA_UKS {
   mutable rpa_eigensolution h2p_solution_cache_;
 
   // Cached screening modes (shared across alpha/beta exact GW)
-  mutable bool screening_cached_ = false;
-  mutable Eigen::VectorXd screening_omegas_;
+  mutable std::shared_ptr<const Screening> screening_;
+  // Only materialized for clients of the legacy vector interface.
   mutable std::vector<Eigen::VectorXd> screening_modes_;
-  void BuildCachedScreeningModes() const;
+  Eigen::MatrixXd ContractModes(const Eigen::MatrixXd& XpY) const;
 };
 
 }  // namespace xtp

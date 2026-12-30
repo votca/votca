@@ -34,6 +34,7 @@ class GW_UKS {
 
  public:
   struct options {
+    Index residue_block_size = 0;
     // RPA energies of levels outside the GW window (OutOfWindowShift)
     OutOfWindowShift out_of_window_shift;
     Index homo_alpha;

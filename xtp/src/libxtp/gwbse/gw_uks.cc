@@ -24,6 +24,7 @@
 #include "votca/xtp/environmentscreening.h"
 #include "votca/xtp/gw_uks.h"
 #include "qsgw_mapping.h"
+#include "qsgw_downfold.h"
 #include "qsgw_slopes.h"
 #include "votca/xtp/memorybudget.h"
 #include "votca/xtp/newton_rapson.h"
@@ -268,6 +269,7 @@ void GW_UKS::ConfigureSigma(Index qpmax) {
   sigma_opt.rpamin = opt_.rpamin;
   sigma_opt.rpamax = opt_.rpamax;
   sigma_opt.eta = opt_.eta;
+  sigma_opt.residue_block_size = opt_.residue_block_size;
   sigma_opt.alpha = opt_.alpha;
   sigma_opt.quadrature_scheme = opt_.quadrature_scheme;
   sigma_opt.order = opt_.order;
@@ -1183,10 +1185,14 @@ void GW_UKS::CalculateHQP() {
   const auto start = std::chrono::steady_clock::now();
   Eigen::VectorXd diag_backup_alpha = Sigma_c_alpha_.diagonal();
   Eigen::VectorXd diag_backup_beta = Sigma_c_beta_.diagonal();
-  Sigma_c_alpha_ = sigma_alpha_->CalcCorrelationOffDiag(getGWAResultsAlpha());
-  Sigma_c_beta_ = sigma_beta_->CalcCorrelationOffDiag(getGWAResultsBeta());
-  Sigma_c_alpha_.diagonal() = diag_backup_alpha;
-  Sigma_c_beta_.diagonal() = diag_backup_beta;
+  Sigma_c_alpha_ = QSGWStaticCorrelation(
+      *sigma_alpha_, getGWAResultsAlpha(), opt_.homo_alpha - opt_.qpmin + 1,
+      opt_.qsgw_mapping, opt_.qsgw_regularization, opt_.qsgw_srg_s,
+      &diag_backup_alpha);
+  Sigma_c_beta_ = QSGWStaticCorrelation(
+      *sigma_beta_, getGWAResultsBeta(), opt_.homo_beta - opt_.qpmin + 1,
+      opt_.qsgw_mapping, opt_.qsgw_regularization, opt_.qsgw_srg_s,
+      &diag_backup_beta);
   XTP_LOG(Log::error, log_)
       << TimeStamp() << " Sigma_c off-diagonal (alpha and beta, "
       << qptotal_ * (qptotal_ - 1) / 2 << " pairs each) took "
@@ -1648,6 +1654,36 @@ void GW_UKS::CalculateQSGW() {
   }
   const Index nq = qsgw_qpmax - opt_.qpmin + 1;
   const bool window_trimmed = (qsgw_qpmax < opt_.qpmax);
+  // Separate active subspaces and frozen operators. Both spin densities
+  // still enter the same Hartree and screened Coulomb interaction.
+  std::array<Index, 2> active{};
+  const bool all_pairs = std::getenv("VOTCA_XTP_QSGW_DOWNFOLD_ALL") != nullptr;
+  if (const char* window = std::getenv("VOTCA_XTP_QSGW_DOWNFOLD_EV")) {
+    char* end = nullptr;
+    const double width = std::strtod(window, &end);
+    if (*end || window_trimmed || opt_.qpmax != opt_.rpamax ||
+        opt_.qsgw_regularization != "srg" || opt_.qsgw_mapping != "ksf1" ||
+        opt_.sigma_integration != "prpa" ||
+        opt_.qsgw_convergence != "energies" || !opt_.qsgw_hartree_update ||
+        reaction_field_.size() || std::getenv("VOTCA_XTP_QSGW_DOWNFOLD_START")) {
+      throw std::runtime_error(
+          "UKS downfolding requires full virtual space, isolated PRPA SRG "
+          "KSF1, Hartree update and energy convergence. A restricted "
+          "Hamiltonian restart cannot be used for two spin channels.");
+    }
+    for (std::size_t si = 0; si < 2; ++si) {
+      const auto spin = spins[si];
+      active[si] = QSGWDownfold::ActiveSize(
+          DftEnergies(spin).segment(opt_.qpmin, nq),
+          Homo(spin) - opt_.qpmin + 1, width / tools::conv::hrt2ev);
+    }
+    XTP_LOG(Log::error, log_)
+        << " Experimental UKS frozen-block QSGW: active alpha " << active[0]
+        << ", beta " << active[1] << " of " << nq << ", all pairs "
+        << all_pairs << ". Residual refers to approximate map." << std::flush;
+  }
+  std::array<QSGWDownfold, 2> folds{QSGWDownfold(active[0], all_pairs),
+                                   QSGWDownfold(active[1], all_pairs)};
   if (window_trimmed) {
     ConfigureSigma(qsgw_qpmax);
   }
@@ -1832,9 +1868,15 @@ void GW_UKS::CalculateQSGW() {
       Sx += U[si].transpose() * X * U[si];
       ((si == 0) ? Sigma_x_alpha_ : Sigma_x_beta_) = Sx;
       const Index homo = si == 0 ? opt_.homo_alpha : opt_.homo_beta;
-      Eigen::MatrixXd tilde = Sx + QSGWStaticCorrelation(
-          sg, e_qp[si], homo - opt_.qpmin + 1, opt_.qsgw_mapping,
-          opt_.qsgw_regularization, opt_.qsgw_srg_s);
+      auto& fold = folds[si];
+      Eigen::MatrixXd tilde = Sx;
+      if (fold.Enabled()) {
+        tilde += fold.Correlation(sg, e_qp[si], U[si], opt_.qsgw_srg_s);
+      } else {
+        tilde += QSGWStaticCorrelation(
+            sg, e_qp[si], homo - opt_.qpmin + 1, opt_.qsgw_mapping,
+            opt_.qsgw_regularization, opt_.qsgw_srg_s);
+      }
       if (slopes) {
         slopes.Write(sg, e_qp[si], opt_, iter, si == 0 ? "A" : "B", homo);
       }
@@ -1844,6 +1886,13 @@ void GW_UKS::CalculateQSGW() {
       tilde = U[si] * tilde * U[si].transpose();
       if (opt_.qsgw_hartree_update) {
         tilde += dJ[si];
+      }
+      if (fold.Enabled()) {
+        tilde = fold.Reconstruct(H0[si] + tilde) - H0[si];
+        XTP_LOG(Log::error, log_)
+            << " " << SpinName(spins[si]) << " " << fold.RotationReport()
+            << " Downfold SRG pairs " << fold.Pairs() << " of "
+            << nq * (nq + 1) / 2 << std::flush;
       }
       S_out.segment(Index(si) * nflat, nflat) =
           Eigen::Map<const Eigen::VectorXd>(tilde.data(), nflat);

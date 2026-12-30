@@ -344,8 +344,6 @@ void GWBSE::Initialize(tools::Property& options) {
   bseopt_.rpamin = rpamin;
   bseopt_.rpamax = rpamax;
 
-  orbitals_.setRPAindices(rpamin, rpamax);
-  orbitals_.setGWindices(qpmin, qpmax);
   orbitals_.setBSEindices(bse_vmin, bse_cmax);
 
   // Index bse_vmax = homo;
@@ -517,6 +515,9 @@ void GWBSE::Initialize(tools::Property& options) {
 
   XTP_LOG(Log::error, *pLog_) << " Tasks: " << flush;
   if (do_gw_) {
+    // Preserve checkpoint ranges for validation on a BSE-only restart.
+    orbitals_.setRPAindices(rpamin, rpamax);
+    orbitals_.setGWindices(qpmin, qpmax);
     XTP_LOG(Log::error, *pLog_) << " GW " << flush;
   }
   if (do_bse_singlets_) {
@@ -545,6 +546,17 @@ void GWBSE::Initialize(tools::Property& options) {
   XTP_LOG(Log::error, *pLog_)
       << " Sigma integration: " << gwopt_.sigma_integration << flush;
   gwopt_.eta = options.get("gw.eta").as<double>();
+  gwopt_.residue_block_size = options.ifExistsReturnElseReturnDefault<Index>(
+      "gw.residue_block_size", 0);
+  if (gwopt_.residue_block_size < 0 ||
+      (gwopt_.residue_block_size && gwopt_.sigma_integration != "exact" &&
+       gwopt_.sigma_integration != "prpa")) {
+    throw std::runtime_error("gw.residue_block_size requires a nonnegative size and exact or prpa screening when enabled");
+  }
+  if (gwopt_.residue_block_size) {
+    XTP_LOG(Log::error, *pLog_) << " Rebuilding residues in blocks of "
+        << gwopt_.residue_block_size << " screening modes" << flush;
+  }
   XTP_LOG(Log::error, *pLog_) << " eta: " << gwopt_.eta << flush;
   if (gwopt_.sigma_integration == "exact" ||
       gwopt_.sigma_integration == "prpa") {
@@ -715,6 +727,16 @@ void GWBSE::Initialize(tools::Property& options) {
   // QSGW options
   gwopt_.do_qsgw =
       options.ifExistsReturnElseReturnDefault<bool>("gw.do_qsgw", false);
+  compute_qp_hamiltonian_ = options.ifExistsReturnElseReturnDefault<bool>(
+      "gw.compute_qp_hamiltonian", true);
+  if (do_gw_ && !compute_qp_hamiltonian_ &&
+      (gwopt_.do_qsgw || options.exists("gw.sigma_dump") ||
+       (bseopt_.use_Hqp_offdiag &&
+        (do_bse_singlets_ || do_bse_triplets_ || do_bse_exciton_uks_)))) {
+    throw std::runtime_error(
+        "qsGW, sigma_dump and off-diagonal BSE require "
+        "gw.compute_qp_hamiltonian=true");
+  }
   gwopt_.qsgw_max_iterations = options.ifExistsReturnElseReturnDefault<Index>(
       "gw.qsgw_max_iterations", 50);
   gwopt_.qsgw_sc_limit =
@@ -918,11 +940,13 @@ void GWBSE::addoutput(tools::Property& summary) {
                         (boost::format("%1$+1.6f ") %
                          (orbitals_.QPpertEnergiesAlpha()(state) * hrt2ev))
                             .str());
-        level_alpha.add(
-            "qp_energy",
-            (boost::format("%1$+1.6f ") %
-             (orbitals_.QPdiagAlpha().eigenvalues()(state) * hrt2ev))
-                .str());
+        if (compute_qp_hamiltonian_) {
+          level_alpha.add(
+              "qp_energy",
+              (boost::format("%1$+1.6f ") %
+               (orbitals_.QPdiagAlpha().eigenvalues()(state) * hrt2ev))
+                  .str());
+        }
 
         tools::Property& level_beta = beta_summary.add("level", "");
         level_beta.setAttribute("number", state + gwopt_.qpmin);
@@ -937,10 +961,12 @@ void GWBSE::addoutput(tools::Property& summary) {
                        (boost::format("%1$+1.6f ") %
                         (orbitals_.QPpertEnergiesBeta()(state) * hrt2ev))
                            .str());
-        level_beta.add("qp_energy",
-                       (boost::format("%1$+1.6f ") %
-                        (orbitals_.QPdiagBeta().eigenvalues()(state) * hrt2ev))
-                           .str());
+        if (compute_qp_hamiltonian_) {
+          level_beta.add("qp_energy",
+                         (boost::format("%1$+1.6f ") %
+                          (orbitals_.QPdiagBeta().eigenvalues()(state) * hrt2ev))
+                             .str());
+        }
       }
     } else {
       tools::Property& dft_summary = gwbse_summary.add("dft", "");
@@ -960,10 +986,12 @@ void GWBSE::addoutput(tools::Property& summary) {
                           (boost::format("%1$+1.6f ") %
                            (orbitals_.QPpertEnergies()(state) * hrt2ev))
                               .str());
-        level_summary.add("qp_energy",
-                          (boost::format("%1$+1.6f ") %
-                           (orbitals_.QPdiag().eigenvalues()(state) * hrt2ev))
-                              .str());
+        if (compute_qp_hamiltonian_) {
+          level_summary.add("qp_energy",
+                            (boost::format("%1$+1.6f ") %
+                             (orbitals_.QPdiag().eigenvalues()(state) * hrt2ev))
+                                .str());
+        }
       }
     }
   }
@@ -1232,16 +1260,44 @@ bool GWBSE::Evaluate() {
     }
   }
 
+  const bool is_uks = orbitals_.hasUnrestrictedOrbitals();
+  const bool has_dqp =
+      is_uks ? orbitals_.hasQPdiagAlpha() && orbitals_.hasQPdiagBeta()
+             : orbitals_.hasQPdiag();
   if (!do_gw_) {
-    if ((!orbitals_.hasUnrestrictedOrbitals() && !orbitals_.hasQPdiag()) ||
-        (orbitals_.hasUnrestrictedOrbitals() &&
-         (!orbitals_.hasQPdiagAlpha() || !orbitals_.hasQPdiagBeta()))) {
+    if (orbitals_.getGWAmax() != gwopt_.qpmax ||
+        orbitals_.getGWAmin() != gwopt_.qpmin ||
+        orbitals_.getRPAmax() != gwopt_.rpamax ||
+        orbitals_.getRPAmin() != gwopt_.rpamin) {
       throw std::runtime_error(
-          "You want no GW calculation but the orb file has no matching QP "
-          "coefficients. Add 'gw' to gwbse.tasks (or use 'all').");
+          "The ranges for GW and RPA do not agree with the ranges from the "
+          ".orb file, rerun your GW calculation");
     }
   }
-  const bool is_uks = orbitals_.hasUnrestrictedOrbitals();
+  if (!do_gw_ && !has_dqp) {
+    const bool roots =
+        is_uks ? orbitals_.hasQPpertAlpha() && orbitals_.hasQPpertBeta()
+               : orbitals_.hasQPpert();
+    if (!roots || orbitals_.isQSGW() || bseopt_.use_Hqp_offdiag) {
+      throw std::runtime_error(
+          "Missing QP data for this BSE. Rerun GW with "
+          "gw.compute_qp_hamiltonian=true for off-diagonal BSE.");
+    }
+  }
+  if (do_gw_ && !gwopt_.do_qsgw) {
+    if (compute_qp_hamiltonian_) {
+      XTP_LOG(Log::error, *pLog_)
+          << " QP Hamiltonian off-diagonals: " << gwopt_.qsgw_mapping << " "
+          << gwopt_.qsgw_regularization
+          << (gwopt_.qsgw_regularization == "srg"
+                  ? " s=" + std::to_string(gwopt_.qsgw_srg_s)
+                  : std::string())
+          << flush;
+    } else {
+      XTP_LOG(Log::error, *pLog_)
+          << " Skipping QP Hamiltonian construction and diagonalization" << flush;
+    }
+  }
   TCMatrix_gwbse Mmn;
   TCMatrix_gwbse_spin Mmn_spin;
   // rpamin here, because RPA needs till rpamin
@@ -1535,6 +1591,7 @@ bool GWBSE::Evaluate() {
       gwopt_uks.prpa_nu = gwopt_.prpa_nu;
       gwopt_uks.prpa_ratio = gwopt_.prpa_ratio;
       gwopt_uks.prpa_tol = gwopt_.prpa_tol;
+      gwopt_uks.residue_block_size = gwopt_.residue_block_size;
       gwopt_uks.reset_3c = gwopt_.reset_3c;
       gwopt_uks.qp_solver = gwopt_.qp_solver;
       gwopt_uks.qp_solver_alpha = gwopt_.qp_solver_alpha;
@@ -1649,6 +1706,14 @@ bool GWBSE::Evaluate() {
         Mmn_spin.beta.Fill(auxbasis, dftbasis, orbitals_.BSEOrbitalsBeta());
         Hqp_alpha = e_a.asDiagonal();
         Hqp_beta = e_b.asDiagonal();
+      } else if (!compute_qp_hamiltonian_) {
+        orbitals_.setQSGW(false);
+        orbitals_.QPdiagAlpha().clear();
+        orbitals_.QPdiagBeta().clear();
+        if (do_bse_exciton_uks_) {
+          Hqp_alpha = orbitals_.QPpertEnergiesAlpha().col(0).asDiagonal();
+          Hqp_beta = orbitals_.QPpertEnergiesBeta().col(0).asDiagonal();
+        }
       } else {
         orbitals_.setQSGW(false);
         gw.CalculateHQP();
@@ -1756,6 +1821,12 @@ bool GWBSE::Evaluate() {
             << TimeStamp() << " Rebuilt Mmn (3-center-repulsion x QP orbitals)"
             << flush;
         Hqp = qsgw_energies.asDiagonal();
+      } else if (!compute_qp_hamiltonian_) {
+        orbitals_.setQSGW(false);
+        orbitals_.QPdiag().clear();
+        if (do_bse_singlets_ || do_bse_triplets_) {
+          Hqp = orbitals_.QPpertEnergies().asDiagonal();
+        }
       } else {
         orbitals_.setQSGW(false);
         gw.CalculateHQP();
@@ -1789,16 +1860,22 @@ bool GWBSE::Evaluate() {
     }
 
   } else {
-    if (orbitals_.getGWAmax() != gwopt_.qpmax ||
-        orbitals_.getGWAmin() != gwopt_.qpmin ||
-        orbitals_.getRPAmax() != gwopt_.rpamax ||
-        orbitals_.getRPAmin() != gwopt_.rpamin) {
-      throw std::runtime_error(
-          "The ranges for GW and RPA do not agree with the ranges from the "
-          ".orb file, rerun your GW calculation");
-    }
-
-    if (is_uks && orbitals_.isQSGW()) {
+    if (!has_dqp) {
+      // A roots-only checkpoint can still supply an ordinary diagonal BSE.
+      const Index n = gwopt_.qpmax - gwopt_.qpmin + 1;
+      auto diagonal = [n](const auto& roots) -> Eigen::MatrixXd {
+        if (roots.rows() != n || roots.cols() != 1) {
+          throw std::runtime_error("QP root dimensions disagree with GW window");
+        }
+        return roots.col(0).asDiagonal();
+      };
+      if (is_uks) {
+        Hqp_alpha = diagonal(orbitals_.QPpertEnergiesAlpha());
+        Hqp_beta = diagonal(orbitals_.QPpertEnergiesBeta());
+      } else {
+        Hqp = diagonal(orbitals_.QPpertEnergies());
+      }
+    } else if (is_uks && orbitals_.isQSGW()) {
       // UKS QSGW BSE-only run: integrals in the stored QSGW orbitals
       XTP_LOG(Log::error, *pLog_)
           << TimeStamp()

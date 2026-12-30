@@ -29,6 +29,7 @@
       <fit_ratio help="ratio of neighbouring frequencies: nu_l = fit_nu * fit_ratio^(l - K), l = 1..2K-1" default="2.0" choices="float+" />
       <coupling help="include the coupling between the modes (off-diagonal eps^-1 in the frame, 2K shared poles); without it and with K = 1, fit_nu = 0.5 this is the plasmon-pole model" default="true" choices="bool" />
     </ppmk>
+    <residue_block_size help="Exact and projected RPA, both spin treatments. Zero stores all residues. Positive values cache one orbital per worker for diagonal queries and reconstruct this many screening modes at a time for matrix sums." default="0" choices="int" />
     <prpa help="options of the projected RPA (sigma_integrator prpa)">
       <poles help="K: the projection uses 2K imaginary frequencies (0 and K-1 below, K above fit_nu); W is exact at them. 3 is sub-0.1 meV at the frontier and within a few meV over +-10 eV (acenes); 2 is about 1.5x cheaper with 0.1-0.3 meV frontier errors" default="3" choices="int+" />
       <fit_nu help="middle imaginary frequency" default="1.0" unit="Hartree" choices="float+" />
@@ -66,6 +67,7 @@
     <mixing_order help="Mixing of QP energies in evGW - 0: plain, 1: linear, &gt;1: Anderson" default="3" choices="int+" />
     <sc_limit help="evGW convergence criteria" unit="Hartree" default="1e-5" choices="float+" />
     <mixing_alpha help="mixing alpha, also linear mixing" default="0.7" choices="float+" />
+    <compute_qp_hamiltonian help="G0W0 and evGW: construct and diagonalize the QP Hamiltonian. Its diagonal retains the solved roots and its off-diagonal correlation uses qsgw_mapping, qsgw_regularization and qsgw_srg_s. False writes gw_energy only and supports diagonal BSE. Required for qsGW, sigma_dump and off-diagonal BSE." default="true" choices="bool" />
     <do_qsgw help="Run Quasiparticle self-consistent GW after evGW or G0W0" choices="bool" default="false" />
     <qsgw_max_iterations help="maximum number of iterations is QSGW" default="50" choices="int+" />
     <qsgw_sc_limit help="QSGW convergence threshold on QP energies" default="1e-5" choices="float+" />

@@ -24,11 +24,27 @@ class QSGWDownfold {
   using I = Eigen::Index;
   using M = Eigen::MatrixXd;
   QSGWDownfold(I active, bool all) : n_(active), all_(all) {}
+  // The cutoff is measured from the LUMO of this spin. Keep the entire
+  // near-degenerate shell at the boundary.
+  static I ActiveSize(const Eigen::Ref<const Eigen::VectorXd>& ks, I nocc,
+                      double width_ha) {
+    if (nocc < 1 || nocc >= ks.size() || !(width_ha > 0.) ||
+        !std::isfinite(width_ha))
+      throw std::runtime_error("Invalid occupied space or downfolding window");
+    I active = nocc + 1;
+    while (active < ks.size() && ks(active) <= ks(nocc) + width_ha) ++active;
+    const double edge = ks(active - 1);
+    while (active < ks.size() && ks(active) - edge < 5.e-4) ++active;
+    if (active == ks.size())
+      throw std::runtime_error("No external levels for QSGW downfolding");
+    return active;
+  }
   bool Enabled() const { return n_ > 0; }
   I Pairs() const { return pairs_; }
   // The QP orbitals can reorder or mix across the KS partition. Reuse
   // only the low-overlap part of the original correlation operator.
-  M Correlation(const Sigma_base& sigma, const Eigen::VectorXd& e, const M& u,
+  template <class Sigma>
+  M Correlation(const Sigma& sigma, const Eigen::VectorXd& e, const M& u,
                 double s) {
     const I N = e.size();
     pairs_ = N * (N + 1) / 2;
@@ -45,10 +61,7 @@ class QSGWDownfold {
     }
     pairs_ -= skipped * (skipped + 1) / 2;
     M c = u.transpose() * initial_ * u;
-    std::vector<Sigma_base::DiagPoleForm> forms;
-    forms.reserve(N);
-    for (I i = 0; i < N; ++i) forms.push_back(sigma.PoleForm(i));
-    QSGWUpdatePairs(forms, e, s, mask, c);
+    sigma.UpdateSRGPairs(e, s, mask, c);
     return c;
   }
 

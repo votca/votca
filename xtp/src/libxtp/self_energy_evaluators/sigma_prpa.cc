@@ -32,14 +32,15 @@ Eigen::VectorXd Sigma_PRPA::Frequencies(Index poles, double nu, double ratio) {
   return ProjectedRPAFrequencies(poles, nu, ratio);
 }
 
-RPA::rpa_eigensolution Sigma_PRPA::SolveRPA() {
+Eigen::VectorXd Sigma_PRPA::SolveRPA(Eigen::MatrixXd& modes) {
   const Eigen::VectorXd freq =
       Frequencies(opt_.prpa_poles, opt_.prpa_nu, opt_.prpa_ratio);
-  RPA::rpa_eigensolution sol =
-      rpa_.Diagonalize_H2p_Projected(freq, opt_.prpa_tol);
+  auto sol = rpa_.ProjectedSolution(freq, opt_.prpa_tol,
+                                    ProjectedRPAOutput::ScreeningModes);
   subspace_ = sol.omega.size();
-  transitions_ = sol.XpY.rows();
-  return sol;
+  transitions_ = sol.transitions;
+  modes = std::move(sol.modes);
+  return std::move(sol.omega);
 }
 
 std::string Sigma_PRPA::ScreeningSummary() const {

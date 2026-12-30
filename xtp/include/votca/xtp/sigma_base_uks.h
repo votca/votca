@@ -41,6 +41,7 @@ class Sigma_base_UKS {
   virtual ~Sigma_base_UKS() = default;
 
   struct options {
+    Index residue_block_size = 0;
     Index homo = 0;
     Index qpmin = 0;
     Index qpmax = 0;
@@ -70,6 +71,9 @@ class Sigma_base_UKS {
   /// SRG-regularized static correlation, as Sigma_base::CalcCorrelationSRG.
   Eigen::MatrixXd CalcCorrelationSRG(const Eigen::VectorXd& frequencies,
                                      double s) const;
+  virtual void UpdateSRGPairs(const Eigen::VectorXd& frequencies, double s,
+                              const std::vector<char>& mask,
+                              Eigen::MatrixXd& result) const;
   /// Static COH+SEX self-energy of an environment reaction field for this
   /// spin, as Sigma_base::CalcReactionFieldMatrix with the occupied levels
   /// of this spin: 1/2 sum_m s_m (nm|v_reac|n'm), m over the RPA window of

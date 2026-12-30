@@ -18,6 +18,7 @@
  */
 
 #include "votca/xtp/sigma_base_uks.h"
+#include "qsgw_downfold.h"
 #include "votca/xtp/sigma_pair_contraction.h"
 
 namespace votca {
@@ -85,12 +86,20 @@ Eigen::MatrixXd Sigma_base_UKS::CalcCorrelationSRG(
   if (frequencies.size() != qptotal_) {
     throw std::runtime_error("CalcCorrelationSRG: one frequency per level");
   }
+  Eigen::MatrixXd result(qptotal_, qptotal_);
+  UpdateSRGPairs(frequencies, s, {}, result);
+  return result;
+}
+
+void Sigma_base_UKS::UpdateSRGPairs(const Eigen::VectorXd& frequencies,
+                                    double s, const std::vector<char>& mask,
+                                    Eigen::MatrixXd& result) const {
   std::vector<Sigma_base::DiagPoleForm> forms;
   forms.reserve(std::size_t(qptotal_));
   for (Index n = 0; n < qptotal_; ++n) {
     forms.push_back(PoleForm(n));
   }
-  return Sigma_base::SRGFromPoleForms(forms, frequencies, s);
+  QSGWUpdatePairs(forms, frequencies, s, mask, result);
 }
 
 Eigen::MatrixXd Sigma_base_UKS::CalcReactionFieldMatrix(

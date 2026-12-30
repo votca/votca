@@ -28,12 +28,10 @@ namespace xtp {
 // Only change the external frequencies. Internal poles and screening must
 // continue to use the current spectrum, including for the SRG extension.
 template <class Sigma>
-Eigen::MatrixXd QSGWStaticCorrelation(const Sigma& sigma,
-                                      const Eigen::VectorXd& energies,
-                                      Eigen::Index nocc,
-                                      const std::string& mapping,
-                                      const std::string& regularization,
-                                      double s) {
+Eigen::MatrixXd QSGWStaticCorrelation(
+    const Sigma& sigma, const Eigen::VectorXd& energies, Eigen::Index nocc,
+    const std::string& mapping, const std::string& regularization, double s,
+    const Eigen::VectorXd* solved_diagonal = nullptr) {
   const bool midgap = mapping == "ksf2";
   const bool zero = mapping == "ksf2_zero";
   if (!midgap && !zero && mapping != "ksf1") {
@@ -48,16 +46,19 @@ Eigen::MatrixXd QSGWStaticCorrelation(const Sigma& sigma,
   } else if (zero) {
     frequencies.setZero();
   }
-  if (regularization == "srg") {
-    Eigen::MatrixXd result = sigma.CalcCorrelationSRG(frequencies, s);
-    if (midgap || zero) {
-      // Preserve the SRG diagonal, including its finite pole limit.
-      result.diagonal() = sigma.CalcCorrelationSRG(energies, s).diagonal();
-    }
-    return result;
+  const bool srg = regularization == "srg";
+  Eigen::MatrixXd result = srg ? sigma.CalcCorrelationSRG(frequencies, s)
+                               : sigma.CalcCorrelationOffDiag(frequencies);
+  if (solved_diagonal) {
+    // G0W0/evGW have already solved the dynamical QP equations. Only
+    // the off-diagonal elements need the static mapping in this case.
+    result.diagonal() = *solved_diagonal;
+  } else if (!srg) {
+    result.diagonal() = sigma.CalcCorrelationDiag(energies);
+  } else if (midgap || zero) {
+    // Preserve the on-shell SRG diagonal including its finite pole limit.
+    result.diagonal() = sigma.CalcCorrelationSRG(energies, s).diagonal();
   }
-  Eigen::MatrixXd result = sigma.CalcCorrelationOffDiag(frequencies);
-  result.diagonal() = sigma.CalcCorrelationDiag(energies);
   return result;
 }
 

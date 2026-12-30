@@ -29,40 +29,39 @@
 namespace votca {
 namespace xtp {
 
+Eigen::VectorXd Sigma_Exact::SolveRPA(Eigen::MatrixXd& modes) {
+  auto sol = rpa_.Diagonalize_H2p();
+  modes = ScreeningModes(sol.XpY);
+  return std::move(sol.omega);
+}
+
 void Sigma_Exact::PrepareScreening() {
-  RPA::rpa_eigensolution rpa_solution;
+  Eigen::MatrixXd modes;
   {
     OptionalTiming t(timings_, "screening: RPA pair eigenproblem");
-    rpa_solution = SolveRPA();
+    rpa_omegas_ = SolveRPA(modes);
   }
   OptionalTiming t(timings_, "screening: residues");
-  rpa_omegas_ = rpa_solution.omega;
-  // residues of level m: M_m Z with the screening modes
-  // Z = sum_v M_v,virt^T (X+Y)_v, once for all levels
-  Eigen::MatrixXd modes = ScreeningModes(rpa_solution.XpY);
-  const Index B = Mmn_.nsize();
-  const Index S = rpa_omegas_.size();
-  residues_.resize(B * S, qptotal_);
-  const Index qpoffset = opt_.qpmin - opt_.rpamin;
-#pragma omp parallel for schedule(dynamic)
-  for (Index gw_level = 0; gw_level < qptotal_; gw_level++) {
-    Eigen::Map<Eigen::MatrixXd>(residues_.col(gw_level).data(), B, S)
-        .noalias() = Mmn_[gw_level + qpoffset] * modes;
+  residues_.Prepare(Mmn_, modes, opt_.qpmin - opt_.rpamin, qptotal_,
+                    opt_.residue_block_size);
+  if (keep_screening_data_ || residues_.Blocked()) {
+    modes_ = std::move(modes);
+  } else {
+    modes_.resize(0, 0);
   }
   if (keep_screening_data_) {
-    modes_ = std::move(modes);
     screening_energies_ = rpa_.getRPAInputEnergies();
   }
 }
 
 Sigma_base::DiagPoleForm Sigma_Exact::PoleForm(Index gw_level) const {
   // factor 2: both (identical) spin channels
-  return DiagPoleForm{Poles(), Residues(gw_level), nullptr, 2.0};
+  return residues_.Form(Poles(), modes_, gw_level, 2.0);
 }
 
 Sigma_base::ScreeningData Sigma_Exact::ScreeningDump(
     const Eigen::VectorXd& nu) const {
-  if (modes_.size() == 0) {
+  if (!keep_screening_data_ || modes_.size() == 0) {
     throw std::runtime_error(
         "Sigma_Exact::ScreeningDump: screening modes were not kept "
         "(setKeepScreeningData before PrepareScreening)");
@@ -99,7 +98,8 @@ double Sigma_Exact::CalcCorrelationDiagElement(Index gw_level,
                                                double frequency) const {
   CountDiagEval();
   // factor 2: both (identical) spin channels
-  return 2.0 * exact_pole_sums::Value(Poles(), Residues(gw_level), frequency);
+  return 2.0 * exact_pole_sums::Value(Poles(), PoleForm(gw_level).residues,
+                                      frequency);
 }
 
 Eigen::VectorXd Sigma_Exact::CalcCorrelationDiagElements(
@@ -107,14 +107,14 @@ Eigen::VectorXd Sigma_Exact::CalcCorrelationDiagElements(
   for (Index i = 0; i < frequencies.size(); ++i) {
     CountDiagEval();
   }
-  return 2.0 *
-         exact_pole_sums::Values(Poles(), Residues(gw_level), frequencies);
+  return 2.0 * exact_pole_sums::Values(Poles(), PoleForm(gw_level).residues,
+                                       frequencies);
 }
 
 double Sigma_Exact::CalcCorrelationDiagElementDerivative(
     Index gw_level, double frequency) const {
-  return 2.0 *
-         exact_pole_sums::Derivative(Poles(), Residues(gw_level), frequency);
+  return 2.0 * exact_pole_sums::Derivative(Poles(), PoleForm(gw_level).residues,
+                                           frequency);
 }
 
 double Sigma_Exact::CalcCorrelationOffDiagElement(Index gw_level1,
@@ -124,8 +124,12 @@ double Sigma_Exact::CalcCorrelationOffDiagElement(Index gw_level1,
   // 2 (both spins) x 1/2 (symmetrised in the two frequencies)
   const Eigen::Vector2d w(frequency1, frequency2);
   const ExactPoles poles = Poles();
+  const auto left = PoleForm(gw_level1);
+  const auto right = PoleForm(gw_level2);
   const Eigen::VectorXd r12 =
-      residues_.col(gw_level1).cwiseProduct(residues_.col(gw_level2));
+      Eigen::Map<const Eigen::VectorXd>(left.residues, poles.npoles())
+          .cwiseProduct(Eigen::Map<const Eigen::VectorXd>(right.residues,
+                                                          poles.npoles()));
   const Eigen::VectorXd sums =
       exact_pole_sums::ValuesDirectWeighted(poles, r12.data(), w);
   return sums(0) + sums(1);
@@ -133,7 +137,17 @@ double Sigma_Exact::CalcCorrelationOffDiagElement(Index gw_level1,
 
 Eigen::MatrixXd Sigma_Exact::CalcCorrelationOffDiag(
     const Eigen::VectorXd& frequencies) const {
-  return exact_pole_sums::OffDiagonal(Poles(), residues_, frequencies);
+  return residues_.OffDiagonal(Poles(), modes_, frequencies);
+}
+
+void Sigma_Exact::UpdateSRGPairs(const Eigen::VectorXd& frequencies, double s,
+                                 const std::vector<char>& mask,
+                                 Eigen::MatrixXd& result) const {
+  if (!residues_.Blocked()) {
+    Sigma_base::UpdateSRGPairs(frequencies, s, mask, result);
+    return;
+  }
+  residues_.UpdateSRG(Poles(), modes_, frequencies, s, 2., mask, result);
 }
 
 Eigen::MatrixXd Sigma_Exact::ScreeningModes(const Eigen::MatrixXd& XpY) const {

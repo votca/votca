@@ -54,6 +54,7 @@ class GW {
         rpa_(log, Mmn) {};
 
   struct options {
+    Index residue_block_size = 0;
     Index homo;
     Index qpmin;
     Index qpmax;

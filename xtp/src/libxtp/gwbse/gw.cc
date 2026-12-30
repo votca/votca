@@ -76,6 +76,7 @@ Sigma_base::options GW::SigmaOptions(Index qpmax) const {
   sigma_opt.rpamin = opt_.rpamin;
   sigma_opt.rpamax = opt_.rpamax;
   sigma_opt.eta = opt_.eta;
+  sigma_opt.residue_block_size = opt_.residue_block_size;
   sigma_opt.alpha = opt_.alpha;
   sigma_opt.quadrature_scheme = opt_.quadrature_scheme;
   sigma_opt.order = opt_.order;
@@ -1248,8 +1249,9 @@ void GW::CalculateHQP() {
   }
   const auto start = std::chrono::steady_clock::now();
   Eigen::VectorXd diag_backup = Sigma_c_.diagonal();
-  Sigma_c_ = sigma_->CalcCorrelationOffDiag(getGWAResults());
-  Sigma_c_.diagonal() = diag_backup;
+  Sigma_c_ = QSGWStaticCorrelation(
+      *sigma_, getGWAResults(), opt_.homo - opt_.qpmin + 1, opt_.qsgw_mapping,
+      opt_.qsgw_regularization, opt_.qsgw_srg_s, &diag_backup);
   XTP_LOG(Log::error, log_)
       << TimeStamp() << " Sigma_c off-diagonal ("
       << qptotal_ * (qptotal_ - 1) / 2 << " pairs) took "
@@ -1584,14 +1586,7 @@ void GW::CalculateQSGW() {
           "Downfolding requires positive eV, full-range isolated RKS PRPA SRG "
           "KSF1, Hartree update and energy convergence without diagnostics");
     const auto ks = dft_energies_.segment(opt_.qpmin, nlab);
-    active = nocc_w + 1;
-    while (active < nlab &&
-           ks(active) <= ks(nocc_w) + width / tools::conv::hrt2ev)
-      ++active;
-    const double edge = ks(active - 1);
-    while (active < nlab && ks(active) - edge < 5.e-4) ++active;
-    if (active == nlab)
-      throw std::runtime_error("No external levels for QSGW downfolding");
+    active = QSGWDownfold::ActiveSize(ks, nocc_w, width / tools::conv::hrt2ev);
     if (const char* path = std::getenv("VOTCA_XTP_QSGW_DOWNFOLD_START")) {
       std::ifstream input(path, std::ios::binary);
       Eigen::MatrixXd h(nlab, nlab);
