@@ -28,6 +28,7 @@
 #include "eigen.h"
 #include "logger.h"
 #include "out_of_window_shift.h"
+#include "projected_rpa.h"
 #include "screening_kernels.h"
 
 namespace votca {
@@ -98,13 +99,19 @@ class RPA {
    * matrix, with one reorthogonalisation pass). C projected onto it gives
    * Ritz values omega_p^2 > 0 and vectors q_p; XpY = Delta^1/2 q omega^-1/2
    * has the meaning of Diagonalize_H2p's (X+Y), with r columns instead of
-   * one per transition. W_c and dW_c/dnu are exact at the frequencies; with
+   * one per transition. Without truncation W_c and dW_c/dnu interpolate
+   * the samples at the projection frequencies. With
    * tol -> 0 and enough frequencies the result tends to Diagonalize_H2p.
    * ERPA_correlation is not available (NaN). Not with an additional
    * response (inactive_screening with ppm).
    */
   rpa_eigensolution Diagonalize_H2p_Projected(
       const Eigen::VectorXd& frequencies, double tol) const;
+
+  /// Compute either auxiliary screening modes or transition vectors.
+  ProjectedRPASolution ProjectedSolution(const Eigen::VectorXd& frequencies,
+                                         double tol,
+                                         ProjectedRPAOutput output) const;
 
  private:
   Index homo_;  // HOMO index with respect to dft energies

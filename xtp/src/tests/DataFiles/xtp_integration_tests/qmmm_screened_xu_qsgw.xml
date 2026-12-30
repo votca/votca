@@ -21,6 +21,8 @@
 					<mode>G0W0</mode>
 					<sigma_integrator>exact</sigma_integrator>
 					<do_qsgw>true</do_qsgw>
+					<qsgw_regularization>srg</qsgw_regularization>
+					<qsgw_srg_s>100</qsgw_srg_s>
 				</gw>
 			</gwbse>
 			<statetracker>

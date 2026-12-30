@@ -25,6 +25,7 @@
 #include <vector>
 
 // Local VOTCA includes
+#include "slope_terms.h"
 #include "votca/xtp/exact_pole_sums.h"
 #include "votca/xtp/sigma_base.h"
 
@@ -58,6 +59,7 @@ class Sigma_PPMK final : public Sigma_base {
   Sigma_PPMK(TCMatrix_gwbse& Mmn, RPA& rpa) : Sigma_base(Mmn, rpa) {};
 
   void PrepareScreening() final;
+  PoleSlope FrozenSlope(Index level, double frequency, double s) const;
   std::string ScreeningSummary() const final;
 
   double CalcCorrelationDiagElement(Index gw_level,

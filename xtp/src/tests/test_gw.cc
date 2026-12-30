@@ -30,6 +30,10 @@
 #include <boost/test/unit_test.hpp>
 
 // Local VOTCA includes
+#include "../libxtp/gwbse/qsgw_downfold.h"
+#include "../libxtp/gwbse/qsgw_mapping.h"
+#include "../libxtp/gwbse/qsgw_response.h"
+#include "../libxtp/self_energy_evaluators/sigma_ppmk.h"
 #include "votca/xtp/ERIs.h"
 #include "votca/xtp/checkpoint.h"
 #include "votca/xtp/environmentscreening.h"
@@ -450,6 +454,140 @@ BOOST_AUTO_TEST_CASE(qsgw_ppm) {
   BOOST_CHECK_EQUAL(check_unitary, true);
 
   libint2::finalize();
+}
+
+BOOST_AUTO_TEST_CASE(qsgw_srg_continuation) {
+  using V = Eigen::VectorXd;
+  QSGWFlow off(false, 425., 2);
+  BOOST_CHECK(off.Final());
+  BOOST_CHECK_EQUAL(off.Value(), 425.);
+  BOOST_CHECK_THROW(QSGWFlow(true, 500., 11), std::runtime_error);
+  QSGWFlow fine(true, 500., 100, true);
+  int iter = 1;
+  V current = V::Zero(2), trial = V::Zero(2);
+  for (double s : {62.5, 125., 250., 375., 437.5, 468.75}) {
+    BOOST_CHECK_EQUAL(fine.Value(), s);
+    BOOST_CHECK(fine.Advance(iter++, .0001, .0001, current, trial));
+  }
+  BOOST_CHECK(fine.Final());
+  BOOST_CHECK_EQUAL(fine.Value(), 500.);
+  QSGWFlow f(true, 400., 18);
+  V in = V::Ones(2), next = V::Zero(2);
+  BOOST_CHECK_EQUAL(f.Value(), 50.);
+  BOOST_CHECK(!f.Advance(0, 0., 0., in, next));
+  BOOST_CHECK(!f.Advance(1, .01, .01, in, next));
+  BOOST_CHECK(f.Advance(2, .03, .02, 2. * in, next));
+  BOOST_CHECK_SMALL((next - in).norm(), 1.e-14);
+  BOOST_CHECK_EQUAL(f.Local(3), 0);
+  BOOST_CHECK_EQUAL(f.Value(), 100.);
+  BOOST_CHECK(!f.Advance(3, 0., .1, in, next));
+  BOOST_CHECK(f.Advance(4, 0., 0., in, next));
+  BOOST_CHECK_EQUAL(f.Value(), 200.);
+  BOOST_CHECK(f.Advance(5, 0., 0., in, next));
+  BOOST_CHECK(f.Final());
+  BOOST_CHECK_EQUAL(f.Value(), 400.);
+  BOOST_CHECK(!f.Advance(6, 0., 0., in, next));
+}
+
+BOOST_AUTO_TEST_CASE(qsgw_history_response) {
+  using M = Eigen::MatrixXd;
+  using V = Eigen::VectorXd;
+  M b = M::Identity(3, 1);
+  M a(3, 3);
+  a << -.6, .35, 0., .15, .9, .1, 0., .2, 1.2;
+  std::deque<V> x, y;
+  for (int i : {0, 1, 2, 1}) {
+    x.push_back(V::Unit(3, i));
+    y.push_back(a.col(i));
+  }
+  V r(3);
+  r << .004, .003, -.002;
+  Eigen::Index rank;
+  V d = QSGWResponse::HistoryStep(b, 1.6, r, x, y, rank);
+  BOOST_CHECK_EQUAL(rank, 3);
+  BOOST_CHECK_SMALL((a * d - r).norm(), 1.e-5);
+  V zero = QSGWResponse::HistoryStep(b, 1., V::Zero(3), {}, {}, rank);
+  BOOST_CHECK_SMALL(zero.norm(), 1.e-14);
+}
+
+BOOST_AUTO_TEST_CASE(qsgw_block_response) {
+  using M = Eigen::MatrixXd;
+  using V = Eigen::VectorXd;
+  M u = M::Identity(4, 2);
+  M rotation(2, 2);
+  rotation << .6, -.8, .8, .6;
+  M b = QSGWResponse::Basis(u);
+  M c = QSGWResponse::Basis(u * rotation);
+  BOOST_CHECK_SMALL((b.transpose() * b - M::Identity(3, 3)).norm(), 1.e-12);
+  BOOST_CHECK_SMALL((b * b.transpose() - c * c.transpose()).norm(), 1.e-12);
+  BOOST_CHECK_SMALL((b.col(0) - c.col(0)).norm(), 1.e-12);
+  M j = M::Identity(3, 3);
+  V r = V::Constant(3, .001);
+  BOOST_CHECK_SMALL(QSGWResponse::Correction(j, r).norm(), 1.e-12);
+  j.diagonal() << .5, 1.5, -1.;
+  V step = QSGWResponse::Correction(j, r);
+  BOOST_CHECK_SMALL((step - j * step - r).norm(), 1.e-8);
+}
+
+BOOST_AUTO_TEST_CASE(qsgw_pole_slopes) {
+  for (double s : {0., 500.}) {
+    for (double x : {0., 1e-14, -0.02, 0.02, 1.}) {
+      auto f = [s](double t) {
+        if (s == 0.) return t / (t * t + 0.0009);
+        return t == 0. ? 0. : -std::expm1(-2. * s * t * t) / t;
+      };
+      const double fd = (f(x + 1e-7) - f(x - 1e-7)) / 2e-7;
+      BOOST_CHECK_SMALL(PoleSlope::Derivative(x, 0.03, s) - fd, 2e-6);
+    }
+  }
+  PoleSlope p;
+  p.Add(1., 1., 0.01, 0.03, 500., 2, 4, 0);
+  p.Add(1., 1., -0.003, 0.03, 500., 5, 6, -2);
+  BOOST_CHECK_CLOSE(p.total, 7., 1e-10);
+  BOOST_CHECK_EQUAL(p.positive.m, 2);
+  BOOST_CHECK_EQUAL(p.negative.branch, -2);
+}
+
+BOOST_AUTO_TEST_CASE(qsgw_mapping_frequencies) {
+  struct Probe {
+    Eigen::VectorXd CalcCorrelationDiag(const Eigen::VectorXd& e) const {
+      return e;
+    }
+    Eigen::MatrixXd CalcCorrelationOffDiag(const Eigen::VectorXd& e) const {
+      return e.replicate(1, e.size()) + e.transpose().replicate(e.size(), 1);
+    }
+    Eigen::MatrixXd CalcCorrelationSRG(const Eigen::VectorXd& e,
+                                       double s) const {
+      return s * CalcCorrelationOffDiag(e);
+    }
+  };
+  Eigen::Vector3d e(-4., -2., 1.);
+  for (const std::string reg : {"eta", "srg"}) {
+    const auto map = [&](const std::string& mode, int nocc) {
+      return QSGWStaticCorrelation(Probe{}, e, nocc, mode, reg, 3.);
+    };
+    const auto original = map("ksf1", 2);
+    const auto middle = map("ksf2", 2);
+    const auto zero = map("ksf2_zero", 2);
+    const double factor = reg == "eta" ? 1. : 3.;
+    BOOST_CHECK_EQUAL(original(0, 1), -6. * factor);
+    BOOST_CHECK_EQUAL(middle(0, 1), -factor);
+    BOOST_CHECK_EQUAL(zero(0, 1), 0.);
+    BOOST_CHECK_EQUAL(original(0, 0), reg == "eta" ? -4. : -24.);
+    BOOST_CHECK(middle.diagonal().isApprox(original.diagonal()));
+    BOOST_CHECK(zero.diagonal().isApprox(original.diagonal()));
+    const Eigen::VectorXd solved = Eigen::Vector3d(0.1, 0.2, 0.3);
+    for (const std::string mode : {"ksf1", "ksf2", "ksf2_zero"}) {
+      auto expected = map(mode, 2);
+      expected.diagonal() = solved;
+      const auto dqp =
+          QSGWStaticCorrelation(Probe{}, e, 2, mode, reg, 3., &solved);
+      BOOST_CHECK(dqp.isApprox(expected));
+    }
+    BOOST_CHECK_THROW(map("ksf2", 0), std::runtime_error);
+    BOOST_CHECK_THROW(map("ksf2", 3), std::runtime_error);
+    BOOST_CHECK_THROW(map("unknown", 2), std::runtime_error);
+  }
 }
 
 BOOST_AUTO_TEST_CASE(qsgw_hybrid_start) {
@@ -1264,6 +1402,50 @@ BOOST_AUTO_TEST_CASE(qsgw_same_fixed_point_from_two_starts) {
   BOOST_CHECK_SMALL(vac, 1e-6);
   BOOST_CHECK_SMALL(env, 1e-6);
   BOOST_CHECK_GT(env_bare, 1e-4);
+  libint2::finalize();
+}
+
+BOOST_AUTO_TEST_CASE(ppmk_frozen_slopes) {
+  if (!libint2::initialized()) libint2::initialize();
+  const GW::options opt = MakeGWTestOptions();
+  for (bool coupled : {false, true}) {
+    GWTestSystem system("mo_eigenvectors.mm", "vxc.mm");
+    Logger log;
+    RPA rpa(log, system.Mmn);
+    rpa.configure(opt.homo, opt.rpamin, opt.rpamax);
+    rpa.UpdateRPAInputEnergies(
+        system.mo_eigenvalues,
+        system.mo_eigenvalues.segment(opt.qpmin, opt.qpmax - opt.qpmin + 1),
+        opt.qpmin);
+    std::unique_ptr<Sigma_base> sigma =
+        SigmaFactory().Create("ppmk", system.Mmn, rpa);
+    Sigma_base::options sopt;
+    sopt.homo = opt.homo;
+    sopt.qpmin = opt.qpmin;
+    sopt.qpmax = opt.qpmax;
+    sopt.rpamin = opt.rpamin;
+    sopt.rpamax = opt.rpamax;
+    sopt.eta = 0.03;
+    sopt.ppmk_offdiagonal = coupled;
+    sigma->configure(sopt);
+    sigma->PrepareScreening();
+    const Eigen::VectorXd w =
+        system.mo_eigenvalues.segment(opt.qpmin, opt.qpmax - opt.qpmin + 1);
+    const auto& ppmk = dynamic_cast<const Sigma_PPMK&>(*sigma);
+    constexpr double h = 1e-6;
+    const Eigen::MatrixXd plus =
+        sigma->CalcCorrelationSRG((w.array() + h).matrix(), 500.);
+    const Eigen::MatrixXd minus =
+        sigma->CalcCorrelationSRG((w.array() - h).matrix(), 500.);
+    for (votca::Index i = 0; i < w.size(); ++i) {
+      const double fd = (plus(i, i) - minus(i, i)) / (2. * h);
+      BOOST_CHECK_SMALL(ppmk.FrozenSlope(i, w[i], 500.).total - fd,
+                        1e-6 * (1. + std::abs(fd)));
+      const double eta = sigma->CalcCorrelationDiagElementDerivative(i, w[i]);
+      BOOST_CHECK_SMALL(ppmk.FrozenSlope(i, w[i], 0.).total - eta,
+                        1e-9 * (1. + std::abs(eta)));
+    }
+  }
   libint2::finalize();
 }
 
@@ -2360,6 +2542,62 @@ BOOST_AUTO_TEST_CASE(qsgw_sigma_dump) {
   CheckQSGWDump("exact", 16, 0.2, 0);
   CheckQSGWDump("exact", 16, 0.1, -1);
   libint2::finalize();
+}
+
+BOOST_AUTO_TEST_CASE(qsgw_frozen_block_rotation) {
+  QSGWDownfold fold(1, true);
+  Eigen::MatrixXd h(2, 2);
+  h << -1., 0.1, 0.1, 1.;
+  // The sign of T matters for the reconstructed orbitals, even though
+  // either sign gives the same two second-order eigenvalues.
+  const double t = -0.05;
+  Eigen::Matrix2d u;
+  u << std::cos(t), -std::sin(t), std::sin(t), std::cos(t);
+  Eigen::Vector2d e(-1.005, 1.005);
+  const Eigen::Matrix2d ref = u * e.asDiagonal() * u.transpose();
+  BOOST_CHECK_SMALL((fold.Reconstruct(h) - ref).norm(), 1.e-13);
+  h(1, 1) = 3.;
+  BOOST_CHECK_SMALL((fold.Reconstruct(h) - ref).norm(), 1.e-13);
+  h(0, 0) = 1.;
+  BOOST_CHECK_THROW(fold.Reconstruct(h), std::runtime_error);
+  h(0, 0) = 0.99;
+  BOOST_CHECK_THROW(fold.Reconstruct(h), std::runtime_error);
+}
+
+BOOST_AUTO_TEST_CASE(qsgw_rotation_diagnostics) {
+  QSGWDownfold fold(1, false);
+  Eigen::MatrixXd h = Eigen::MatrixXd::Zero(3, 3);
+  h(1, 1) = h(2, 2) = 1.;
+  h(0, 1) = h(1, 0) = 0.5;
+  BOOST_CHECK_NO_THROW(fold.Reconstruct(h));
+  BOOST_CHECK(fold.RotationReport().find("status=ok") != std::string::npos);
+  // Individually safe entries can violate the singular-value bound together.
+  h(0, 1) = h(1, 0) = h(0, 2) = h(2, 0) = 0.4;
+  BOOST_CHECK_THROW(fold.Reconstruct(h), std::runtime_error);
+  BOOST_CHECK(fold.RotationReport().find("status=large") != std::string::npos);
+  h(0, 0) = 1.;
+  BOOST_CHECK_THROW(fold.Reconstruct(h), std::runtime_error);
+  BOOST_CHECK(fold.RotationReport().find("status=degenerate") !=
+              std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(qsgw_partial_srg_pairs) {
+  Eigen::VectorXd levels(2), modes(1), freq(3);
+  levels << -0.5, 0.3;
+  modes << 0.4;
+  freq << -0.4, 0.2, 0.8;
+  const double r[][2] = {{0.3, 0.5}, {-0.1, 0.6}, {0.4, -0.5}};
+  std::vector<Sigma_base::DiagPoleForm> forms;
+  for (const auto& a : r)
+    forms.push_back({{levels, 1, modes, 0.}, a, nullptr, 2.});
+  const auto full = Sigma_base::SRGFromPoleForms(forms, freq, 500.);
+  Eigen::MatrixXd partial = Eigen::MatrixXd::Constant(3, 3, 7.);
+  QSGWUpdatePairs(forms, freq, 500., {0, 1, 0}, partial);
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      BOOST_CHECK_SMALL(partial(i, j) - ((i == 1 || j == 1) ? full(i, j) : 7.),
+                        1.e-13);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

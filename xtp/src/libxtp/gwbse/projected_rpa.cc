@@ -51,7 +51,7 @@ ProjectedRPASolution SolveProjectedRPA(
     double coupling_prefactor,
     const std::function<Eigen::MatrixXd(double)>& epsilon_i,
     const Eigen::VectorXd& frequencies, double tol, Logger& log,
-    const std::string& label) {
+    const std::string& label, ProjectedRPAOutput output) {
   const Index ntrans = M.rows();
   const Index nfreq = frequencies.size();
   const Eigen::ArrayXd sqrt_delta = delta.array().sqrt();
@@ -113,12 +113,17 @@ ProjectedRPASolution SolveProjectedRPA(
   const Index r = V.cols();
 
   // C projected: T = Y^T Delta Y + f (M^T Y)^T (M^T Y), Y = Delta^1/2 V
-  Eigen::MatrixXd T;
-  {
-    const Eigen::MatrixXd Y = sqrt_delta.matrix().asDiagonal() * V;
-    const Eigen::MatrixXd MY = M.transpose() * Y;
-    T = Y.transpose() * delta.asDiagonal() * Y;
-    T.noalias() += coupling_prefactor * MY.transpose() * MY;
+  // Reuse V for Y. For screening only, MY already contains everything
+  // needed to transform the Ritz vectors into the auxiliary basis.
+  V.applyOnTheLeft(sqrt_delta.matrix().asDiagonal());
+  Eigen::MatrixXd MY = M.transpose() * V;
+  Eigen::MatrixXd T = V.transpose() * delta.asDiagonal() * V;
+  T.noalias() += coupling_prefactor * MY.transpose() * MY;
+  const bool screening = output == ProjectedRPAOutput::ScreeningModes;
+  if (screening) {
+    V.resize(0, 0);
+  } else {
+    MY.resize(0, 0);
   }
   T = 0.5 * (T + T.transpose()).eval();
   XTP_LOG(Log::error, log) << TimeStamp() << " Projected RPA: subspace " << r
@@ -155,8 +160,10 @@ ProjectedRPASolution SolveProjectedRPA(
     XTP_LOG(Log::error, log) << oss.str() << std::flush;
   }
   // (X+Y)_p = Delta^1/2 q_p / omega_p^1/2, q_p = V u_p
-  sol.XpY = sqrt_delta.matrix().asDiagonal() * (V * es.vectors);
-  sol.XpY *= sol.omega.cwiseSqrt().cwiseInverse().asDiagonal();
+  sol.transitions = ntrans;
+  Eigen::MatrixXd& result = screening ? sol.modes : sol.XpY;
+  result.noalias() = (screening ? MY : V) * es.vectors;
+  result *= sol.omega.cwiseSqrt().cwiseInverse().asDiagonal();
   return sol;
 }
 

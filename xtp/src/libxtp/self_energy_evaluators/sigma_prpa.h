@@ -31,14 +31,12 @@ namespace xtp {
  * \brief Correlation self-energy with the projected RPA (sigma_integrator
  * prpa).
  *
- * The same pole form as Sigma_Exact, with the RPA poles and (X+Y) of the
- * two-particle problem projected onto the span of the resolvents
- * (C + nu_l^2)^-1 P at 2 prpa_poles imaginary frequencies
- * (RPA::Diagonalize_H2p_Projected). Only eps(i nu_l) is built and inverted;
- * the full RPA problem is never set up. W_c is exact at the frequencies,
- * the mode-mode coupling is kept, poles are real and positive. Everything
- * after the poles (residues, diagonal and off-diagonal Sigma, QSGW, the
- * sigma dump) is that of Sigma_Exact.
+ * Project the two-particle problem onto the span of the resolvents
+ * (C + nu_l^2)^-1 P at 2 prpa_poles imaginary frequencies. Obtain the
+ * auxiliary modes directly from the projected coefficients without
+ * reconstructing transition eigenvectors. W_c interpolates the samples
+ * when the resolvent blocks are retained without truncation. Residues
+ * and self-energy evaluation are shared with Sigma_Exact.
  */
 class Sigma_PRPA final : public Sigma_Exact {
  public:
@@ -50,7 +48,7 @@ class Sigma_PRPA final : public Sigma_Exact {
   static Eigen::VectorXd Frequencies(Index poles, double nu, double ratio);
 
  protected:
-  RPA::rpa_eigensolution SolveRPA() final;
+  Eigen::VectorXd SolveRPA(Eigen::MatrixXd& modes) final;
 
  private:
   Index subspace_ = 0;

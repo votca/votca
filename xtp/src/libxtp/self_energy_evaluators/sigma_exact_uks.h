@@ -21,6 +21,7 @@
 #ifndef VOTCA_XTP_SIGMA_EXACT_UKS_H
 #define VOTCA_XTP_SIGMA_EXACT_UKS_H
 
+#include "residue_blocks.h"
 #include "votca/xtp/rpa_uks.h"
 #include "votca/xtp/sigma_base_uks.h"
 
@@ -34,6 +35,9 @@ class Sigma_Exact_UKS : public Sigma_base_UKS {
       : Sigma_base_UKS(Mmn, rpa, spin) {}
 
   void PrepareScreening() final;
+  void UpdateSRGPairs(const Eigen::VectorXd& frequencies, double s,
+                      const std::vector<char>& mask,
+                      Eigen::MatrixXd& result) const final;
 
   double CalcCorrelationDiagElement(Index gw_level,
                                     double frequency) const final;
@@ -62,9 +66,8 @@ class Sigma_Exact_UKS : public Sigma_base_UKS {
       const Eigen::VectorXd& frequencies) const final;
 
  private:
-  Eigen::VectorXd rpa_omegas_;
-  std::vector<Eigen::VectorXd> screening_modes_;
-  std::vector<Eigen::MatrixXd> residues_;
+  std::shared_ptr<const RPA_UKS::Screening> screening_;
+  ResidueBlocks residues_;
 };
 
 }  // namespace xtp

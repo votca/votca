@@ -210,6 +210,18 @@ RPA::rpa_eigensolution RPA::Diagonalize_H2p() const {
 
 RPA::rpa_eigensolution RPA::Diagonalize_H2p_Projected(
     const Eigen::VectorXd& frequencies, double tol) const {
+  auto proj = ProjectedSolution(frequencies, tol,
+                                ProjectedRPAOutput::TransitionVectors);
+  RPA::rpa_eigensolution sol;
+  sol.omega = std::move(proj.omega);
+  sol.XpY = std::move(proj.XpY);
+  sol.ERPA_correlation = std::numeric_limits<double>::quiet_NaN();
+  return sol;
+}
+
+ProjectedRPASolution RPA::ProjectedSolution(const Eigen::VectorXd& frequencies,
+                                            double tol,
+                                            ProjectedRPAOutput output) const {
   if (Mmn_.HasAdditionalResponse()) {
     throw std::runtime_error(
         "RPA: the projected RPA needs eps(i nu) at arbitrary frequencies; an "
@@ -237,14 +249,9 @@ RPA::rpa_eigensolution RPA::Diagonalize_H2p_Projected(
   if (npoles > 0) {
     M.bottomRows(npoles) = Mmn_.AdditionalPoleVectors().transpose();
   }
-  ProjectedRPASolution proj = SolveProjectedRPA(
+  return SolveProjectedRPA(
       delta, M, 4.0, [this](double nu) { return calculate_epsilon_i(nu); },
-      frequencies, tol, log_, "RKS");
-  RPA::rpa_eigensolution sol;
-  sol.omega = std::move(proj.omega);
-  sol.XpY = std::move(proj.XpY);
-  sol.ERPA_correlation = std::numeric_limits<double>::quiet_NaN();
-  return sol;
+      frequencies, tol, log_, "RKS", output);
 }
 
 Eigen::VectorXd RPA::Calculate_H2p_AmB() const {

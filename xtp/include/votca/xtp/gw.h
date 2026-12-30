@@ -54,6 +54,7 @@ class GW {
         rpa_(log, Mmn) {};
 
   struct options {
+    Index residue_block_size = 0;
     Index homo;
     Index qpmin;
     Index qpmax;
@@ -130,6 +131,15 @@ class GW {
     bool do_qsgw = false;
     Index qsgw_max_iterations = 50;
     double qsgw_sc_limit = 1e-5;  // Ha; convergence threshold on QP energies
+    // energies: max|dE_QP| and max|Sigma_out - Sigma_in| < qsgw_sc_limit;
+    // greens_function: Delta of Kaplan et al. 2016 (QSGWGreensFunctionChange)
+    // < qsgw_g_limit, dominated by the frontier levels
+    std::string qsgw_convergence = "energies";
+    double qsgw_g_limit = 1e-7;
+    // start of the QSGW iteration: g0w0 = the perturbative QP energies of
+    // the seed run; ks = the KS energies, i.e. the KS Green's function (as
+    // Kaplan et al. 2016). The seed run is done either way (virtual trim).
+    std::string qsgw_seed = "g0w0";
 
     // Maximum allowed perturbative QP correction for virtual states to be
     // included in the QSGW self-consistency loop. Virtual states with
@@ -157,6 +167,7 @@ class GW {
     // 1/2 Re[Sigma(e_p) + Sigma(e_q)] with denominators t/(t^2 + eta^2);
     // "srg" = the similarity-renormalization-group form of Marie and Loos,
     // Hermitian by construction, regularized by the flow parameter s (1/Ha^2)
+    std::string qsgw_mapping = "ksf1";
     std::string qsgw_regularization = "eta";
     double qsgw_srg_s = 500.0;
     // RPA energies of levels outside the GW window (OutOfWindowShift)
@@ -230,7 +241,9 @@ class GW {
    *      new QP energies and a rotation matrix U.
    *   3. Rotate the three-centre integrals Mmn via U so that W and Sigma
    *      are computed from the updated QP wavefunctions next iteration.
-   * Converges when max|e_QP^{k+1} - e_QP^k| < qsgw_sc_limit.
+   * Converges when max|e_QP^{k+1} - e_QP^k| < qsgw_sc_limit (and the static
+   * Sigma by the same), or with qsgw_convergence = greens_function when the
+   * change of G(E = 0) of Kaplan et al. 2016 is below qsgw_g_limit.
    *
    * The accumulated rotation U (DFT MOs -> converged QP wavefunctions) is
    * stored in qsgw_rotation_ and returned via getQSGWRotation().

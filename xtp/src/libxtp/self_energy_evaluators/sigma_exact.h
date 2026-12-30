@@ -21,6 +21,7 @@
 #define VOTCA_XTP_SIGMA_EXACT_H
 
 // Local VOTCA includes
+#include "residue_blocks.h"
 #include "votca/xtp/exact_pole_sums.h"
 #include "votca/xtp/rpa.h"
 #include "votca/xtp/sigma_base.h"
@@ -61,24 +62,22 @@ class Sigma_Exact : public Sigma_base {
   ScreeningData ScreeningDump(const Eigen::VectorXd& nu) const final;
 
  protected:
-  /// The RPA poles Omega_s and (X+Y)_s the residues are built from; the
-  /// full two-particle problem here, a projected one in Sigma_PRPA.
-  virtual RPA::rpa_eigensolution SolveRPA() { return rpa_.Diagonalize_H2p(); }
+  /// Return the poles and fill the corresponding auxiliary screening modes.
+  virtual Eigen::VectorXd SolveRPA(Eigen::MatrixXd& modes);
 
  private:
   Eigen::VectorXd rpa_omegas_;  // Eigenvalues from RPA
   // residues of GW level n (column n): the RPA levels x modes array
   // M_n Z, column-major (pole m + B s)
-  Eigen::MatrixXd residues_;
-  // kept for ScreeningDump only (keep_screening_data_): Z and the RPA
-  // energies W was built with
+  ResidueBlocks residues_;
+  // Retain Z for blocked residues or screening dumps.
   Eigen::MatrixXd modes_;
   Eigen::VectorXd screening_energies_;
 
   ExactPoles Poles() const;
-  const double* Residues(Index gw_level) const {
-    return residues_.col(gw_level).data();
-  }
+  void UpdateSRGPairs(const Eigen::VectorXd& frequencies, double s,
+                      const std::vector<char>& mask,
+                      Eigen::MatrixXd& result) const final;
 
   // Z = sum_v M_v,virt^T (X+Y)_v (aux x RPA modes); the residues of level
   // m are M_m Z

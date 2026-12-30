@@ -11,11 +11,15 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <limits>
 #include <vector>
 
+#include "qsgw_downfold.h"
+#include "qsgw_mapping.h"
+#include "qsgw_slopes.h"
 #include "votca/xtp/IndexParser.h"
 #include "votca/xtp/anderson_mixing.h"
 #include "votca/xtp/checkpoint.h"
@@ -25,6 +29,7 @@
 #include "votca/xtp/memorybudget.h"
 #include "votca/xtp/newton_rapson.h"
 #include "votca/xtp/projected_rpa.h"
+#include "votca/xtp/qsgw_convergence.h"
 #include "votca/xtp/rpa_uks.h"
 #include "votca/xtp/screening_update.h"
 #include "votca/xtp/sigma_dump.h"
@@ -264,6 +269,7 @@ void GW_UKS::ConfigureSigma(Index qpmax) {
   sigma_opt.rpamin = opt_.rpamin;
   sigma_opt.rpamax = opt_.rpamax;
   sigma_opt.eta = opt_.eta;
+  sigma_opt.residue_block_size = opt_.residue_block_size;
   sigma_opt.alpha = opt_.alpha;
   sigma_opt.quadrature_scheme = opt_.quadrature_scheme;
   sigma_opt.order = opt_.order;
@@ -1179,10 +1185,14 @@ void GW_UKS::CalculateHQP() {
   const auto start = std::chrono::steady_clock::now();
   Eigen::VectorXd diag_backup_alpha = Sigma_c_alpha_.diagonal();
   Eigen::VectorXd diag_backup_beta = Sigma_c_beta_.diagonal();
-  Sigma_c_alpha_ = sigma_alpha_->CalcCorrelationOffDiag(getGWAResultsAlpha());
-  Sigma_c_beta_ = sigma_beta_->CalcCorrelationOffDiag(getGWAResultsBeta());
-  Sigma_c_alpha_.diagonal() = diag_backup_alpha;
-  Sigma_c_beta_.diagonal() = diag_backup_beta;
+  Sigma_c_alpha_ = QSGWStaticCorrelation(
+      *sigma_alpha_, getGWAResultsAlpha(), opt_.homo_alpha - opt_.qpmin + 1,
+      opt_.qsgw_mapping, opt_.qsgw_regularization, opt_.qsgw_srg_s,
+      &diag_backup_alpha);
+  Sigma_c_beta_ = QSGWStaticCorrelation(
+      *sigma_beta_, getGWAResultsBeta(), opt_.homo_beta - opt_.qpmin + 1,
+      opt_.qsgw_mapping, opt_.qsgw_regularization, opt_.qsgw_srg_s,
+      &diag_backup_beta);
   XTP_LOG(Log::error, log_)
       << TimeStamp() << " Sigma_c off-diagonal (alpha and beta, "
       << qptotal_ * (qptotal_ - 1) / 2 << " pairs each) took "
@@ -1590,6 +1600,8 @@ Eigen::VectorXd GW_UKS::HartreeKernelDensity(bool screened) const {
 }
 
 void GW_UKS::CalculateQSGW() {
+  if (std::getenv("VOTCA_XTP_QSGW_RESPONSE"))
+    throw std::runtime_error("Experimental QSGW response requires RKS");
   XTP_LOG(Log::error, log_)
       << TimeStamp() << " Starting UKS QSGW self-consistency loop"
       << std::flush;
@@ -1642,9 +1654,42 @@ void GW_UKS::CalculateQSGW() {
   }
   const Index nq = qsgw_qpmax - opt_.qpmin + 1;
   const bool window_trimmed = (qsgw_qpmax < opt_.qpmax);
+  // Separate active subspaces and frozen operators. Both spin densities
+  // still enter the same Hartree and screened Coulomb interaction.
+  std::array<Index, 2> active{};
+  const bool all_pairs = std::getenv("VOTCA_XTP_QSGW_DOWNFOLD_ALL") != nullptr;
+  if (const char* window = std::getenv("VOTCA_XTP_QSGW_DOWNFOLD_EV")) {
+    char* end = nullptr;
+    const double width = std::strtod(window, &end);
+    if (*end || window_trimmed || opt_.qpmax != opt_.rpamax ||
+        opt_.qsgw_regularization != "srg" || opt_.qsgw_mapping != "ksf1" ||
+        opt_.sigma_integration != "prpa" ||
+        opt_.qsgw_convergence != "energies" || !opt_.qsgw_hartree_update ||
+        reaction_field_.size() ||
+        std::getenv("VOTCA_XTP_QSGW_DOWNFOLD_START")) {
+      throw std::runtime_error(
+          "UKS downfolding requires full virtual space, isolated PRPA SRG "
+          "KSF1, Hartree update and energy convergence. A restricted "
+          "Hamiltonian restart cannot be used for two spin channels.");
+    }
+    for (std::size_t si = 0; si < 2; ++si) {
+      const auto spin = spins[si];
+      active[si] = QSGWDownfold::ActiveSize(
+          DftEnergies(spin).segment(opt_.qpmin, nq),
+          Homo(spin) - opt_.qpmin + 1, width / tools::conv::hrt2ev);
+    }
+    XTP_LOG(Log::error, log_)
+        << " Experimental UKS frozen-block QSGW: active alpha " << active[0]
+        << ", beta " << active[1] << " of " << nq << ", all pairs " << all_pairs
+        << ". Residual refers to approximate map." << std::flush;
+  }
+  std::array<QSGWDownfold, 2> folds{QSGWDownfold(active[0], all_pairs),
+                                    QSGWDownfold(active[1], all_pairs)};
   if (window_trimmed) {
     ConfigureSigma(qsgw_qpmax);
   }
+  XTP_LOG(Log::error, log_)
+      << TimeStamp() << "  QSGW mapping: " << opt_.qsgw_mapping << std::flush;
   if (opt_.qsgw_regularization == "srg") {
     citations::Cite("Marie:2023");
     XTP_LOG(Log::error, log_)
@@ -1655,6 +1700,14 @@ void GW_UKS::CalculateQSGW() {
   }
 
   std::array<Eigen::VectorXd, 2> e_qp{e_seed[0].head(nq), e_seed[1].head(nq)};
+  if (opt_.qsgw_seed == "ks") {
+    // KS Green's function as the start (the seed run only set the trim)
+    e_qp[0] = dft_energies_alpha_.segment(opt_.qpmin, nq);
+    e_qp[1] = dft_energies_beta_.segment(opt_.qpmin, nq);
+    XTP_LOG(Log::error, log_)
+        << TimeStamp() << "  QSGW starts from the KS energies (qsgw_seed ks)"
+        << std::flush;
+  }
   std::array<Eigen::MatrixXd, 2> U{Eigen::MatrixXd::Identity(nq, nq),
                                    Eigen::MatrixXd::Identity(nq, nq)};
 
@@ -1765,6 +1818,7 @@ void GW_UKS::CalculateQSGW() {
 
   Eigen::VectorXd S_in;
   bool converged = false;
+  SlopeTrace slopes;
   for (Index iter = 0; iter < opt_.qsgw_max_iterations; ++iter) {
     // integrals in the current QP orbitals of each spin
     for (std::size_t si = 0; si < 2; ++si) {
@@ -1814,12 +1868,18 @@ void GW_UKS::CalculateQSGW() {
       const Eigen::MatrixXd X = core_x(si);
       Sx += U[si].transpose() * X * U[si];
       ((si == 0) ? Sigma_x_alpha_ : Sigma_x_beta_) = Sx;
+      const Index homo = si == 0 ? opt_.homo_alpha : opt_.homo_beta;
+      auto& fold = folds[si];
       Eigen::MatrixXd tilde = Sx;
-      if (opt_.qsgw_regularization == "srg") {
-        tilde += sg.CalcCorrelationSRG(e_qp[si], opt_.qsgw_srg_s);
+      if (fold.Enabled()) {
+        tilde += fold.Correlation(sg, e_qp[si], U[si], opt_.qsgw_srg_s);
       } else {
-        tilde += sg.CalcCorrelationOffDiag(e_qp[si]);
-        tilde.diagonal() += sg.CalcCorrelationDiag(e_qp[si]);
+        tilde += QSGWStaticCorrelation(
+            sg, e_qp[si], homo - opt_.qpmin + 1, opt_.qsgw_mapping,
+            opt_.qsgw_regularization, opt_.qsgw_srg_s);
+      }
+      if (slopes) {
+        slopes.Write(sg, e_qp[si], opt_, iter, si == 0 ? "A" : "B", homo);
       }
       if (sigma_reac[si].size() > 0) {
         tilde += sigma_reac[si];
@@ -1827,6 +1887,13 @@ void GW_UKS::CalculateQSGW() {
       tilde = U[si] * tilde * U[si].transpose();
       if (opt_.qsgw_hartree_update) {
         tilde += dJ[si];
+      }
+      if (fold.Enabled()) {
+        tilde = fold.Reconstruct(H0[si] + tilde) - H0[si];
+        XTP_LOG(Log::error, log_)
+            << " " << SpinName(spins[si]) << " " << fold.RotationReport()
+            << " Downfold SRG pairs " << fold.Pairs() << " of "
+            << nq * (nq + 1) / 2 << std::flush;
       }
       S_out.segment(Index(si) * nflat, nflat) =
           Eigen::Map<const Eigen::VectorXd>(tilde.data(), nflat);
@@ -1853,12 +1920,22 @@ void GW_UKS::CalculateQSGW() {
     const double diff_max =
         std::max((es[0].eigenvalues() - e_qp[0]).cwiseAbs().maxCoeff(),
                  (es[1].eigenvalues() - e_qp[1]).cwiseAbs().maxCoeff());
+    // Kaplan's Delta per spin, the larger of the two
+    const double delta_g = std::max(
+        QSGWGreensFunctionChange(es[0].eigenvalues(), e_qp[0],
+                                 opt_.homo_alpha - opt_.qpmin + 1, opt_.eta),
+        QSGWGreensFunctionChange(es[1].eigenvalues(), e_qp[1],
+                                 opt_.homo_beta - opt_.qpmin + 1, opt_.eta));
     XTP_LOG(Log::error, log_)
         << TimeStamp() << "  QSGW iter " << iter
         << "  max|dE_QP| = " << diff_max * tools::conv::hrt2ev
         << " eV  max|Sigma_out - Sigma_in| = " << residual * tools::conv::hrt2ev
-        << " eV" << std::flush;
-    if (residual < opt_.qsgw_sc_limit && diff_max < opt_.qsgw_sc_limit) {
+        << " eV  dG(0) = " << delta_g << std::flush;
+    const bool done =
+        (opt_.qsgw_convergence == "greens_function")
+            ? (iter > 0 && delta_g < opt_.qsgw_g_limit)
+            : (residual < opt_.qsgw_sc_limit && diff_max < opt_.qsgw_sc_limit);
+    if (done) {
       XTP_LOG(Log::error, log_) << TimeStamp() << "  QSGW converged in "
                                 << iter + 1 << " iterations." << std::flush;
       converged = true;

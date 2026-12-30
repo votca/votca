@@ -34,6 +34,7 @@ class GW_UKS {
 
  public:
   struct options {
+    Index residue_block_size = 0;
     // RPA energies of levels outside the GW window (OutOfWindowShift)
     OutOfWindowShift out_of_window_shift;
     Index homo_alpha;
@@ -101,9 +102,13 @@ class GW_UKS {
     // QSGW, as GW::options
     Index qsgw_max_iterations = 50;
     double qsgw_sc_limit = 1e-5;
+    std::string qsgw_convergence = "energies";
+    double qsgw_g_limit = 1e-7;
+    std::string qsgw_seed = "g0w0";
     double qsgw_max_virt_correction = 0.5;
     bool qsgw_hartree_update = true;
     bool qsgw_hartree_screened = true;
+    std::string qsgw_mapping = "ksf1";
     std::string qsgw_regularization = "eta";
     double qsgw_srg_s = 500.0;
   };

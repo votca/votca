@@ -75,26 +75,63 @@ void RPA_UKS::InvalidateH2pCache() {
   h2p_cached_ = false;
   h2p_solution_cache_ = rpa_eigensolution{};
 
-  screening_cached_ = false;
-  screening_omegas_.resize(0);
+  screening_.reset();
   screening_modes_.clear();
 }
 
 void RPA_UKS::GetCachedScreeningModes(
     const Eigen::VectorXd*& omegas,
     const std::vector<Eigen::VectorXd>*& modes) const {
-  if (!screening_cached_) {
-    BuildCachedScreeningModes();
+  const auto snapshot = ScreeningSnapshot();
+  if (screening_modes_.empty()) {
+    screening_modes_.reserve(snapshot->omega.size());
+    for (Index i = 0; i < snapshot->omega.size(); ++i) {
+      screening_modes_.push_back(snapshot->modes.col(i));
+    }
   }
-  omegas = &screening_omegas_;
+  omegas = &snapshot->omega;
   modes = &screening_modes_;
 }
 
-void RPA_UKS::BuildCachedScreeningModes() const {
-  const rpa_eigensolution& rpa_solution = Diagonalize_H2p();
-  const Eigen::MatrixXd& XpY = rpa_solution.XpY;
-  const Eigen::VectorXd& omegas = rpa_solution.omega;
+std::shared_ptr<const RPA_UKS::Screening> RPA_UKS::ScreeningSnapshot() const {
+  if (screening_) {
+    return screening_;
+  }
+  auto snapshot = std::make_shared<Screening>();
+  if (isProjected() && !h2p_cached_) {
+    auto sol = ProjectedSolution(ProjectedRPAOutput::ScreeningModes);
+    snapshot->omega = std::move(sol.omega);
+    snapshot->modes = std::move(sol.modes);
+  } else {
+    const auto& sol = Diagonalize_H2p();
+    snapshot->omega = sol.omega;
+    snapshot->modes = ContractModes(sol.XpY);
+  }
+  // Remove Coulomb-inactive spin modes with the same threshold for
+  // reconstructed and directly projected screening.
+  auto& Z = snapshot->modes;
+  const Eigen::VectorXd norms = Z.colwise().norm().transpose();
+  const double tol =
+      1e-10 * (norms.size() ? std::max(1.0, norms.maxCoeff()) : 1.0);
+  Index active = 0;
+  for (Index s = 0; s < norms.size(); ++s) {
+    if (norms[s] > tol) {
+      if (s != active) {
+        Z.col(active) = Z.col(s);
+        snapshot->omega[active] = snapshot->omega[s];
+      }
+      ++active;
+    }
+  }
+  if (active != Z.cols()) {
+    Z.conservativeResize(Eigen::NoChange, active);
+    snapshot->omega.conservativeResize(active);
+  }
+  screening_ = snapshot;
+  return screening_;
+}
 
+Eigen::MatrixXd RPA_UKS::ContractModes(const Eigen::MatrixXd& XpY) const {
   const Index lumo_alpha = homo_alpha_ + 1;
   const Index lumo_beta = homo_beta_ + 1;
 
@@ -105,7 +142,6 @@ void RPA_UKS::BuildCachedScreeningModes() const {
 
   const Index size_alpha = n_occ_alpha * n_unocc_alpha;
   const Index auxsize = Mmn_.alpha.auxsize();
-  const Index nmodes = Index(omegas.size());
 
   // modes Z = sum_v M_v,virt^T (X+Y)_v over both spins, as two GEMMs over
   // the stacked virtual rows of the hole slices
@@ -126,39 +162,7 @@ void RPA_UKS::BuildCachedScreeningModes() const {
   Z.noalias() += stacked_rows(Mmn_.beta, n_occ_beta, n_unocc_beta).transpose() *
                  XpY.middleRows(size_alpha, size_beta);
 
-  std::vector<Eigen::VectorXd> all_modes;
-  all_modes.reserve(nmodes);
-  std::vector<double> all_norms;
-  all_norms.reserve(nmodes);
-  double max_norm = 0.0;
-  for (Index s = 0; s < nmodes; s++) {
-    const double norm = Z.col(s).norm();
-    max_norm = std::max(max_norm, norm);
-    all_modes.push_back(Z.col(s));
-    all_norms.push_back(norm);
-  }
-
-  const double tol = 1e-10 * std::max(1.0, max_norm);
-
-  std::vector<Eigen::VectorXd> active_modes;
-  std::vector<double> active_omegas;
-  active_modes.reserve(nmodes);
-  active_omegas.reserve(nmodes);
-
-  for (Index s = 0; s < nmodes; s++) {
-    if (all_norms[s] > tol) {
-      active_modes.push_back(std::move(all_modes[s]));
-      active_omegas.push_back(omegas(s));
-    }
-  }
-
-  screening_omegas_ = Eigen::VectorXd::Zero(Index(active_omegas.size()));
-  for (Index s = 0; s < screening_omegas_.size(); s++) {
-    screening_omegas_(s) = active_omegas[std::size_t(s)];
-  }
-
-  screening_modes_ = std::move(active_modes);
-  screening_cached_ = true;
+  return Z;
 }
 
 void RPA_UKS::ShiftUncorrectedEnergies(Eigen::VectorXd& energies,
@@ -293,7 +297,11 @@ const RPA_UKS::rpa_eigensolution& RPA_UKS::Diagonalize_H2p() const {
   // AmB contains the bare particle-hole energy differences and is diagonal in
   // the particle-hole basis.
   if (isProjected()) {
-    h2p_solution_cache_ = Diagonalize_H2p_Projected();
+    auto proj = ProjectedSolution(ProjectedRPAOutput::TransitionVectors);
+    h2p_solution_cache_.omega = std::move(proj.omega);
+    h2p_solution_cache_.XpY = std::move(proj.XpY);
+    h2p_solution_cache_.ERPA_correlation =
+        std::numeric_limits<double>::quiet_NaN();
     h2p_cached_ = true;
     return h2p_solution_cache_;
   }
@@ -370,7 +378,12 @@ Eigen::MatrixXd RPA_UKS::StackedTransitionIntegrals() const {
   return M;
 }
 
-RPA_UKS::rpa_eigensolution RPA_UKS::Diagonalize_H2p_Projected() const {
+ProjectedRPASolution RPA_UKS::ProjectedSolution(
+    ProjectedRPAOutput output) const {
+  if (Mmn_.alpha.ExcludedHoles() > 0 || Mmn_.beta.ExcludedHoles() > 0) {
+    throw std::runtime_error(
+        "RPA_UKS: projected screening needs all occupied levels.");
+  }
   if (Mmn_.alpha.HasAdditionalResponse() || Mmn_.beta.HasAdditionalResponse()) {
     throw std::runtime_error(
         "RPA_UKS: the projected RPA needs eps(i nu) at arbitrary frequencies; "
@@ -378,15 +391,10 @@ RPA_UKS::rpa_eigensolution RPA_UKS::Diagonalize_H2p_Projected() const {
   }
   // C = Delta^1/2 (Delta + 2 M M^T) Delta^1/2 as in Diagonalize_H2p
   // (kUKSApBPrefactor; alpha and beta transitions explicit)
-  ProjectedRPASolution proj = SolveProjectedRPA(
+  return SolveProjectedRPA(
       Calculate_H2p_AmB(), StackedTransitionIntegrals(), kUKSApBPrefactor,
       [this](double nu) { return calculate_epsilon<true>(nu); },
-      proj_frequencies_, proj_tol_, log_, "UKS");
-  rpa_eigensolution sol;
-  sol.omega = std::move(proj.omega);
-  sol.XpY = std::move(proj.XpY);
-  sol.ERPA_correlation = std::numeric_limits<double>::quiet_NaN();
-  return sol;
+      proj_frequencies_, proj_tol_, log_, "UKS", output);
 }
 
 Eigen::VectorXd RPA_UKS::Calculate_H2p_AmB() const {
