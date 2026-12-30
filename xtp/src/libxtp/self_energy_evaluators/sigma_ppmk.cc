@@ -179,7 +179,8 @@ double Sigma_PPMK::AccumulateDiag(Index gw_level, double frequency,
   return sum;
 }
 
-PoleSlope Sigma_PPMK::FrozenSlope(Index level, double frequency, double s) const {
+PoleSlope Sigma_PPMK::FrozenSlope(Index level, double frequency,
+                                  double s) const {
   PoleSlope result;
   const auto poles = OffPoles();
   const auto& M = Mmn_[level + opt_.qpmin - opt_.rpamin];
@@ -190,7 +191,8 @@ PoleSlope Sigma_PPMK::FrozenSlope(Index level, double frequency, double s) const
       const double omega = pole_omega_[std::size_t(j)](i);
       for (Index m = 0; m < M.rows(); ++m) {
         const double z = poles.energies(m) + (m < poles.n_occ ? -omega : omega);
-        result.Add(frequency, z, fac * M(m, i) * M(m, i), poles.eta, s, m, i, j);
+        result.Add(frequency, z, fac * M(m, i) * M(m, i), poles.eta, s, m, i,
+                   j);
       }
     }
   }

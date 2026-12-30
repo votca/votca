@@ -27,15 +27,15 @@
 #include <iostream>
 
 // Local VOTCA includes
+#include "qsgw_mapping.h"
+#include "qsgw_response.h"
+#include "qsgw_slopes.h"
 #include "votca/xtp/IndexParser.h"
 #include "votca/xtp/anderson_mixing.h"
 #include "votca/xtp/checkpoint.h"
 #include "votca/xtp/citations.h"
 #include "votca/xtp/environmentscreening.h"
 #include "votca/xtp/gw.h"
-#include "qsgw_mapping.h"
-#include "qsgw_slopes.h"
-#include "qsgw_response.h"
 #include "votca/xtp/memorybudget.h"
 #include "votca/xtp/newton_rapson.h"
 #include "votca/xtp/qsgw_convergence.h"
@@ -1355,8 +1355,8 @@ void GW::CalculateQSGW() {
         "basis, causing numerical divergence. Use sigma_integration=ppm or "
         "sigma_integration=exact instead.");
   }
-  XTP_LOG(Log::error, log_) << TimeStamp() << "  QSGW mapping: "
-                            << opt_.qsgw_mapping << std::flush;
+  XTP_LOG(Log::error, log_)
+      << TimeStamp() << "  QSGW mapping: " << opt_.qsgw_mapping << std::flush;
   if (opt_.qsgw_regularization == "srg") {
     citations::Cite("Marie:2023");
     XTP_LOG(Log::error, log_)
@@ -1556,9 +1556,13 @@ void GW::CalculateQSGW() {
   QSGWResponse response;
   if (response.Enabled() && (!reps.empty() || guarded || linear ||
                              opt_.qsgw_convergence == "greens_function"))
-    throw std::runtime_error("QSGW response requires unprojected Anderson and energy convergence");
-  if (response.Continuation() && (diagnostics || opt_.qsgw_regularization != "srg"))
-    throw std::runtime_error("QSGW continuation requires SRG regularization without map diagnostics");
+    throw std::runtime_error(
+        "QSGW response requires unprojected Anderson and energy convergence");
+  if (response.Continuation() &&
+      (diagnostics || opt_.qsgw_regularization != "srg"))
+    throw std::runtime_error(
+        "QSGW continuation requires SRG regularization without map "
+        "diagnostics");
   QSGWFlow flow(response.Continuation(), opt_.qsgw_srg_s,
                 opt_.qsgw_max_iterations, response.Fine());
   std::ofstream stages;
@@ -1623,10 +1627,12 @@ void GW::CalculateQSGW() {
     // A probe follows the identical physical map, without emitting a
     // fictitious iteration or changing the mixing history.
     auto map_at = [&](const Eigen::VectorXd& energies,
-                      const Eigen::MatrixXd& frame, bool report) -> Eigen::VectorXd {
+                      const Eigen::MatrixXd& frame,
+                      bool report) -> Eigen::VectorXd {
       if (!report)
         rpa_.UpdateRPAInputEnergies(dft_energies_, energies, opt_.qpmin);
-      // ── Step 1: integrals in the current QP orbitals ────────────────────────
+      // ── Step 1: integrals in the current QP orbitals
+      // ────────────────────────
       for (Index m = 0; m < mtotal; m++) {
         Mmn_[m] = Mmn_orig[m];
       }
@@ -1685,9 +1691,10 @@ void GW::CalculateQSGW() {
         auto write = [&](const double* ptr, Index count) {
           out.write(reinterpret_cast<const char*>(ptr), count * sizeof(double));
         };
-        const double header[] = {double(nlab), double(poles.nlevels()),
-                                 double(poles.nmodes()), double(poles.n_occ),
-                                 first.prefactor, poles.eta};
+        const double header[] = {
+            double(nlab),           double(poles.nlevels()),
+            double(poles.nmodes()), double(poles.n_occ),
+            first.prefactor,        poles.eta};
         write(header, 6);
         write(energies.data(), nlab);
         write(frame.data(), nflat);
@@ -1711,10 +1718,8 @@ void GW::CalculateQSGW() {
       double dj_reac_max = 0.0;  // max of its v_reac part (screened only)
       if (opt_.qsgw_hartree_update) {
         // J of the current QP orbitals, in the DFT-MO basis, minus J[rho_DFT]
-        const Eigen::MatrixXd dJ_bare = frame *
-                                            sigma_->CalcHartreeMatrix() *
-                                            frame.transpose() -
-                                        J0_bare;
+        const Eigen::MatrixXd dJ_bare =
+            frame * sigma_->CalcHartreeMatrix() * frame.transpose() - J0_bare;
         dj_max = dJ_bare.cwiseAbs().maxCoeff();
         if (hartree_screened) {
           const Eigen::MatrixXd dJ =
@@ -1733,10 +1738,10 @@ void GW::CalculateQSGW() {
         // only rotation the density (and so the Hartree update) sees.
         double angle = 0.0;
         if (nocc_w > 0 && nvirt_w > 0) {
-          const Eigen::MatrixXd Uvo =
-              frame.bottomLeftCorner(nvirt_w, nocc_w);
-          const double s =
-              Eigen::JacobiSVD<Eigen::MatrixXd>(Uvo).singularValues().maxCoeff();
+          const Eigen::MatrixXd Uvo = frame.bottomLeftCorner(nvirt_w, nocc_w);
+          const double s = Eigen::JacobiSVD<Eigen::MatrixXd>(Uvo)
+                               .singularValues()
+                               .maxCoeff();
           angle = std::asin(std::min(1.0, s)) * 180.0 / tools::conv::Pi;
         }
         std::string reac_text;
@@ -1759,7 +1764,8 @@ void GW::CalculateQSGW() {
                 (dj_reac_max * tools::conv::hrt2ev))
                    .str()
             << reac_text
-            << (boost::format(" eV  occ-virt rotation %1$.3f deg") % angle).str()
+            << (boost::format(" eV  occ-virt rotation %1$.3f deg") % angle)
+                   .str()
             << std::flush;
       }
       if (fold.Enabled()) {
@@ -1817,8 +1823,8 @@ void GW::CalculateQSGW() {
         auto values = SlopeTrace::Compute(*sigma_, e_qp, stage_opt);
         Eigen::VectorXd d(nlab);
         for (Index l = 0; l < nlab; ++l) d[l] = values[l].total;
-        if (response.Update(iter, opt_.qpmin, nocc_w, e_qp, qsgw_rotation_,
-                            d, S_in, S_out - S_in, S_next, evaluate)) {
+        if (response.Update(iter, opt_.qpmin, nocc_w, e_qp, qsgw_rotation_, d,
+                            S_in, S_out - S_in, S_next, evaluate)) {
           qsgw_mixer = Anderson();
           qsgw_mixer.Configure(opt_.gw_mixing_order, opt_.gw_mixing_alpha);
         }
@@ -1847,10 +1853,11 @@ void GW::CalculateQSGW() {
                .str()
         << std::flush;
 
-    const bool done = flow.Final() && (
-        (opt_.qsgw_convergence == "greens_function")
-            ? (iter > 0 && delta_g < opt_.qsgw_g_limit)
-            : (residual < opt_.qsgw_sc_limit && diff_max < opt_.qsgw_sc_limit));
+    const bool done =
+        flow.Final() && ((opt_.qsgw_convergence == "greens_function")
+                             ? (iter > 0 && delta_g < opt_.qsgw_g_limit)
+                             : (residual < opt_.qsgw_sc_limit &&
+                                diff_max < opt_.qsgw_sc_limit));
     if (diagnostics) {
       // Evaluate the raw output separately from the mixed step. Iteration zero
       // is a seed and has no fixed-point residual. Energies are written in eV.
@@ -1883,9 +1890,9 @@ void GW::CalculateQSGW() {
       const bool limit = flow.AtLimit(iter);
       const bool final = flow.Final();
       const bool advance = flow.Advance(iter, residual, diff_max, S_in, S_next);
-      stages << iter << '\t' << stage << '\t' << current_s << '\t'
-             << residual << '\t' << diff_max << '\t' << advance << '\t'
-             << limit << '\t' << (final && done && !fixed) << std::endl;
+      stages << iter << '\t' << stage << '\t' << current_s << '\t' << residual
+             << '\t' << diff_max << '\t' << advance << '\t' << limit << '\t'
+             << (final && done && !fixed) << std::endl;
       if (advance) {
         // Never fit a secant between two different SRG maps.
         response.ResetStage();

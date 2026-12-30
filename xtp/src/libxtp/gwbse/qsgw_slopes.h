@@ -2,13 +2,13 @@
  * Licensed under the Apache License, Version 2.0
  */
 #pragma once
+#include "self_energy_evaluators/sigma_ppmk.h"
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <stdexcept>
 #include <string>
 #include <vector>
-#include "self_energy_evaluators/sigma_ppmk.h"
 
 namespace votca {
 namespace xtp {
@@ -26,8 +26,7 @@ class SlopeTrace {
     if (!enabled) return;
     out_.exceptions(std::ios::badbit | std::ios::failbit);
     out_.open(path);
-    out_ << std::setprecision(17)
-         << "iter\tspin\tlevel\tocc\tenergy_Ha\tD"
+    out_ << std::setprecision(17) << "iter\tspin\tlevel\tocc\tenergy_Ha\tD"
          << "\tpos\tpos_z\tpos_weight\tpos_m\tpos_mode\tpos_branch"
          << "\tneg\tneg_z\tneg_weight\tneg_m\tneg_mode\tneg_branch\n";
   }
@@ -60,7 +59,8 @@ class SlopeTrace {
       const auto f = sigma.PoleForm(n);
       const auto& p = f.poles;
       for (Index k = 0; k < p.nmodes(); ++k) {
-        const double fac = f.prefactor * (f.mode_factors ? f.mode_factors[k] : 1.);
+        const double fac =
+            f.prefactor * (f.mode_factors ? f.mode_factors[k] : 1.);
         if (fac == 0.) continue;
         const double omega = p.omegas(k);
         for (Index m = 0; m < p.nlevels(); ++m) {
@@ -76,15 +76,16 @@ class SlopeTrace {
  private:
   template <class Options>
   void Print(const Eigen::VectorXd& e, const Options& opt, Index iter,
-             const char* spin, Index homo, const std::vector<PoleSlope>& slopes) {
+             const char* spin, Index homo,
+             const std::vector<PoleSlope>& slopes) {
     for (Index n = 0; n < e.size(); ++n) {
       const auto& v = slopes[std::size_t(n)];
       out_ << iter << '\t' << spin << '\t' << n + opt.qpmin << '\t'
            << (n + opt.qpmin <= homo) << '\t' << e[n] << '\t' << v.total;
       for (const auto& t : {v.positive, v.negative}) {
-        out_ << '\t' << t.value << '\t' << t.pole << '\t' << t.weight
-             << '\t' << (t.m < 0 ? -1 : t.m + opt.rpamin) << '\t' << t.mode
-             << '\t' << t.branch;
+        out_ << '\t' << t.value << '\t' << t.pole << '\t' << t.weight << '\t'
+             << (t.m < 0 ? -1 : t.m + opt.rpamin) << '\t' << t.mode << '\t'
+             << t.branch;
       }
       out_ << '\n';
     }

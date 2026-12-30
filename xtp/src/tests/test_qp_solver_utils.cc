@@ -501,16 +501,16 @@ BOOST_AUTO_TEST_CASE(pole_scan_boundary_independent_of_energy_origin) {
     PoleFunc f;
     f.c = sign * 2.178;
     f.z = sign * 2.15;
-    for (double x : {1.895, std::nextafter(1.895, 2.),
-                     std::nextafter(1.895, 1.)}) {
+    for (double x :
+         {1.895, std::nextafter(1.895, 2.), std::nextafter(1.895, 1.)}) {
       const double center = sign * x;
       for (bool brent : {false, true}) {
         for (double cutoff : {0.25, 0.249}) {
           opt.qp_pole_scan_halfwidth = cutoff;
           std::vector<RootCandidate> roots;
-          auto root = SolveQP_Grid_Windowed(f, center, center - 0.3,
-                                            center + 0.3, 1, opt, nullptr,
-                                            &roots, nullptr, brent);
+          auto root =
+              SolveQP_Grid_Windowed(f, center, center - 0.3, center + 0.3, 1,
+                                    opt, nullptr, &roots, nullptr, brent);
           BOOST_REQUIRE(root);
           BOOST_CHECK_EQUAL(roots.size(), cutoff == 0.25 ? 2 : 1);
         }

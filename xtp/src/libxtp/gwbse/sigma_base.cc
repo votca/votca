@@ -225,14 +225,14 @@ Eigen::MatrixXd Sigma_base::CalcCorrelationSRG(
   if (frequencies.size() != qptotal_) {
     throw std::runtime_error("CalcCorrelationSRG: one frequency per level");
   }
-  Eigen::MatrixXd result(qptotal_,qptotal_);
-  UpdateSRGPairs(frequencies,s,{},result);
+  Eigen::MatrixXd result(qptotal_, qptotal_);
+  UpdateSRGPairs(frequencies, s, {}, result);
   return result;
 }
 
 void Sigma_base::UpdateSRGPairs(const Eigen::VectorXd& frequencies, double s,
-                              const std::vector<char>& mask,
-                              Eigen::MatrixXd& result) const {
+                                const std::vector<char>& mask,
+                                Eigen::MatrixXd& result) const {
   std::vector<DiagPoleForm> forms;
   forms.reserve(std::size_t(qptotal_));
   for (Index n = 0; n < qptotal_; ++n) {

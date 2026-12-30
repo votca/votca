@@ -793,8 +793,8 @@ boost::optional<double> SolveQP_Grid_Windowed(
     if (right_active) {
       const double omega_right = center + delta;
       if (omega_right <= right_limit) {
-        SamplePoIndex right_curr{omega_right,
-                                 fqp.value(omega_right, EvalStage::Scan), delta};
+        SamplePoIndex right_curr{
+            omega_right, fqp.value(omega_right, EvalStage::Scan), delta};
         added_this_shell = true;
 
         if (needs_search(right_prev, right_curr)) {

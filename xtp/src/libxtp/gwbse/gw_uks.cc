@@ -8,24 +8,24 @@
 #include <boost/format.hpp>
 #include <votca/tools/constants.h>
 
-#include <cstdlib>
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <limits>
 #include <vector>
 
+#include "qsgw_downfold.h"
+#include "qsgw_mapping.h"
+#include "qsgw_slopes.h"
 #include "votca/xtp/IndexParser.h"
 #include "votca/xtp/anderson_mixing.h"
 #include "votca/xtp/checkpoint.h"
 #include "votca/xtp/citations.h"
 #include "votca/xtp/environmentscreening.h"
 #include "votca/xtp/gw_uks.h"
-#include "qsgw_mapping.h"
-#include "qsgw_downfold.h"
-#include "qsgw_slopes.h"
 #include "votca/xtp/memorybudget.h"
 #include "votca/xtp/newton_rapson.h"
 #include "votca/xtp/projected_rpa.h"
@@ -1665,7 +1665,8 @@ void GW_UKS::CalculateQSGW() {
         opt_.qsgw_regularization != "srg" || opt_.qsgw_mapping != "ksf1" ||
         opt_.sigma_integration != "prpa" ||
         opt_.qsgw_convergence != "energies" || !opt_.qsgw_hartree_update ||
-        reaction_field_.size() || std::getenv("VOTCA_XTP_QSGW_DOWNFOLD_START")) {
+        reaction_field_.size() ||
+        std::getenv("VOTCA_XTP_QSGW_DOWNFOLD_START")) {
       throw std::runtime_error(
           "UKS downfolding requires full virtual space, isolated PRPA SRG "
           "KSF1, Hartree update and energy convergence. A restricted "
@@ -1679,16 +1680,16 @@ void GW_UKS::CalculateQSGW() {
     }
     XTP_LOG(Log::error, log_)
         << " Experimental UKS frozen-block QSGW: active alpha " << active[0]
-        << ", beta " << active[1] << " of " << nq << ", all pairs "
-        << all_pairs << ". Residual refers to approximate map." << std::flush;
+        << ", beta " << active[1] << " of " << nq << ", all pairs " << all_pairs
+        << ". Residual refers to approximate map." << std::flush;
   }
   std::array<QSGWDownfold, 2> folds{QSGWDownfold(active[0], all_pairs),
-                                   QSGWDownfold(active[1], all_pairs)};
+                                    QSGWDownfold(active[1], all_pairs)};
   if (window_trimmed) {
     ConfigureSigma(qsgw_qpmax);
   }
-  XTP_LOG(Log::error, log_) << TimeStamp() << "  QSGW mapping: "
-                            << opt_.qsgw_mapping << std::flush;
+  XTP_LOG(Log::error, log_)
+      << TimeStamp() << "  QSGW mapping: " << opt_.qsgw_mapping << std::flush;
   if (opt_.qsgw_regularization == "srg") {
     citations::Cite("Marie:2023");
     XTP_LOG(Log::error, log_)

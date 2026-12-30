@@ -6,8 +6,8 @@
 #include <iomanip>
 #include <limits>
 #include <sstream>
-#include <string>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace votca {

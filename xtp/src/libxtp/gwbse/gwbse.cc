@@ -551,11 +551,14 @@ void GWBSE::Initialize(tools::Property& options) {
   if (gwopt_.residue_block_size < 0 ||
       (gwopt_.residue_block_size && gwopt_.sigma_integration != "exact" &&
        gwopt_.sigma_integration != "prpa")) {
-    throw std::runtime_error("gw.residue_block_size requires a nonnegative size and exact or prpa screening when enabled");
+    throw std::runtime_error(
+        "gw.residue_block_size requires a nonnegative size and exact or prpa "
+        "screening when enabled");
   }
   if (gwopt_.residue_block_size) {
-    XTP_LOG(Log::error, *pLog_) << " Rebuilding residues in blocks of "
-        << gwopt_.residue_block_size << " screening modes" << flush;
+    XTP_LOG(Log::error, *pLog_)
+        << " Rebuilding residues in blocks of " << gwopt_.residue_block_size
+        << " screening modes" << flush;
   }
   XTP_LOG(Log::error, *pLog_) << " eta: " << gwopt_.eta << flush;
   if (gwopt_.sigma_integration == "exact" ||
@@ -767,9 +770,8 @@ void GWBSE::Initialize(tools::Property& options) {
       "gw.qsgw_hartree_screened", true);
   gwopt_.reaction_shift_in_g = options.ifExistsReturnElseReturnDefault<bool>(
       "gw.reaction_shift_in_g", true);
-  gwopt_.qsgw_mapping =
-      options.ifExistsReturnElseReturnDefault<std::string>("gw.qsgw_mapping",
-                                                          "ksf1");
+  gwopt_.qsgw_mapping = options.ifExistsReturnElseReturnDefault<std::string>(
+      "gw.qsgw_mapping", "ksf1");
   if (gwopt_.qsgw_mapping != "ksf1" && gwopt_.qsgw_mapping != "ksf2" &&
       gwopt_.qsgw_mapping != "ksf2_zero") {
     throw std::runtime_error(
@@ -962,10 +964,11 @@ void GWBSE::addoutput(tools::Property& summary) {
                         (orbitals_.QPpertEnergiesBeta()(state) * hrt2ev))
                            .str());
         if (compute_qp_hamiltonian_) {
-          level_beta.add("qp_energy",
-                         (boost::format("%1$+1.6f ") %
-                          (orbitals_.QPdiagBeta().eigenvalues()(state) * hrt2ev))
-                             .str());
+          level_beta.add(
+              "qp_energy",
+              (boost::format("%1$+1.6f ") %
+               (orbitals_.QPdiagBeta().eigenvalues()(state) * hrt2ev))
+                  .str());
         }
       }
     } else {
@@ -1295,7 +1298,8 @@ bool GWBSE::Evaluate() {
           << flush;
     } else {
       XTP_LOG(Log::error, *pLog_)
-          << " Skipping QP Hamiltonian construction and diagonalization" << flush;
+          << " Skipping QP Hamiltonian construction and diagonalization"
+          << flush;
     }
   }
   TCMatrix_gwbse Mmn;
@@ -1865,7 +1869,8 @@ bool GWBSE::Evaluate() {
       const Index n = gwopt_.qpmax - gwopt_.qpmin + 1;
       auto diagonal = [n](const auto& roots) -> Eigen::MatrixXd {
         if (roots.rows() != n || roots.cols() != 1) {
-          throw std::runtime_error("QP root dimensions disagree with GW window");
+          throw std::runtime_error(
+              "QP root dimensions disagree with GW window");
         }
         return roots.col(0).asDiagonal();
       };

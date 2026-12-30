@@ -2,8 +2,8 @@
  * Licensed under the Apache License, Version 2.0
  */
 #pragma once
-#include <cmath>
 #include <Eigen/Core>
+#include <cmath>
 
 namespace votca {
 namespace xtp {
@@ -30,8 +30,8 @@ struct PoleSlope {
     if (y > 50.) return -1. / d;
     return 4. * s * std::exp(-y) + std::expm1(-y) / d;
   }
-  void Add(double e, double z, double w, double eta, double s, Id m,
-           Id mode, Id branch) {
+  void Add(double e, double z, double w, double eta, double s, Id m, Id mode,
+           Id branch) {
     const double v = w * Derivative(e - z, eta, s);
     total += v;
     if (v > positive.value) positive = {v, z, w, m, mode, branch};

@@ -30,14 +30,14 @@
 #include <boost/test/unit_test.hpp>
 
 // Local VOTCA includes
+#include "../libxtp/gwbse/qsgw_downfold.h"
+#include "../libxtp/gwbse/qsgw_mapping.h"
+#include "../libxtp/gwbse/qsgw_response.h"
+#include "../libxtp/self_energy_evaluators/sigma_ppmk.h"
 #include "votca/xtp/ERIs.h"
 #include "votca/xtp/checkpoint.h"
 #include "votca/xtp/environmentscreening.h"
 #include "votca/xtp/gw.h"
-#include "../libxtp/gwbse/qsgw_mapping.h"
-#include "../libxtp/gwbse/qsgw_downfold.h"
-#include "../libxtp/self_energy_evaluators/sigma_ppmk.h"
-#include "../libxtp/gwbse/qsgw_response.h"
 #include "votca/xtp/gw_uks.h"
 #include "votca/xtp/ppm.h"
 #include "votca/xtp/rpa_uks.h"
@@ -1433,10 +1433,10 @@ BOOST_AUTO_TEST_CASE(ppmk_frozen_slopes) {
         system.mo_eigenvalues.segment(opt.qpmin, opt.qpmax - opt.qpmin + 1);
     const auto& ppmk = dynamic_cast<const Sigma_PPMK&>(*sigma);
     constexpr double h = 1e-6;
-    const Eigen::MatrixXd plus = sigma->CalcCorrelationSRG(
-        (w.array() + h).matrix(), 500.);
-    const Eigen::MatrixXd minus = sigma->CalcCorrelationSRG(
-        (w.array() - h).matrix(), 500.);
+    const Eigen::MatrixXd plus =
+        sigma->CalcCorrelationSRG((w.array() + h).matrix(), 500.);
+    const Eigen::MatrixXd minus =
+        sigma->CalcCorrelationSRG((w.array() - h).matrix(), 500.);
     for (votca::Index i = 0; i < w.size(); ++i) {
       const double fd = (plus(i, i) - minus(i, i)) / (2. * h);
       BOOST_CHECK_SMALL(ppmk.FrozenSlope(i, w[i], 500.).total - fd,
@@ -2577,7 +2577,8 @@ BOOST_AUTO_TEST_CASE(qsgw_rotation_diagnostics) {
   BOOST_CHECK(fold.RotationReport().find("status=large") != std::string::npos);
   h(0, 0) = 1.;
   BOOST_CHECK_THROW(fold.Reconstruct(h), std::runtime_error);
-  BOOST_CHECK(fold.RotationReport().find("status=degenerate") != std::string::npos);
+  BOOST_CHECK(fold.RotationReport().find("status=degenerate") !=
+              std::string::npos);
 }
 
 BOOST_AUTO_TEST_CASE(qsgw_partial_srg_pairs) {
