@@ -38,16 +38,6 @@ namespace xtp {
 
 namespace {
 
-void CheckPoles(const Eigen::VectorXd& omega2, Logger& log) {
-  if (omega2.size() > 0 && omega2.minCoeff() <= 0.0) {
-    XTP_LOG(Log::error, log)
-        << TimeStamp()
-        << " Detected non-positive eigenvalue: " << omega2.minCoeff()
-        << std::flush;
-    throw std::runtime_error("Detected non-positive eigenvalue.");
-  }
-}
-
 void LogPoles(const Eigen::VectorXd& omega, Logger& log,
               const std::string& label) {
   std::ostringstream oss;
@@ -165,7 +155,13 @@ ProjectedRPASolution SolveProjectedRPA(
   const SymmetricEigenSystem es = SymmetricEigen(T);
   XTP_LOG(Log::error, log) << TimeStamp() << " Diagonalization done "
                            << std::flush;
-  CheckPoles(es.values, log);
+  if (es.values.size() > 0 && es.values.minCoeff() <= 0.0) {
+    XTP_LOG(Log::error, log)
+        << TimeStamp()
+        << " Detected non-positive eigenvalue: " << es.values.minCoeff()
+        << std::flush;
+    throw std::runtime_error("Detected non-positive eigenvalue.");
+  }
 
   ProjectedRPASolution sol;
   sol.omega = es.values.cwiseSqrt();
@@ -183,7 +179,8 @@ std::optional<ProjectedRPASolution> SolveProjectedRPAModes(
     const ProjectedRPAResponseSum& response, const Eigen::VectorXd& frequencies,
     double tol, Logger& log, const std::string& label) {
   using M = Eigen::MatrixXd;
-  constexpr double max_rounding = 1e-4;
+  constexpr double epsilon = std::numeric_limits<double>::epsilon();
+  constexpr double max_rounding = 1e-3;
   const Index nfreq = frequencies.size();
   const Eigen::VectorXd z = frequencies.array().square();
   const double t = std::max(tol, 1e-7);
@@ -196,7 +193,18 @@ std::optional<ProjectedRPASolution> SolveProjectedRPAModes(
   M T;
   Index r = 0;
   double sv_ref = -1.0;
+  // rounding errors of the overlaps in units of epsilon; the difference
+  // F_i - F_j cancels for close frequencies
+  M error = M::Ones(nfreq, nfreq);
 
+  auto use_stored_basis = [&](const std::string& reason) {
+    XTP_LOG(Log::error, log)
+        << TimeStamp() << " Projected RPA: " << reason << " (tol " << tol
+        << ", " << nfreq
+        << " frequencies), storing the basis in the space of transitions"
+        << std::flush;
+    return std::nullopt;
+  };
   auto overlap = [&](Index i, Index j) -> M {
     if (i == j) {
       return G[i];
@@ -250,6 +258,19 @@ std::optional<ProjectedRPASolution> SolveProjectedRPAModes(
       G[l] /= norm(l) * norm(l);
     }
     start[l] = r;
+    // The overlaps with the previous blocks have to resolve the smallest
+    // norm^2 that is kept, (t sv_ref)^2.
+    // Written without a division, which would be by zero for equal frequencies.
+    for (Index i = 0; i < l; ++i) {
+      const double size = F[i].norm() + F[l].norm();
+      const double distance = std::abs(z(l) - z(i)) * norm(i) * norm(l);
+      if (!(epsilon * size <
+            max_rounding * t * t * sv_ref * sv_ref * distance)) {
+        return use_stored_basis("frequencies too close for the threshold");
+      }
+      error(i, l) = size / distance;
+      error(l, i) = error(i, l);
+    }
     // remainder of block l after projection onto the basis
     M R = M::Zero(r, naux);
     for (Index i = 0; i < l; ++i) {
@@ -298,6 +319,9 @@ std::optional<ProjectedRPASolution> SolveProjectedRPAModes(
         N.noalias() -= C.transpose() * C;
       }
       const SymmetricEigenSystem g2 = SymmetricEigen(0.5 * (N + N.transpose()));
+      if (!(g2.values.array() > 0.0).all()) {
+        return use_stored_basis("overlap matrix not positive definite");
+      }
       const M h = g2.vectors *
                   g2.values.cwiseSqrt().cwiseInverse().asDiagonal() *
                   g2.vectors.transpose();
@@ -305,21 +329,21 @@ std::optional<ProjectedRPASolution> SolveProjectedRPAModes(
         x[i] = (x[i] * h).eval();
       }
     }
-    // rounding error of the norms and overlaps of the new vectors
-    Eigen::VectorXd x2 = Eigen::VectorXd::Zero(k);
+    // rounding error of the norms of the new vectors
+    M xnorm(l + 1, k);
     for (Index i = 0; i <= l; ++i) {
-      x2 += x[i].colwise().squaredNorm().transpose();
+      xnorm.row(i) = x[i].colwise().norm();
     }
     const double rounding =
-        std::numeric_limits<double>::epsilon() * x2.maxCoeff();
+        epsilon * (error.topLeftCorner(l + 1, l + 1) * xnorm)
+                      .cwiseProduct(xnorm)
+                      .colwise()
+                      .sum()
+                      .maxCoeff();
     if (!(rounding < max_rounding)) {
-      XTP_LOG(Log::error, log)
-          << TimeStamp()
-          << " Projected RPA: overlap matrices not precise enough for tol "
-          << tol << " and " << nfreq << " frequencies (estimated error "
-          << rounding << "), storing the basis in the space of transitions"
-          << std::flush;
-      return std::nullopt;
+      std::ostringstream reason;
+      reason << "estimated rounding error " << rounding << " too large";
+      return use_stored_basis(reason.str());
     }
     M y = M::Zero(naux, k), sn = M::Zero(naux, k);
     for (Index i = 0; i <= l; ++i) {
@@ -361,7 +385,9 @@ std::optional<ProjectedRPASolution> SolveProjectedRPAModes(
                            << ", no transition-space basis)" << std::flush;
   const SymmetricEigenSystem es = SymmetricEigen(T);
   T.resize(0, 0);
-  CheckPoles(es.values, log);
+  if (!(es.values.array() > 0.0).all()) {
+    return use_stored_basis("non-positive eigenvalue");
+  }
   ProjectedRPASolution sol;
   sol.transitions = transitions;
   sol.omega = es.values.cwiseSqrt();

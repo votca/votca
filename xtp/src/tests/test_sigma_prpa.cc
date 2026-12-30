@@ -140,19 +140,29 @@ BOOST_AUTO_TEST_CASE(prpa_interpolates_w) {
       rpa.ProjectedSolution(freq, 1e-6, ProjectedRPAOutput::ScreeningModes);
   BOOST_REQUIRE_EQUAL(direct.transitions, M.rows());
   BOOST_REQUIRE_EQUAL(direct.XpY.size(), 0);
-  // two algorithms: weak poles react to rounding, W does not
-  BOOST_REQUIRE(direct.omega.isApprox(sol.omega, 1e-4));
+  // The two solutions come from different algorithms. Single weak poles react
+  // to rounding, W does not (strict limits below).
+  BOOST_CHECK(direct.omega.isApprox(sol.omega, 1e-4));
   BOOST_REQUIRE_EQUAL(direct.modes.rows(), M.cols());
   BOOST_REQUIRE_EQUAL(direct.modes.cols(), sol.omega.size());
+  auto W_from = [](const Eigen::VectorXd& omega, const Eigen::MatrixXd& modes,
+                   double nu) {
+    const Eigen::VectorXd g =
+        4.0 * omega.array() / (nu * nu + omega.array().square());
+    return Eigen::MatrixXd(-modes * g.asDiagonal() * modes.transpose());
+  };
+  // both solutions, each with its own poles, also agree between and above the
+  // frequencies
+  for (double nu : {0.1, 0.37, 2.5, 10.0}) {
+    const Eigen::MatrixXd diff =
+        W_from(sol.omega, Z, nu) - W_from(direct.omega, direct.modes, nu);
+    BOOST_CHECK_SMALL(diff.norm(), 1e-9);
+  }
   for (Index l = 0; l < freq.size(); ++l) {
     const double nu = freq(l);
-    const Eigen::VectorXd g =
-        (4.0 * sol.omega.array() / (nu * nu + sol.omega.array().square()))
-            .matrix();
-    const Eigen::MatrixXd W = -Z * g.asDiagonal() * Z.transpose();
-    const Eigen::MatrixXd W_direct =
-        -direct.modes * g.asDiagonal() * direct.modes.transpose();
-    BOOST_CHECK_SMALL((W - W_direct).norm(), 1e-7);
+    const Eigen::MatrixXd W = W_from(sol.omega, Z, nu);
+    const Eigen::MatrixXd W_direct = W_from(direct.omega, direct.modes, nu);
+    BOOST_CHECK_SMALL((W - W_direct).norm(), 1e-11);
     Eigen::MatrixXd W_ref = rpa.calculate_epsilon_i(nu).inverse();
     W_ref.diagonal().array() -= 1.0;
     const double dev = (W - W_ref).cwiseAbs().maxCoeff();
@@ -160,6 +170,7 @@ BOOST_AUTO_TEST_CASE(prpa_interpolates_w) {
       std::cout << "W at nu " << nu << ": max dev " << dev << std::endl;
     }
     BOOST_CHECK_LT(dev, 1e-8);
+    BOOST_CHECK_LT((W_direct - W_ref).cwiseAbs().maxCoeff(), 1e-8);
   }
   libint2::finalize();
 }
@@ -183,12 +194,13 @@ BOOST_AUTO_TEST_CASE(uks_projected_modes) {
   BOOST_REQUIRE_GT(a->omega.size(), 0);
   BOOST_REQUIRE(a->omega.isApprox(b->omega, 1e-7));
   BOOST_CHECK(a == direct.ScreeningSnapshot());
-  for (double nu : {0., 0.37, 1.}) {
-    Eigen::VectorXd g =
-        2. * a->omega.array() / (a->omega.array().square() + nu * nu);
-    const Eigen::MatrixXd w = a->modes * g.asDiagonal() * a->modes.transpose();
-    BOOST_CHECK_SMALL(
-        (w - b->modes * g.asDiagonal() * b->modes.transpose()).norm(), 1e-8);
+  auto W_from = [](const RPA_UKS::Screening& x, double nu) {
+    const Eigen::VectorXd g =
+        2. * x.omega.array() / (x.omega.array().square() + nu * nu);
+    return Eigen::MatrixXd(x.modes * g.asDiagonal() * x.modes.transpose());
+  };
+  for (double nu : {0., 0.37, 1., 10.}) {
+    BOOST_CHECK_SMALL((W_from(*a, nu) - W_from(*b, nu)).norm(), 1e-10);
   }
   direct.setRPAInputEnergies(1.2 * s.mo_energy, 1.1 * s.mo_energy);
   const auto updated = direct.ScreeningSnapshot();
@@ -207,13 +219,18 @@ BOOST_AUTO_TEST_CASE(modes_without_transition_space) {
                     const Eigen::VectorXd& omega_ref,
                     const Eigen::MatrixXd& modes_ref) {
     BOOST_REQUIRE_EQUAL(omega.size(), omega_ref.size());
+    // single weak poles react to rounding
     BOOST_CHECK_SMALL((omega - omega_ref).cwiseAbs().maxCoeff(), 1e-6);
-    for (double nu : {0., 0.37, 1., 5.}) {
-      auto W = [&](const Eigen::VectorXd& o, const Eigen::MatrixXd& Z) {
-        const Eigen::VectorXd g = o.array() / (o.array().square() + nu * nu);
-        return Eigen::MatrixXd(Z * g.asDiagonal() * Z.transpose());
-      };
-      BOOST_CHECK(W(omega, modes).isApprox(W(omega_ref, modes_ref), 1e-8));
+    // W does not, at, between and above the frequencies
+    auto W = [](const Eigen::VectorXd& o, const Eigen::MatrixXd& Z, double nu) {
+      const Eigen::VectorXd g = o.array() / (o.array().square() + nu * nu);
+      return Eigen::MatrixXd(Z * g.asDiagonal() * Z.transpose());
+    };
+    const double scale = W(omega_ref, modes_ref, 0.).norm();
+    for (double nu : {0., 0.1, 0.37, 1., 2.5, 10.}) {
+      const Eigen::MatrixXd diff =
+          W(omega, modes, nu) - W(omega_ref, modes_ref, nu);
+      BOOST_CHECK_SMALL(diff.norm() / scale, 1e-9);
     }
   };
   const Eigen::VectorXd freq = ProjectedRPAFrequencies(1, 1.0, 2.0);
@@ -273,6 +290,22 @@ BOOST_AUTO_TEST_CASE(modes_without_transition_space) {
   const auto r3 =
       rpa.ProjectedSolution(freq3, 1e-6, ProjectedRPAOutput::ScreeningModes);
   compare(r3.omega, r3.modes, ref3.omega, M.transpose() * ref3.XpY);
+
+  // Nearly coincident frequencies: F_i - F_j cancels in the overlaps.
+  for (double ratio : {1.0, 1.0 + 1e-12, 1.0 + 1e-10, 1.0 + 1e-9, 1.0 + 1e-8,
+                       1.0 + 1e-6, 1.01}) {
+    const Eigen::VectorXd close = ProjectedRPAFrequencies(3, 1.0, ratio);
+    if (ratio < 1.0 + 1e-7) {
+      BOOST_CHECK(!SolveProjectedRPAModes(M.rows(), 4.0, response, close, tol,
+                                          s.log, "test")
+                       .has_value());
+    }
+    const auto ref_close = rpa.Diagonalize_H2p_Projected(close, tol);
+    const auto r_close =
+        rpa.ProjectedSolution(close, tol, ProjectedRPAOutput::ScreeningModes);
+    compare(r_close.omega, r_close.modes, ref_close.omega,
+            M.transpose() * ref_close.XpY);
+  }
   libint2::finalize();
 }
 

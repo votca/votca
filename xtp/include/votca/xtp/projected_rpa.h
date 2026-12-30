@@ -89,13 +89,16 @@ using ProjectedRPAResponseSum = std::function<Eigen::MatrixXd(
  * frequency, about 2K aux x r coefficients and r x r matrices for the
  * reduced eigenproblem. Only modes is populated in the result.
  *
- * The norms of the basis vectors are sums x^T B^T B x with rounding errors of
- * about epsilon |x|^2, and |x| grows as the threshold tol is lowered or
- * frequencies are added. If this estimate exceeds 1e-4 nothing is returned,
- * and SolveProjectedRPA with a basis stored in the space of transitions has
- * to be used. (Deviations between the two in diagonal G0W0 levels: below
- * 0.01 meV up to 50 eV for estimates up to 2e-5, high virtual levels start
- * to change at 3e-4.)
+ * The norms of the basis vectors are sums x_i^T B_i^T B_j x_j. Their rounding
+ * errors are estimated as epsilon sum_ij e_ij |x_i| |x_j|, with e_ii = 1 and
+ * e_ij = (|F_i| + |F_j|) / |z_j - z_i| for normalised blocks. The estimate
+ * grows as the threshold tol is lowered, frequencies are added or two
+ * frequencies approach each other. If it exceeds 1e-3, or a matrix that has to
+ * be positive definite is not, nothing is returned, and SolveProjectedRPA with
+ * a basis stored in the space of transitions has to be used. (Deviations
+ * between the two in all diagonal G0W0 levels of water, CO and benzene: at
+ * most 0.04 meV for estimates below 1e-3, high virtual levels start to change
+ * at 4e-3.)
  */
 std::optional<ProjectedRPASolution> SolveProjectedRPAModes(
     Index transitions, double coupling_prefactor,
