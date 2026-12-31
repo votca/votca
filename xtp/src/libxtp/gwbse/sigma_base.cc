@@ -24,6 +24,7 @@
 #include <boost/math/constants/constants.hpp>
 
 #include <algorithm>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -37,6 +38,7 @@
 #include "votca/xtp/threecenter.h"
 
 #include "qsgw_downfold.h"
+#include "srg_pairs.h"
 
 namespace votca {
 namespace xtp {
@@ -252,66 +254,49 @@ Eigen::MatrixXd Sigma_base::SRGFromPoleForms(
 void QSGWUpdatePairs(const std::vector<Sigma_base::DiagPoleForm>& forms,
                      const Eigen::VectorXd& frequencies, double s,
                      const std::vector<char>& active, Eigen::MatrixXd& result) {
-  const Index qptotal = Index(forms.size());
   const Sigma_base::DiagPoleForm& first = forms.front();
   const ExactPoles& poles = first.poles;
   const Index B = poles.nlevels();
-  const Index S = poles.nmodes();
   const Index P = poles.npoles();
-  // pole positions and factors, p = m + B s
-  Eigen::ArrayXd z(P);
-  Eigen::ArrayXd c = Eigen::ArrayXd::Ones(P);
-  for (Index mode = 0; mode < S; ++mode) {
+  // pole positions, p = m + B s
+  Eigen::VectorXd z(P);
+  for (Index mode = 0; mode < poles.nmodes(); ++mode) {
     for (Index m = 0; m < B; ++m) {
       z(m + B * mode) = poles.energies(m) +
                         ((m < poles.n_occ) ? -1.0 : 1.0) * poles.omegas(mode);
-      if (first.mode_factors != nullptr) {
-        c(m + B * mode) = first.mode_factors[mode];
-      }
     }
   }
-  // One pass over the poles per pair, without temporaries: P is the number
-  // of poles (levels x RPA modes, ~10^7 for the larger ions), and arrays of
-  // that size allocated per pair inside the parallel loop are served by
-  // mmap/munmap, whose serialisation on the address-space lock left most
-  // threads waiting in the kernel. The per-level arrays d1 = w1 - z and
-  // c r1 are per-thread buffers.
+  std::vector<Index> order(P);
+  std::iota(order.begin(), order.end(), Index(0));
+  std::sort(order.begin(), order.end(),
+            [&](Index p, Index q) { return z(p) < z(q); });
 
-  const double* zp = z.data();
-  const double* cp = c.data();
-  const double prefactor = first.prefactor;
-#pragma omp parallel
-  {
-    Eigen::ArrayXd d1(P);
-    Eigen::ArrayXd cr1(P);
-#pragma omp for schedule(dynamic)
-    for (Index n1 = 0; n1 < qptotal; ++n1) {
-      const double* r1 = forms[std::size_t(n1)].residues;
-      const double w1 = frequencies(n1);
-      for (Index p = 0; p < P; ++p) {
-        d1(p) = w1 - zp[p];
-        cr1(p) = cp[p] * r1[p];
-      }
-      for (Index n2 = 0; n2 <= n1; ++n2) {
-        if (!active.empty() && !active[n1] && !active[n2]) continue;
-        const double* r2 = forms[std::size_t(n2)].residues;
-        const double w2 = frequencies(n2);
-        double sum = 0.0;
-        for (Index p = 0; p < P; ++p) {
-          const double a = d1(p);
-          const double b = w2 - zp[p];
-          const double D = a * a + b * b;
-          // (1 - exp(-s D)) / D, with its limit s at D -> 0
-          const double damp =
-              (s * D < 1e-12) ? s : -std::expm1(-s * D) / std::max(D, 1e-300);
-          sum += cr1(p) * r2[p] * (a + b) * damp;
-        }
-        const double value = prefactor * sum;
-        result(n1, n2) = value;
-        result(n2, n1) = value;
+  SRGPairs pairs(frequencies, s, active);
+  // sorted residues, at most 512 MB at a time
+  const Index max_rows = std::max<Index>(1024, 64000000 / pairs.size());
+  Eigen::MatrixXd R;
+  for (Index begin = 0; begin < P; begin += max_rows) {
+    const Index rows = std::min(max_rows, P - begin);
+    Eigen::VectorXd z_sorted(rows);
+    Eigen::VectorXd c = Eigen::VectorXd::Ones(rows);
+    for (Index i = 0; i < rows; ++i) {
+      const Index p = order[begin + i];
+      z_sorted(i) = z(p);
+      if (first.mode_factors != nullptr) {
+        c(i) = first.mode_factors[p / B];
       }
     }
+    R.resize(rows, pairs.size());
+#pragma omp parallel for schedule(static)
+    for (Index k = 0; k < pairs.size(); ++k) {
+      const double* residues = forms[pairs.Level(k)].residues;
+      for (Index i = 0; i < rows; ++i) {
+        R(i, k) = residues[order[begin + i]];
+      }
+    }
+    pairs.Add(z_sorted, c, R);
   }
+  pairs.Write(first.prefactor, result);
 }
 
 Eigen::MatrixXd Sigma_base::CalcCorrelationOffDiag(

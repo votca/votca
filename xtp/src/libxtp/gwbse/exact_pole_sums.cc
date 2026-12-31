@@ -284,9 +284,11 @@ Eigen::MatrixXd OffDiagonal(const ExactPoles& poles,
   const Index Q = residues_all.cols();
   const Index B = poles.nlevels();
   const double eta2 = poles.eta * poles.eta;
-  // chunks of poles of about 32 MB of weighted residues each
+  // chunks of poles of at most about 32 MB of weighted residues each, and at
+  // least one for each thread if only a block of the residues is passed
   const Index chunk =
-      std::max<Index>(256, Index(4e6 / double(std::max<Index>(Q, 1))));
+      std::max<Index>(256, std::min(Index(4e6 / double(std::max<Index>(Q, 1))),
+                                    P / OPENMP::getMaxThreads() + 1));
   const Index nchunks = (P + chunk - 1) / chunk;
   Eigen::MatrixXd T = Eigen::MatrixXd::Zero(Q, Q);
 #pragma omp parallel

@@ -5,9 +5,12 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
+#include <stdexcept>
 #include <thread>
+#include <vector>
 
-#include "../gwbse/qsgw_downfold.h"
+#include "../gwbse/srg_pairs.h"
 #include "votca/xtp/sigma_base.h"
 #include "votca/xtp/threecenter.h"
 
@@ -71,6 +74,10 @@ class ResidueBlocks {
     return sum;
   }
 
+  // The poles z = e_m -/+ Omega_s of one internal level m are ordered in s.
+  // SRGPairs needs many poles of similar energy at a time, so that the blocks
+  // consist of a few internal levels with all modes here. This also reads the
+  // integrals only once.
   void UpdateSRG(const ExactPoles& poles, const Eigen::MatrixXd& modes,
                  const Eigen::VectorXd& w, double s, double factor,
                  const std::vector<char>& mask, Eigen::MatrixXd& result) const {
@@ -78,22 +85,61 @@ class ResidueBlocks {
         (!mask.empty() && Index(mask.size()) != levels_)) {
       throw std::runtime_error("Invalid SRG flow, frequencies or pair mask");
     }
-    Eigen::MatrixXd part = Eigen::MatrixXd::Zero(levels_, levels_);
-    for (Index i = 0; i < levels_; ++i) {
-      for (Index j = 0; j < levels_; ++j) {
-        if (mask.empty() || mask[i] || mask[j]) result(i, j) = 0.;
-      }
+    {
+      // release the columns of the diagonal queries
+      std::lock_guard<std::mutex> guard(mutex_);
+      slots_.clear();
     }
-    Panels(poles, modes,
-           [&](const ExactPoles& p, const Eigen::MatrixXd& panel) {
-             std::vector<Sigma_base::DiagPoleForm> forms;
-             forms.reserve(levels_);
-             for (Index i = 0; i < levels_; ++i) {
-               forms.push_back({p, panel.col(i).data(), nullptr, factor});
-             }
-             QSGWUpdatePairs(forms, w, s, mask, part);
-             result += part;
-           });
+    const Index B = poles.nlevels();
+    const Index S = poles.nmodes();
+    const Index nblock = std::min(B, LevelsPerBlock(B, S));
+    SRGPairs pairs(w, s, mask);
+    Eigen::MatrixXd R;
+    for (Index first = 0; first < B; first += nblock) {
+      const Index n = std::min(nblock, B - first);
+      // poles of the block in ascending order, i = m + n s
+      Eigen::VectorXd z(n * S);
+      for (Index mode = 0; mode < S; ++mode) {
+        for (Index m = 0; m < n; ++m) {
+          z(m + n * mode) =
+              poles.energies(first + m) +
+              ((first + m < poles.n_occ) ? -1.0 : 1.0) * poles.omegas(mode);
+        }
+      }
+      std::vector<Index> order(z.size());
+      std::iota(order.begin(), order.end(), Index(0));
+      std::sort(order.begin(), order.end(),
+                [&](Index a, Index b) { return z(a) < z(b); });
+      Eigen::VectorXd z_sorted(z.size());
+      for (Index i = 0; i < z.size(); ++i) {
+        z_sorted(i) = z(order[i]);
+      }
+      R.resize(z.size(), levels_);
+      // several external levels at a time for the matrix product
+      const Index nlevels = std::max<Index>(8, 64 / n);
+      const Index nchunks = (levels_ + nlevels - 1) / nlevels;
+#pragma omp parallel for schedule(dynamic)
+      for (Index chunk = 0; chunk < nchunks; ++chunk) {
+        const Index begin = chunk * nlevels;
+        const Index end = std::min(levels_, begin + nlevels);
+        Eigen::MatrixXd rows(modes.rows(), n * (end - begin));
+        for (Index k = begin; k < end; ++k) {
+          rows.middleCols(n * (k - begin), n) =
+              (*integrals_)[offset_ + pairs.Level(k)]
+                  .middleRows(first, n)
+                  .transpose();
+        }
+        const Eigen::MatrixXd residues = modes.transpose() * rows;
+        for (Index k = begin; k < end; ++k) {
+          for (Index i = 0; i < R.rows(); ++i) {
+            const Index p = order[i];
+            R(i, k) = residues(p / n, n * (k - begin) + p % n);
+          }
+        }
+      }
+      pairs.Add(z_sorted, Eigen::VectorXd::Ones(z.size()), R);
+    }
+    pairs.Write(factor, result);
   }
 
  private:
@@ -106,6 +152,16 @@ class ResidueBlocks {
       Eigen::Map<Eigen::MatrixXd>(panel.col(i).data(), B, count).noalias() =
           (*integrals_)[offset_ + i] * modes.middleCols(first, count);
     }
+  }
+
+  // At least the memory of width_ modes for all internal levels. SRGPairs is
+  // efficient from about 1e5 poles at a time, which are used if they do not
+  // need more than 2 GB.
+  Index LevelsPerBlock(Index B, Index S) const {
+    const Index modes = std::max<Index>(1, S);
+    const Index affordable = 250000000 / (modes * levels_);
+    return std::max<Index>(
+        {1, width_ * B / modes, std::min(affordable, 100000 / modes + 1)});
   }
 
   template <class F>

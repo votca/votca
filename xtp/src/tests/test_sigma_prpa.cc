@@ -390,8 +390,9 @@ BOOST_AUTO_TEST_CASE(residue_blocks_match_full_storage) {
           Eigen::Map<const Eigen::VectorXd>(a.residues, a.poles.npoles())));
       BOOST_CHECK_SMALL((diag - sigma->CalcCorrelationDiag(w)).norm(), 1e-10);
       BOOST_CHECK_SMALL((off - sigma->CalcCorrelationOffDiag(w)).norm(), 1e-10);
+      // the interpolation in SRGPairs groups the poles differently
       BOOST_CHECK_SMALL((ref - sigma->CalcCorrelationSRG(w, 100.)).norm(),
-                        1e-10);
+                        1e-8);
       BOOST_CHECK_SMALL(
           sigma->CalcCorrelationOffDiagElement(1, 2, w[1], w[2]) - off(1, 2),
           1e-10);
@@ -412,7 +413,7 @@ BOOST_AUTO_TEST_CASE(residue_blocks_match_full_storage) {
           Eigen::MatrixXd::Constant(w.size(), w.size(), 7.);
       expected.row(2) = ref.row(2);
       expected.col(2) = ref.col(2);
-      BOOST_CHECK_SMALL((partial - expected).norm(), 1e-10);
+      BOOST_CHECK_SMALL((partial - expected).norm(), 1e-8);
     }
   }
   libint2::finalize();
